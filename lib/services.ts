@@ -21,6 +21,7 @@ import type {
   Connect,
   Service,
   ServiceGroup,
+  ServiceHost,
   ServicesList,
   StopExpectation,
   StopPlan,
@@ -40,6 +41,7 @@ export interface ServicesSdk {
     }): Promise<{ title: string | null; titleFallback?: string | null }>;
   };
   system: { config(): Promise<{ primaryHostId: string | null }> };
+  hosts: { list(): Promise<{ id: string; name: string }[]> };
 }
 
 interface IndexedEnvironment {
@@ -57,6 +59,23 @@ export interface EnvironmentIndex {
   /** SVC-11: the host bb runs on; null when bb does not say. */
   localHostId: string | null;
   error: string | null;
+}
+
+/**
+ * SVC-31, SVC-32: `known` hosts in bb's order, named as bb names them, then
+ * each other host an environment is on, or bb runs on, without a name.
+ */
+export function hostsOf(
+  known: readonly { id: string; name: string }[],
+  index: EnvironmentIndex,
+): ServiceHost[] {
+  const hosts = new Map<string, string | null>();
+  for (const host of known) hosts.set(host.id, host.name.trim() || null);
+  if (index.localHostId !== null && !hosts.has(index.localHostId)) {
+    hosts.set(index.localHostId, null);
+  }
+  for (const env of index.environments) if (!hosts.has(env.hostId)) hosts.set(env.hostId, null);
+  return [...hosts].map(([id, name]) => ({ id, name, local: id === index.localHostId }));
 }
 
 /** Whether `folder` is `path` or inside it. */
@@ -159,15 +178,21 @@ export class Services {
     private readonly now: () => number = Date.now,
   ) {}
 
-  /** SVC-2 to SVC-4, SVC-11, SVC-12, SVC-14, SVC-18: scans and lists. */
+  /** SVC-2 to SVC-4, SVC-11, SVC-12, SVC-14, SVC-18, SVC-31: scans and lists. */
   async list(): Promise<ServicesList> {
-    const [index, scan] = await Promise.all([this.loadIndex(), scanListeners(this.host)]);
+    const [index, scan, known] = await Promise.all([
+      this.loadIndex(),
+      scanListeners(this.host),
+      this.sdk.hosts.list().catch(() => []),
+    ]);
     this.index = index;
+    const hosts = hostsOf(known, index);
     if (!scan.available) {
       this.latest = new Map();
       return {
         available: false,
         hostKnown: index.localHostId !== null,
+        hosts,
         groups: [],
         error: index.error,
       };
@@ -199,6 +224,7 @@ export class Services {
         projectName: env.projectName,
         environmentId: env.id,
         environmentName: env.name,
+        hostId: env.hostId,
       };
       // SVC-11: another host's processes are not looked at.
       if (env.hostId !== index.localHostId) {
@@ -212,6 +238,7 @@ export class Services {
     return {
       available: true,
       hostKnown: index.localHostId !== null,
+      hosts,
       groups,
       error: index.error,
     };

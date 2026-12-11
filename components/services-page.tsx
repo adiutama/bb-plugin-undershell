@@ -16,6 +16,7 @@ import {
   Fragment,
   type ReactNode,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -43,14 +44,16 @@ import type {
   ServiceGroup,
   ServiceSet,
   ServicesContract,
-  ServicesList,
   StopExpectation,
 } from "@/lib/services-contract";
 import { type ServicesStore, servicesStoreFor } from "@/lib/services-store";
 import {
   filterGroups,
   findWords,
+  type HostFold,
   hasPassword,
+  hostFoldLabel,
+  hostFolds,
   localLink,
   MASK,
   maskUrl,
@@ -59,6 +62,7 @@ import {
   serviceKey,
   setLabel,
   setRuns,
+  thisHostName,
 } from "@/lib/services-view";
 import { formatAgo } from "@/lib/time";
 import { cn } from "@/lib/utils";
@@ -260,6 +264,15 @@ export function ServicesView({ store, visible }: { store: ServicesStore; visible
   const refresh = () => store.refresh();
   const now = useNow(30_000);
   const [find, setFind] = useState("");
+  // SVC-31: the other hosts' lines the user expanded; while find has text,
+  // those the user collapsed. Clearing find drops the latter, so each line
+  // returns to how it was before.
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
+  const [collapsedInFind, setCollapsedInFind] = useState<ReadonlySet<string>>(new Set());
+  const changeFind = (text: string) => {
+    setFind(text);
+    if (findWords(text).length === 0) setCollapsedInFind(new Set());
+  };
 
   // SVC-5, SVC-16, SVC-21: the selected row, kept here only; once the process
   // is no longer listed, the drawer shows it as it was.
@@ -362,8 +375,31 @@ export function ServicesView({ store, visible }: { store: ServicesStore; visible
   };
 
   const words = findWords(find);
-  const groups = filterGroups(list?.groups ?? [], words);
-  const count = serviceCount(list?.groups ?? []);
+  const finding = words.length > 0;
+  // SVC-11: only this host's environments are checked; SVC-31 shows the rest.
+  const checked = (list?.groups ?? []).filter((group) => group.checked);
+  const groups = filterGroups(checked, words);
+  const folds = list ? hostFolds(list, words) : [];
+  const thisHost = list ? thisHostName(list.hosts) : "";
+  // SVC-32: only once a scan ran on this host, and other hosts have environments.
+  const scopeNote =
+    list?.available && list.hostKnown && list.groups.some((group) => !group.checked)
+      ? `Only ${thisHost} is checked`
+      : null;
+  const isExpanded = (id: string) => (finding ? !collapsedInFind.has(id) : expanded.has(id));
+  const toggleFold = (id: string) => {
+    const toggled = (set: ReadonlySet<string>) => {
+      const next = new Set(set);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    };
+    if (finding) setCollapsedInFind(toggled);
+    else setExpanded(toggled);
+  };
+  const foldLines =
+    folds.length > 0 ? (
+      <HostFolds folds={folds} finding={finding} isExpanded={isExpanded} onToggle={toggleFold} />
+    ) : null;
 
   let body: ReactNode;
   if (list === null) {
@@ -380,29 +416,12 @@ export function ServicesView({ store, visible }: { store: ServicesStore; visible
         message="Service detection is unavailable on this machine: lsof was not found."
       />
     );
-  } else if (count === 0 && (groups.length === 0 || words.length > 0)) {
-    // SVC-17, SVC-11
-    body = (
-      <EmptyPane icon="Zap" message={emptyMessage(list)}>
-        {list.hostKnown ? <p>{EMPTY_EXPLANATION}</p> : null}
-      </EmptyPane>
-    );
-  } else if (groups.length === 0) {
-    body = (
-      <p className="px-4 pt-4 text-[12.5px] text-muted-foreground">
-        No service matches “{find.trim()}”.
-      </p>
-    );
-  } else {
+  } else if (!list.hostKnown) {
+    // SVC-11: no environment was checked, so nothing else is shown.
+    body = <EmptyPane icon="Zap" message={UNKNOWN_HOST} />;
+  } else if (groups.length > 0) {
     body = (
       <>
-        {count === 0 ? (
-          // SVC-17, SVC-11: nothing listed here, and other hosts are not checked.
-          <div data-services-empty="" className={cn("px-5 pb-2 pt-4 text-[12.5px]", SUBTLE)}>
-            <p className="text-foreground/90">{emptyMessage(list)}</p>
-            {list.hostKnown ? <p>{EMPTY_EXPLANATION}</p> : null}
-          </div>
-        ) : null}
         <ServicesTable
           groups={groups}
           selectedKey={current ? selectedKey : null}
@@ -413,7 +432,36 @@ export function ServicesView({ store, visible }: { store: ServicesStore; visible
           onStop={(service) => void askStop(service)}
           onForceStop={(service) => void stop(service, true)}
         />
+        {foldLines}
       </>
+    );
+  } else if (finding) {
+    // SVC-15, SVC-31
+    body = (
+      <>
+        <p className="px-4 pt-4 text-[12.5px] text-muted-foreground">
+          No service on {thisHost} matches “{find.trim()}”.
+        </p>
+        {foldLines}
+      </>
+    );
+  } else if (foldLines) {
+    // SVC-17, SVC-31: nothing listed here, and other hosts are not checked.
+    body = (
+      <>
+        <div data-services-empty="" className={cn("px-5 pb-2 pt-4 text-[12.5px]", SUBTLE)}>
+          <p className="text-foreground/90">No servers running on {thisHost}.</p>
+          <p>{EMPTY_EXPLANATION}</p>
+        </div>
+        {foldLines}
+      </>
+    );
+  } else {
+    // SVC-17
+    body = (
+      <EmptyPane icon="Zap" message={`No servers running on ${thisHost}.`}>
+        <p>{EMPTY_EXPLANATION}</p>
+      </EmptyPane>
     );
   }
   const shownStop = shown && !ended ? stopState(shown) : "none";
@@ -423,9 +471,15 @@ export function ServicesView({ store, visible }: { store: ServicesStore; visible
       <section aria-label="Services" className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
         <header className={cn(BAND_CLASS, "flex items-center gap-3 pl-5 pr-3")}>
           <h2 className="text-[13px] font-semibold">Services</h2>
+          {scopeNote ? (
+            <p data-scope-note="" className={cn("ml-auto truncate text-[12px]", SUBTLE)}>
+              {scopeNote}
+            </p>
+          ) : null}
           <label
             className={cn(
-              "ml-auto flex h-7 w-[240px] min-w-0 items-center gap-2 rounded-md bg-foreground/[0.04] px-2 focus-within:ring-1 focus-within:ring-ring",
+              scopeNote ? null : "ml-auto",
+              "flex h-7 w-[240px] min-w-0 items-center gap-2 rounded-md bg-foreground/[0.04] px-2 focus-within:ring-1 focus-within:ring-ring",
               SUBTLE,
             )}
           >
@@ -433,7 +487,7 @@ export function ServicesView({ store, visible }: { store: ServicesStore; visible
             <input
               type="text"
               value={find}
-              onChange={(event) => setFind(event.target.value)}
+              onChange={(event) => changeFind(event.target.value)}
               placeholder="Find"
               aria-label="Find service"
               spellCheck={false}
@@ -497,12 +551,8 @@ export function ServicesView({ store, visible }: { store: ServicesStore; visible
 const EMPTY_EXPLANATION =
   "Services lists processes listening on a port inside an environment's folder, or started by one of its threads, that are not running in a bb terminal.";
 
-/** SVC-17; SVC-11: without bb's own host, no environment could be checked. */
-function emptyMessage(list: ServicesList): string {
-  return list.hostKnown
-    ? "No servers running in your environments."
-    : "Could not tell which machine bb runs on, so no environment was checked.";
-}
+/** SVC-11: without bb's own host, no environment could be checked. */
+const UNKNOWN_HOST = "Could not tell which machine bb runs on, so no environment was checked.";
 
 /** SVC-19: how many processes Stop signals. */
 function stopDescription(service: Service, commands: readonly string[]): string {
@@ -574,43 +624,34 @@ function ServicesTable({
               <GroupHeading group={group} />
             </th>
           </tr>
-          {group.checked ? (
-            setRuns(group.services).map((run, index) => (
-              // The server keeps each set's rows together (SVC-25): one run per set.
-              <Fragment key={run.set ? `set:${run.set.record}` : "unlabelled"}>
-                {run.set ? (
-                  <SetRow set={run.set} />
-                ) : index > 0 ? (
-                  // Unlabelled rows after the sets: a hairline ends the last set.
-                  <tr data-set-end="">
-                    <td colSpan={5} className="px-5 py-1">
-                      <div className="h-px bg-foreground/[0.07]" />
-                    </td>
-                  </tr>
-                ) : null}
-                {run.services.map((service) => (
-                  <ServiceRow
-                    key={serviceKey(service)}
-                    service={service}
-                    selected={serviceKey(service) === selectedKey}
-                    now={now}
-                    stop={stopState(service)}
-                    onSelect={onSelect}
-                    onOpenThread={onOpenThread}
-                    onStop={onStop}
-                    onForceStop={onForceStop}
-                  />
-                ))}
-              </Fragment>
-            ))
-          ) : (
-            // SVC-11
-            <tr>
-              <td colSpan={5} className={cn("h-7 pb-1 pl-11 pr-5 text-[12.5px]", SUBTLE)}>
-                Not checked: this environment is on another machine.
-              </td>
-            </tr>
-          )}
+          {setRuns(group.services).map((run, index) => (
+            // The server keeps each set's rows together (SVC-25): one run per set.
+            <Fragment key={run.set ? `set:${run.set.record}` : "unlabelled"}>
+              {run.set ? (
+                <SetRow set={run.set} />
+              ) : index > 0 ? (
+                // Unlabelled rows after the sets: a hairline ends the last set.
+                <tr data-set-end="">
+                  <td colSpan={5} className="px-5 py-1">
+                    <div className="h-px bg-foreground/[0.07]" />
+                  </td>
+                </tr>
+              ) : null}
+              {run.services.map((service) => (
+                <ServiceRow
+                  key={serviceKey(service)}
+                  service={service}
+                  selected={serviceKey(service) === selectedKey}
+                  now={now}
+                  stop={stopState(service)}
+                  onSelect={onSelect}
+                  onOpenThread={onOpenThread}
+                  onStop={onStop}
+                  onForceStop={onForceStop}
+                />
+              ))}
+            </Fragment>
+          ))}
         </tbody>
       ))}
     </table>
@@ -623,15 +664,9 @@ function ServicesTable({
  * icon, and a hairline to the edge.
  */
 function GroupHeading({ group }: { group: ServiceGroup }) {
-  const initial = group.projectName.trim().charAt(0).toUpperCase() || "?";
   return (
     <div className="flex min-w-0 items-center gap-2">
-      <span
-        aria-hidden="true"
-        className="grid size-4 shrink-0 place-items-center rounded-[4px] bg-foreground/10 text-[10px] font-bold text-foreground/80"
-      >
-        {initial}
-      </span>
+      <ProjectChip projectName={group.projectName} />
       <span className="shrink-0 font-semibold text-foreground">{group.projectName}</span>
       <span
         className={cn("flex min-w-0 items-center gap-[5px] font-mono text-[12px]", SUBTLE)}
@@ -641,6 +676,85 @@ function GroupHeading({ group }: { group: ServiceGroup }) {
         <span className="truncate">{group.environmentName}</span>
       </span>
       <span aria-hidden="true" className="ml-1.5 h-px min-w-5 flex-1 bg-foreground/[0.07]" />
+    </div>
+  );
+}
+
+/** SVC-14: the project's initial in a chip, hidden from screen readers. */
+function ProjectChip({ projectName }: { projectName: string }) {
+  return (
+    <span
+      aria-hidden="true"
+      className="grid size-4 shrink-0 place-items-center rounded-[4px] bg-foreground/10 text-[10px] font-bold text-foreground/80"
+    >
+      {projectName.trim().charAt(0).toUpperCase() || "?"}
+    </span>
+  );
+}
+
+/**
+ * SVC-31: one line per other host, a disclosure listing its environments as
+ * `project › environment`. A native button, so a click, a tap, Enter and
+ * Space all toggle it; never hover alone.
+ */
+function HostFolds({
+  folds,
+  finding,
+  isExpanded,
+  onToggle,
+}: {
+  folds: readonly HostFold[];
+  finding: boolean;
+  isExpanded: (id: string) => boolean;
+  onToggle: (id: string) => void;
+}) {
+  const baseId = useId();
+  return (
+    <div data-host-folds="" className="px-3 pb-4 pt-3 text-[12.5px]">
+      {folds.map((fold) => {
+        const open = isExpanded(fold.id);
+        const listId = `${baseId}-${fold.id}`;
+        return (
+          <div key={fold.id} data-host-id={fold.id}>
+            <button
+              type="button"
+              aria-expanded={open}
+              aria-controls={open ? listId : undefined}
+              onClick={() => onToggle(fold.id)}
+              className={cn(
+                "flex h-7 w-full min-w-0 items-center gap-1.5 rounded-md px-2 text-left outline-none hover:bg-foreground/[0.04] focus-visible:ring-1 focus-visible:ring-ring pointer-coarse:h-9",
+                SUBTLE,
+              )}
+            >
+              <Icon
+                name="ChevronRight"
+                className={cn("size-3.5 shrink-0 transition-transform", open && "rotate-90")}
+                aria-hidden="true"
+              />
+              <span className="truncate">{hostFoldLabel(fold, finding)}</span>
+            </button>
+            {open ? (
+              <ul id={listId} className="pb-1 pl-8 pr-2">
+                {fold.environments.map((group) => (
+                  <li
+                    key={group.environmentId}
+                    className="flex h-6 min-w-0 items-center gap-2 pointer-coarse:h-8"
+                  >
+                    <ProjectChip projectName={group.projectName} />
+                    <span className="min-w-0 truncate" title={group.environmentName}>
+                      <span className="text-foreground/90">{group.projectName}</span>
+                      <span className={SUBTLE}> › </span>
+                      <span className={cn("font-mono text-[12px]", SUBTLE)}>
+                        {group.environmentName}
+                      </span>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </div>
+        );
+      })}
     </div>
   );
 }

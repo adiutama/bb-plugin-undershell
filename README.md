@@ -66,9 +66,13 @@ stopped.
 - The selected row is not part of the URL, so a reload opens the view with
   nothing selected.
 - The list refreshes every 5 seconds while the page is shown, and not at all
-  while it is hidden. Environments on another machine are shown as not
-  checked. It needs `lsof` (macOS and Linux); without it the view says
-  so.
+  while it is hidden. It needs `lsof` (macOS and Linux); without it the view
+  says so.
+- Only the machine running bb is checked, and the header says which one.
+  Environments on another machine are not checked: after the table, one line
+  per machine says how many ("Not checked: 73 environments on lima-strata"),
+  and clicking it lists them. Find narrows these lines to the environments
+  whose project or environment name matches.
 
 #### Agent service records
 

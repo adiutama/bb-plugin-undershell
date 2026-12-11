@@ -167,21 +167,209 @@ describe("services page", () => {
     );
   });
 
-  it("SVC-14, SVC-11: rows under headers with the project's initial, its name, and the environment, in bb's order; another host's says not checked", async () => {
+  it("SVC-14: rows under headers with the project's initial, its name, and the environment, in bb's order; none for another host's environment", async () => {
     await mountServices();
     await screen.findByRole("table", { name: "Services" });
     const headers = within(table())
       .getAllByRole("columnheader")
       .filter((th) => th.getAttribute("scope") === "colgroup")
       .map((th) => th.textContent);
-    expect(headers).toEqual([
-      "Kkai-platformbb/map-all-page-urls",
-      "Kkai-platformremote-box",
-      "Uundershellmain",
-    ]);
+    expect(headers).toEqual(["Kkai-platformbb/map-all-page-urls", "Uundershellmain"]);
     const groups = table().querySelectorAll("tbody");
     expect(within(groups[0] as HTMLElement).getAllByRole("row")).toHaveLength(3);
-    expect(groups[1]).toHaveTextContent("Not checked: this environment is on another machine.");
+    expect(table()).not.toHaveTextContent("remote-box");
+  });
+
+  it("SVC-31: after the table, one collapsed line per other host; clicking it shows and hides its environments as project › environment", async () => {
+    await mountServices();
+    await screen.findByRole("table", { name: "Services" });
+    const line = screen.getByRole("button", { name: "Not checked: 1 environment on lima-strata" });
+    // After the table.
+    expect(table().compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // A native button: Enter and Space activate it as a click does.
+    expect(line.tagName).toBe("BUTTON");
+    expect(line).toHaveAttribute("type", "button");
+    expect(line).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText(/remote-box/)).toBeNull();
+    fireEvent.click(line);
+    expect(line).toHaveAttribute("aria-expanded", "true");
+    const list = document.getElementById(line.getAttribute("aria-controls") ?? "");
+    expect(
+      within(list as HTMLElement)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual(["Kkai-platform › remote-box"]);
+    fireEvent.click(line);
+    expect(line).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText(/remote-box/)).toBeNull();
+  });
+
+  it("SVC-31: one line per other host in bb's order, named as bb names it, else another machine; its environments in bb's order", async () => {
+    const w = servicesWorld({
+      hosts: [
+        { id: "host_3", name: "" },
+        { id: "host_2", name: "lima-strata" },
+        { id: "host_1", name: "desk-mac" },
+      ],
+    });
+    w.environments.push(
+      {
+        id: "env_far",
+        projectId: "proj_2",
+        name: "far",
+        branchName: null,
+        path: "/srv/far",
+        hostId: "host_3",
+        status: "ready",
+      },
+      {
+        id: "env_remote_2",
+        projectId: "proj_2",
+        name: null,
+        branchName: "feat/remote-two",
+        path: "/home/me/hub",
+        hostId: "host_2",
+        status: "ready",
+      },
+    );
+    await mountServices(w);
+    await screen.findByRole("table", { name: "Services" });
+    const lines = screen.getAllByRole("button", { name: /^Not checked/ });
+    expect(lines.map((line) => line.textContent)).toEqual([
+      "Not checked: 1 environment on another machine",
+      "Not checked: 2 environments on lima-strata",
+    ]);
+    fireEvent.click(lines[1]!);
+    const list = document.getElementById(lines[1]!.getAttribute("aria-controls") ?? "");
+    expect(
+      within(list as HTMLElement)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual(["Kkai-platform › remote-box", "Uundershell › feat/remote-two"]);
+    expect(lines[0]).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("SVC-31: while find has text, each line counts and lists only matching environments, expanded; one with no match is hidden", async () => {
+    const w = servicesWorld();
+    w.environments.push({
+      id: "env_remote_2",
+      projectId: "proj_2",
+      name: null,
+      branchName: "feat/remote-two",
+      path: "/home/me/hub",
+      hostId: "host_2",
+      status: "ready",
+    });
+    await mountServices(w);
+    await screen.findByRole("table", { name: "Services" });
+    const find = screen.getByRole("textbox", { name: "Find service" });
+    // Every word, in the project's or the environment's name.
+    fireEvent.change(find, { target: { value: "KAI remote" } });
+    const line = screen.getByRole("button", {
+      name: "Not checked: 1 matching environment on lima-strata",
+    });
+    expect(line).toHaveAttribute("aria-expanded", "true");
+    const list = document.getElementById(line.getAttribute("aria-controls") ?? "");
+    expect(
+      within(list as HTMLElement)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual(["Kkai-platform › remote-box"]);
+    fireEvent.change(find, { target: { value: "remote" } });
+    expect(
+      screen.getByRole("button", { name: "Not checked: 2 matching environments on lima-strata" }),
+    ).toBeInTheDocument();
+    // No match: the line is hidden, below the message that none matched here.
+    fireEvent.change(find, { target: { value: "nginx" } });
+    expect(screen.getByText("No service on desk-mac matches “nginx”.")).toBeVisible();
+    expect(screen.queryByRole("button", { name: /^Not checked/ })).toBeNull();
+  });
+
+  it("SVC-15, SVC-31: with no row matching here, a matching line on another host follows the message", async () => {
+    await mountServices();
+    await screen.findByRole("table", { name: "Services" });
+    fireEvent.change(screen.getByRole("textbox", { name: "Find service" }), {
+      target: { value: "remote-box" },
+    });
+    const message = screen.getByText("No service on desk-mac matches “remote-box”.");
+    const line = screen.getByRole("button", {
+      name: "Not checked: 1 matching environment on lima-strata",
+    });
+    expect(message.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByRole("table")).toBeNull();
+  });
+
+  it("SVC-31: while find has text a line can still be collapsed or expanded; clearing find restores each line, and nothing goes to the URL", async () => {
+    const { slot } = await mountServices();
+    await screen.findByRole("table", { name: "Services" });
+    const find = screen.getByRole("textbox", { name: "Find service" });
+    const line = () => screen.getByRole("button", { name: /^Not checked: 1 / });
+    // Collapsed before find: expanded while finding, collapsible, collapsed again after.
+    fireEvent.change(find, { target: { value: "remote" } });
+    expect(line()).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(line());
+    expect(line()).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(line());
+    expect(line()).toHaveAttribute("aria-expanded", "true");
+    fireEvent.change(find, { target: { value: "" } });
+    expect(line()).toHaveAttribute("aria-expanded", "false");
+    // Expanded before find: collapsed during find, expanded again after.
+    fireEvent.click(line());
+    fireEvent.change(find, { target: { value: "remote" } });
+    fireEvent.click(line());
+    expect(line()).toHaveAttribute("aria-expanded", "false");
+    fireEvent.change(find, { target: { value: "" } });
+    expect(line()).toHaveAttribute("aria-expanded", "true");
+    // A new find expands it again.
+    fireEvent.change(find, { target: { value: "kai" } });
+    expect(line()).toHaveAttribute("aria-expanded", "true");
+    expect(slot.inspection.navigateCalls).toEqual([]);
+  });
+
+  it("SVC-31: a reload shows every line collapsed", async () => {
+    await mountServices();
+    await screen.findByRole("table", { name: "Services" });
+    fireEvent.click(screen.getByRole("button", { name: /^Not checked/ }));
+    cleanup();
+    await mountServices();
+    await screen.findByRole("table", { name: "Services" });
+    expect(screen.getByRole("button", { name: /^Not checked/ })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+  });
+
+  it("SVC-32: with environments on another host, the header says only this host is checked, beside find", async () => {
+    await mountServices();
+    await screen.findByRole("table", { name: "Services" });
+    const header = screen.getByRole("heading", { name: "Services" }).parentElement as HTMLElement;
+    expect(within(header).getByText("Only desk-mac is checked")).toBeVisible();
+    expect(within(header).getByRole("textbox", { name: "Find service" })).toBeInTheDocument();
+  });
+
+  it("SVC-32: when bb gives this host no name, the note says this machine", async () => {
+    await mountServices(servicesWorld({ hosts: [] }));
+    await screen.findByRole("table", { name: "Services" });
+    expect(screen.getByText("Only this machine is checked")).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Not checked: 1 environment on another machine" }),
+    ).toBeInTheDocument();
+  });
+
+  it("SVC-32: no note without environments on another host, nor when detection is unavailable", async () => {
+    const w = servicesWorld();
+    w.environments = w.environments.filter((env) => env.id !== "env_remote");
+    await mountServices(w);
+    await screen.findByRole("table", { name: "Services" });
+    expect(screen.queryByText(/is checked/)).toBeNull();
+    cleanup();
+    const m = servicesMachine();
+    m.lsof = false;
+    await mountServices(servicesWorld(), m);
+    await screen.findByText(
+      "Service detection is unavailable on this machine: lsof was not found.",
+    );
+    expect(screen.queryByText(/is checked/)).toBeNull();
   });
 
   it("SVC-18: a known starting thread is a link that opens the thread without selecting the row; others leave the cell empty", async () => {
@@ -217,49 +405,81 @@ describe("services page", () => {
     expect(shownPids()).toEqual([51002]);
     fireEvent.change(find, { target: { value: "apps/api" } });
     expect(shownPids()).toEqual([48345]);
-    // Groups with no row left are hidden, the other host's included.
+    // Groups with no row left are hidden.
     fireEvent.change(find, { target: { value: "vite" } });
     expect(table()).not.toHaveTextContent("kai-platform");
     fireEvent.change(find, { target: { value: "nginx" } });
     expect(screen.queryByRole("table")).toBeNull();
-    expect(screen.getByText("No service matches “nginx”.")).toBeInTheDocument();
+    expect(screen.getByText("No service on desk-mac matches “nginx”.")).toBeInTheDocument();
   });
 
-  it("SVC-17: with nothing listed, the page says so and what it lists", async () => {
+  it("SVC-15: with no process listed at all, a find says no service on this host matches", async () => {
+    const m = servicesMachine();
+    m.processes = m.processes.filter((p) => ![48345, 33438, 51002].includes(p.pid));
+    await mountServices(servicesWorld(), m);
+    await screen.findByText("No servers running on desk-mac.");
+    fireEvent.change(screen.getByRole("textbox", { name: "Find service" }), {
+      target: { value: "vite" },
+    });
+    expect(screen.getByText("No service on desk-mac matches “vite”.")).toBeVisible();
+    expect(screen.queryByText(/No servers running/)).toBeNull();
+  });
+
+  it("SVC-15, SVC-11: when bb does not say which host it runs on, a find shows SVC-11's message", async () => {
+    await mountServices(servicesWorld({ localHostId: null }));
+    await screen.findByText(
+      "Could not tell which machine bb runs on, so no environment was checked.",
+    );
+    fireEvent.change(screen.getByRole("textbox", { name: "Find service" }), {
+      target: { value: "remote" },
+    });
+    expect(
+      screen.getByText("Could not tell which machine bb runs on, so no environment was checked."),
+    ).toBeVisible();
+    expect(screen.queryByText(/matches/)).toBeNull();
+  });
+
+  it("SVC-17: with nothing listed, the page says no servers run on this host and what it lists", async () => {
     const m = servicesMachine();
     m.processes = m.processes.filter((p) => ![48345, 33438, 51002].includes(p.pid));
     const w = servicesWorld();
     w.environments = w.environments.filter((env) => env.id !== "env_remote");
     await mountServices(w, m);
-    expect(await screen.findByText("No servers running in your environments.")).toBeVisible();
+    expect(await screen.findByText("No servers running on desk-mac.")).toBeVisible();
     expect(screen.getByText(/listening on a port inside an environment's folder/)).toBeVisible();
     expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Not checked/ })).toBeNull();
   });
 
-  it("SVC-17, SVC-11: with nothing listed here, environments on other hosts still show as not checked", async () => {
+  it("SVC-17: when bb gives this host no name, it is this machine", async () => {
+    const m = servicesMachine();
+    m.processes = m.processes.filter((p) => ![48345, 33438, 51002].includes(p.pid));
+    await mountServices(servicesWorld({ hosts: [{ id: "host_2", name: "lima-strata" }] }), m);
+    expect(await screen.findByText("No servers running on this machine.")).toBeVisible();
+  });
+
+  it("SVC-17, SVC-31: with nothing listed here, other hosts' lines follow the message", async () => {
     const m = servicesMachine();
     m.processes = m.processes.filter((p) => ![48345, 33438, 51002].includes(p.pid));
     await mountServices(servicesWorld(), m);
-    expect(await screen.findByText("No servers running in your environments.")).toBeVisible();
-    expect(table()).toHaveTextContent("Not checked: this environment is on another machine.");
-    expect(table().querySelectorAll("[data-service-pid]")).toHaveLength(0);
+    const message = await screen.findByText("No servers running on desk-mac.");
+    expect(screen.getByText(/listening on a port inside an environment's folder/)).toBeVisible();
+    const line = screen.getByRole("button", { name: "Not checked: 1 environment on lima-strata" });
+    expect(message.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByRole("table")).toBeNull();
   });
 
-  it("SVC-11: when bb's own machine cannot be told, the page says no environment was checked, and lists them as not checked", async () => {
+  it("SVC-11, SVC-31, SVC-32: when bb's own machine cannot be told, the page says no environment was checked, and nothing else", async () => {
     await mountServices(servicesWorld({ localHostId: null }));
     expect(
       await screen.findByText(
         "Could not tell which machine bb runs on, so no environment was checked.",
       ),
     ).toBeVisible();
-    expect(screen.queryByText("No servers running in your environments.")).toBeNull();
-    const notChecked = within(table())
-      .getAllByRole("columnheader")
-      .filter((th) => th.getAttribute("scope") === "colgroup");
-    expect(notChecked).toHaveLength(4);
-    expect(
-      within(table()).getAllByText("Not checked: this environment is on another machine."),
-    ).toHaveLength(4);
+    expect(screen.queryByText(/No servers running/)).toBeNull();
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.queryByText(/Not checked/)).toBeNull();
+    expect(screen.queryByText(/is checked/)).toBeNull();
   });
 
   it("SVC-12: without lsof the page says detection is unavailable instead of an empty list", async () => {
@@ -271,7 +491,8 @@ describe("services page", () => {
         "Service detection is unavailable on this machine: lsof was not found.",
       ),
     ).toBeVisible();
-    expect(screen.queryByText("No servers running in your environments.")).toBeNull();
+    expect(screen.queryByText(/No servers running/)).toBeNull();
+    expect(screen.queryByText(/is checked/)).toBeNull();
   });
 
   it("SVC-5: selecting a row opens a drawer with its ports, program, PID, uptime, log file to copy, Open, Stop, and the log tail; another row switches it; × closes it", async () => {

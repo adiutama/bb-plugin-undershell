@@ -46,9 +46,20 @@ export const serviceGroupSchema = z.object({
   environmentId: z.string(),
   /** SVC-14: the name as Services shows it. */
   environmentName: z.string(),
+  /** SVC-31: the host the environment is on. */
+  hostId: z.string(),
   /** SVC-11: false for an environment on another host. */
   checked: z.boolean(),
   services: z.array(serviceSchema),
+});
+
+/** SVC-31, SVC-32: a host bb knows, or one an environment is on. */
+export const hostSchema = z.object({
+  id: z.string(),
+  /** As bb names it; null when bb gives no name. */
+  name: z.string().nullable(),
+  /** SVC-11: the host bb runs on. */
+  local: z.boolean(),
 });
 
 export const servicesListSchema = z.object({
@@ -56,6 +67,11 @@ export const servicesListSchema = z.object({
   available: z.boolean(),
   /** SVC-11: bb said which host it runs on; when not, no environment is checked. */
   hostKnown: z.boolean(),
+  /**
+   * SVC-31: bb's hosts in bb's order, then any other host an environment is
+   * on, in the environments' order.
+   */
+  hosts: z.array(hostSchema),
   /** SVC-14: in bb's order of projects and environments. */
   groups: z.array(serviceGroupSchema),
   /** Why bb's projects or environments could not be listed, if they could not. */
@@ -141,6 +157,7 @@ export type Service = z.infer<typeof serviceSchema>;
 export type ServiceSet = z.infer<typeof serviceSetSchema>;
 export type Connect = z.infer<typeof connectSchema>;
 export type ServiceGroup = z.infer<typeof serviceGroupSchema>;
+export type ServiceHost = z.infer<typeof hostSchema>;
 export type ServicesList = z.infer<typeof servicesListSchema>;
 export type StopPlan = z.infer<typeof stopPlanSchema>;
 export type StopExpectation = z.infer<typeof expectedSchema>;
