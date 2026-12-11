@@ -167,5 +167,5 @@ components/undershell-page.tsx ── view: lib/view-store.ts (localStorage, CMD
 | `components/copy.tsx` | Copy to the clipboard with a toast, and the drawers' copy button. |
 | `lib/view-store.ts` | The view last shown, a local preference. |
 | `lib/commands-store.ts` | The page's copy of the index, built from `commands.sync` answers. |
-| `lib/commands-view.ts` | Pure: row order (CMD-4), Where and filters (CMD-10, CMD-11), find (CMD-12), empty messages (CMD-18), Exit labels (CMD-7), times and durations, the message mention (CMD-6), where bb cut the output (CMD-13). |
+| `lib/commands-view.ts` | Pure: row order (CMD-4), Where and filters (CMD-10, CMD-11), find (CMD-12), whether the narrowed scope is fully read and so which empty message shows (CMD-18, CMD-19), Exit labels (CMD-7), times and durations, the message mention (CMD-6), where bb cut the output (CMD-13). |
 | `hooks/useTableKeyboard.ts` | Rows by keyboard, shared by both views (CMD-20, SVC-34). |

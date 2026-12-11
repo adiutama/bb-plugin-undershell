@@ -4,6 +4,7 @@ import type {
   CommandOutcomeView,
   CommandOutput,
   CommandRow,
+  CommandsProgress,
   CommandThread,
 } from "./commands-contract";
 import { findWords } from "./services-view";
@@ -98,7 +99,7 @@ export function isFailed(outcome: CommandOutcomeView): boolean {
 }
 
 /** CMD-10, CMD-11: the threads Where and the thread chip leave in scope. */
-export function scopeThreads(
+function scopeThreads(
   threads: Iterable<CommandThread>,
   narrowing: Pick<Narrowing, "where" | "threadId">,
 ): CommandThread[] {
@@ -141,7 +142,7 @@ export function narrowRows(
 }
 
 /** Whether anything but the find field narrows the rows (CMD-18). */
-export function filtered(narrowing: Narrowing): boolean {
+function filtered(narrowing: Narrowing): boolean {
   return (
     narrowing.where.kind !== "everywhere" ||
     narrowing.failed ||
@@ -150,19 +151,162 @@ export function filtered(narrowing: Narrowing): boolean {
   );
 }
 
+/** What the page knows of the index: the store's snapshot. */
+export interface CommandsState {
+  /** Newest first (CMD-4). */
+  rows: readonly CommandRow[];
+  threads: ReadonlyMap<string, CommandThread>;
+  /** null until the first answer. */
+  progress: CommandsProgress | null;
+  /** bb could not list threads. */
+  error: string | null;
+  /** The sync call itself failed. */
+  failure: string | null;
+  /** A reset is buffered until its final, successful page arrives. */
+  holdingReset: boolean;
+}
+
+interface ScopeFacts {
+  state: CommandsState;
+  narrowing: Narrowing;
+  /** The threads Where and the chip leave in scope, with their metadata. */
+  scope: readonly CommandThread[];
+}
+
 /**
- * CMD-18, CMD-19: what an empty table says, once every thread in the narrowed
- * scope is read and up to date.
+ * A thread the page has no metadata for may be in any Where, but not in a
+ * chip naming another thread (CMD-11).
  */
-export function emptyMessage(
-  scope: readonly CommandThread[],
-  narrowing: Narrowing,
-  find: string,
-): string | null {
-  if (scope.some((thread) => thread.read !== "read" || thread.pending)) return null;
+function unknownInScope({ state, narrowing }: ScopeFacts, id: string): boolean {
+  return !state.threads.has(id) && (narrowing.threadId === null || narrowing.threadId === id);
+}
+
+/**
+ * CMD-18, CMD-19: each reason the narrowed scope may not be fully read.
+ * `checking`: the status line says it is still checking, though the server
+ * reads nothing more. `window`: the window itself is not settled, so Load
+ * older waits (CMD-15).
+ */
+const WAITS = {
+  "no-answer": {
+    test: ({ state }: ScopeFacts) => state.progress === null,
+    checking: false,
+    window: true,
+  },
+  "listing-error": {
+    test: ({ state }: ScopeFacts) => state.error !== null,
+    checking: false,
+    window: true,
+  },
+  "sync-failure": {
+    test: ({ state }: ScopeFacts) => state.failure !== null,
+    checking: false,
+    window: true,
+  },
+  "held-reset": {
+    test: ({ state }: ScopeFacts) => state.holdingReset,
+    checking: true,
+    window: true,
+  },
+  "unknown-rows": {
+    test: (facts: ScopeFacts) =>
+      facts.state.rows.some((row) => unknownInScope(facts, row.threadId)),
+    checking: true,
+    window: true,
+  },
+  "failed-unknown": {
+    test: (facts: ScopeFacts) =>
+      (facts.state.progress?.failed ?? []).some((id) => unknownInScope(facts, id)),
+    checking: false,
+    window: true,
+  },
+  unread: {
+    test: ({ scope }: ScopeFacts) => scope.some((thread) => thread.read !== "read"),
+    checking: false,
+    window: false,
+  },
+  pending: {
+    test: ({ scope }: ScopeFacts) => scope.some((thread) => thread.pending === true),
+    checking: true,
+    window: false,
+  },
+} as const;
+
+export type ScopeWait = keyof typeof WAITS;
+
+const WAIT_NAMES = Object.keys(WAITS) as ScopeWait[];
+
+/** CMD-18, CMD-19: why the narrowed scope may not be fully read; none when it is. */
+export function scopeWaits(state: CommandsState, narrowing: Narrowing): ScopeWait[] {
+  const facts = { state, narrowing, scope: scopeThreads(state.threads.values(), narrowing) };
+  return WAIT_NAMES.filter((name) => WAITS[name].test(facts));
+}
+
+/** CMD-18: which message an empty table says, by what narrows it. */
+function emptyMessage(narrowing: Narrowing, find: string): string {
   if (narrowing.words.length > 0) return `No command matches “${find.trim()}”.`;
   if (filtered(narrowing)) return "No commands in these filters.";
   return "No agent commands in the last 7 days.";
+}
+
+/** What the view's body and status line show. */
+export interface CommandsBody {
+  /** CMD-10, CMD-11, CMD-12: the rows shown. */
+  rows: CommandRow[];
+  /** With no row shown, why the narrowed scope may not be fully read. */
+  waits: readonly ScopeWait[];
+  /** CMD-18: the empty table's message, only once the narrowed scope is fully read. */
+  message: string | null;
+  /** CMD-19: the status line checks, though the server reads nothing more. */
+  checking: boolean;
+  /** CMD-15: this window's threads are still being read or held. */
+  loading: boolean;
+  /** CMD-15: an empty table offers Load older (when there is older). */
+  offerOlder: boolean;
+}
+
+function bodyMessage(
+  rows: readonly CommandRow[],
+  waits: readonly ScopeWait[],
+  narrowing: Narrowing,
+  find: string,
+) {
+  return rows.length === 0 && waits.length === 0 ? emptyMessage(narrowing, find) : null;
+}
+
+function bodyChecking(state: CommandsState, waits: readonly ScopeWait[]): boolean {
+  return state.holdingReset || waits.some((name) => WAITS[name].checking);
+}
+
+function bodyLoading(state: CommandsState): boolean {
+  return state.holdingReset || (state.progress?.reading ?? true);
+}
+
+/** A pending re-read alone leaves Load older offered (CMD-15, CMD-17). */
+function bodyOffersOlder(state: CommandsState, waits: readonly ScopeWait[]): boolean {
+  if (bodyLoading(state) || waits.some((name) => WAITS[name].window)) return false;
+  return waits.length === 0 || waits.includes("pending");
+}
+
+/**
+ * CMD-10–CMD-12, CMD-18, CMD-19: the rows shown and, with none, whether the
+ * narrowed scope is fully read, so an empty message may show, and which one.
+ */
+export function commandsBody(
+  state: CommandsState,
+  narrowing: Narrowing,
+  find: string,
+): CommandsBody {
+  const rows = narrowRows(state.rows, state.threads, narrowing);
+  const waits = rows.length === 0 ? scopeWaits(state, narrowing) : [];
+  return {
+    rows,
+    waits,
+    message: bodyMessage(rows, waits, narrowing, find),
+    checking: bodyChecking(state, waits),
+    loading: bodyLoading(state),
+    offerOlder: rows.length === 0 && bodyOffersOlder(state, waits),
+  };
 }
 
 /** CMD-7: how the Exit cell reads a command's outcome. */
