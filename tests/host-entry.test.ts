@@ -14,7 +14,7 @@ import type { ProcessHost } from "../lib/processes";
 import { BB, fakeHost, type Machine, machine, START, STARTED_AT } from "./fixtures/fake-host";
 import { remoteMachine } from "./fixtures/services-world";
 
-const ENVIRONMENTS = [{ id: "env_remote", path: "/home/me/repo" }];
+const ENVIRONMENTS = [{ id: "env_remote", path: "/home/me/repo", terminals: [] }];
 
 const harnesses: { experimental_dispose(): Promise<void> }[] = [];
 afterEach(async () => {
@@ -62,7 +62,7 @@ describe("host entry", () => {
     const { harness } = hostEntry(remoteMachine());
     expect(
       await harness.experimental_call("scan", {
-        environments: [{ id: "env_other", path: "/srv/other" }],
+        environments: [{ id: "env_other", path: "/srv/other", terminals: [] }],
       }),
     ).toEqual({ available: true, services: [] });
   });

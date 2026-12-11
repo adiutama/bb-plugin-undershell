@@ -55,7 +55,12 @@ export interface ServicesSdk {
       threadId: string;
     }): Promise<{ title: string | null; titleFallback?: string | null }>;
   };
-  terminals: { get(args: { terminalId: string }): Promise<{ title: string }> };
+  terminals: {
+    get(args: { terminalId: string }): Promise<{ title: string }>;
+    list(args: {
+      scope: { kind: "environment"; environmentId: string };
+    }): Promise<{ sessions: { id: string }[] }>;
+  };
   system: { config(): Promise<{ primaryHostId: string | null }> };
   hosts: { list(): Promise<{ id: string; name: string }[]> };
 }
@@ -79,6 +84,8 @@ interface IndexedEnvironment {
   name: string;
   path: string;
   hostId: string;
+  /** SVC-2: its bb terminals' ids; none when they cannot be listed. */
+  terminals: string[];
 }
 
 /** bb's projects and environments, in bb's order, named as SVC-14 names them. */
@@ -153,14 +160,14 @@ interface HostScanRun {
 
 /** SVC-2: a host's environments, as one value two scans' inputs compare by. */
 function inputsOf(environments: readonly HostEnvironment[]): string {
-  return JSON.stringify(environments.map(({ id, path }) => [id, path]));
+  return JSON.stringify(environments.map(({ id, path, terminals }) => [id, path, terminals]));
 }
 
 /** SVC-2: each host's environments in `index`, as its scan is asked about them. */
 function environmentsByHost(index: EnvironmentIndex): Map<string, HostEnvironment[]> {
   const byHost = new Map<string, HostEnvironment[]>();
-  for (const { hostId, id, path } of index.environments) {
-    byHost.set(hostId, [...(byHost.get(hostId) ?? []), { id, path }]);
+  for (const { hostId, id, path, terminals } of index.environments) {
+    byHost.set(hostId, [...(byHost.get(hostId) ?? []), { id, path, terminals }]);
   }
   return byHost;
 }
@@ -576,10 +583,13 @@ export class Services {
           const records = (await this.sdk.environments.list({ projectId: project.id })).filter(
             (env) => env.status !== "destroyed",
           );
-          return environmentInfos(records).map((info) => ({
+          const infos = environmentInfos(records);
+          const terminals = await Promise.all(infos.map((info) => this.terminalIds(info.id)));
+          return infos.map((info, at) => ({
             projectId: project.id,
             projectName: project.name,
             ...info,
+            terminals: terminals[at] ?? [],
           }));
         } catch (cause) {
           error = message(cause);
@@ -589,6 +599,18 @@ export class Services {
       }),
     );
     return { environments: lists.flat(), localHostId, error };
+  }
+
+  /** SVC-2: the ids of an environment's bb terminals; none when bb cannot list them. */
+  private async terminalIds(environmentId: string): Promise<string[]> {
+    try {
+      const { sessions } = await this.sdk.terminals.list({
+        scope: { kind: "environment", environmentId },
+      });
+      return sessions.map((session) => session.id).sort();
+    } catch {
+      return [];
+    }
   }
 
   /** `primaryHostId`, bb's own machine; asked again until bb answers. */

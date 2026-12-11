@@ -14,8 +14,13 @@ import {
   stopResultSchema,
 } from "./services-contract";
 
-/** An environment on the host, by the folder bb gives it. */
-const hostEnvironmentSchema = z.object({ id: z.string(), path: z.string() }).strict();
+/**
+ * An environment on the host, by the folder bb gives it and, SVC-2, the ids
+ * of its bb terminals.
+ */
+const hostEnvironmentSchema = z
+  .object({ id: z.string(), path: z.string(), terminals: z.array(z.string()).max(10_000) })
+  .strict();
 
 export const hostContract = defineRpcContract({
   /** SVC-2, SVC-3, SVC-12, SVC-20, SVC-22, SVC-25 to SVC-27, SVC-33. */

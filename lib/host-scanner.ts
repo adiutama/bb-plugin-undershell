@@ -32,10 +32,22 @@ import type {
 /** SVC-5: how much of a log the drawer shows. */
 export const LOG_TAIL_BYTES = 64 * 1024;
 
-/** Whether two scans were asked about the same environments, in the same folders. */
+/**
+ * SVC-2, SVC-13: whether two scans were asked about the same environments,
+ * in the same folders, with the same bb terminals.
+ */
 function sameEnvironments(a: readonly HostEnvironment[], b: readonly HostEnvironment[]): boolean {
   return (
-    a.length === b.length && a.every((env, at) => env.id === b[at]?.id && env.path === b[at]?.path)
+    a.length === b.length &&
+    a.every((env, at) => {
+      const other = b[at];
+      return (
+        env.id === other?.id &&
+        env.path === other.path &&
+        env.terminals.length === other.terminals.length &&
+        env.terminals.every((id, i) => id === other.terminals[i])
+      );
+    })
   );
 }
 
@@ -50,7 +62,8 @@ function within(folder: string, path: string): boolean {
  * SVC-2: the environment a process on this host belongs to: the one its
  * `BB_ENVIRONMENT_ID` names, when it is one of `environments` (this host's);
  * else the one whose folder holds its working folder (the deepest, when
- * environments nest).
+ * environments nest); else the one whose bb terminals include its
+ * `BB_TERMINAL_SESSION_ID`.
  */
 export function environmentOf(
   environments: readonly HostEnvironment[],
@@ -59,12 +72,27 @@ export function environmentOf(
 ): string | null {
   const named = variables?.environmentId;
   if (named && environments.some((env) => env.id === named)) return named;
+  return folderOf(environments, cwd) ?? terminalOf(environments, variables);
+}
+
+/** SVC-2: the deepest environment whose folder holds `cwd`. */
+function folderOf(environments: readonly HostEnvironment[], cwd: string | null): string | null {
   if (cwd === null) return null;
   let best: HostEnvironment | null = null;
   for (const env of environments) {
     if (within(cwd, env.path) && (best === null || env.path.length > best.path.length)) best = env;
   }
   return best?.id ?? null;
+}
+
+/** SVC-2: the environment whose bb terminals include the process's `BB_TERMINAL_SESSION_ID`. */
+function terminalOf(
+  environments: readonly HostEnvironment[],
+  variables: BbVariables | null,
+): string | null {
+  const terminal = variables?.terminalSessionId;
+  if (!terminal) return null;
+  return environments.find((env) => env.terminals.includes(terminal))?.id ?? null;
 }
 
 /**

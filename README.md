@@ -31,9 +31,10 @@ Agents often start servers detached (`nohup … &`, a database's own daemon) so
 they outlive the session; those never show up as terminals. Open **Undershell**
 from the rail to see them (the title bar shows how many run): every process,
 on any machine that has environments, that listens on a TCP port and belongs
-to one of your environments, either because an agent of that
-environment started it (bb's `BB_ENVIRONMENT_ID` variable) or because it runs
-inside the environment's folder. Servers running in a terminal (a bb terminal,
+to one of your environments: an agent of that environment started it (bb's
+`BB_ENVIRONMENT_ID` variable), it runs inside the environment's folder, or,
+failing both, it runs in one of the environment's bb terminals, wherever its
+folder is. Servers running in a terminal (a bb terminal,
 Terminal.app, iTerm) are listed too, with rows like any other; bb's own
 processes are never listed or stopped.
 

@@ -92,6 +92,119 @@ describe("services: what is listed", () => {
     expect(server.calls.some((call) => call.args[0] === "eww")).toBe(false);
   });
 
+  /** A listener in a bb terminal, run from `cwd` with `env` besides its terminal's id. */
+  const inTerminal = (
+    pid: number,
+    terminalId: string,
+    cwd: string,
+    env: Record<string, string> = {},
+  ) => ({
+    pid,
+    tty: "ttys009",
+    command: `node preview-${pid}.js`,
+    cwd,
+    stdout: { type: "CHR" as const, path: "/dev/ttys009" },
+    env: { ...env, BB_TERMINAL_SESSION_ID: terminalId },
+    ports: [pid],
+  });
+  const STORAGE = "/Users/me/.bb/thread-storage/thr_x/preview";
+
+  it("SVC-2: else a process belongs to the environment of the bb terminal its BB_TERMINAL_SESSION_ID names; the terminal never moves one its variable or folder places", async () => {
+    const m = servicesMachine();
+    m.processes.push(
+      // Outside every folder, no variable: its terminal's environment.
+      inTerminal(4500, "term_wt", STORAGE),
+      // A variable naming an environment bb doesn't know: still its terminal's.
+      inTerminal(4501, "term_wt", STORAGE, { BB_ENVIRONMENT_ID: "env_gone" }),
+      // Its folder wins over its terminal.
+      inTerminal(4502, "term_wt", "/Users/me/repo/docs"),
+      // Its variable wins over its terminal.
+      inTerminal(4503, "term_wt", STORAGE, { BB_ENVIRONMENT_ID: "env_b" }),
+    );
+    const w = servicesWorld({
+      terminals: [{ id: "term_wt", title: "preview :4500", environmentId: "env_wt" }],
+    });
+    const server = await startServer(w, m);
+    const list = await server.call("services.list");
+    expect([4500, 4501, 4502, 4503].map((pid) => byPid(list, pid)?.environmentId)).toEqual([
+      "env_wt",
+      "env_wt",
+      "env_a",
+      "env_b",
+    ]);
+    const scan = server.harness.experimental_hostRpcCalls.find((c) => c.method === "scan");
+    expect((scan?.input as any)?.environments).toContainEqual({
+      id: "env_wt",
+      path: WORKTREE,
+      terminals: ["term_wt"],
+    });
+    // SVC-8, SVC-13: Stop's checks on the host place it the same way.
+    expect(await server.call("services.plan", server.id(4500, STARTED_AT))).toMatchObject({
+      outcome: "ready",
+      target: 4500,
+    });
+    // Once bb no longer has the terminal, nothing places it, and Stop finds it changed.
+    w.terminals = [];
+    const after = await server.call("services.list");
+    expect(byPid(after, 4500)).toBeUndefined();
+    expect(byPid(after, 4502)?.environmentId).toBe("env_a");
+    expect(await server.stop(4500, STARTED_AT, false)).toEqual({ outcome: "changed" });
+    expect(server.kills).toEqual([]);
+  });
+
+  it("SVC-2: a terminal bb doesn't know, or one in no environment, places nothing", async () => {
+    const m = servicesMachine();
+    m.processes.push(
+      inTerminal(4510, "term_unknown", STORAGE),
+      inTerminal(4511, "term_loose", STORAGE),
+    );
+    const w = servicesWorld({
+      terminals: [{ id: "term_loose", title: "scratch", environmentId: null }],
+    });
+    const server = await startServer(w, m);
+    const list = await server.call("services.list");
+    expect(pids(list)).not.toContain(4510);
+    expect(pids(list)).not.toContain(4511);
+  });
+
+  it("SVC-2: a terminal places a process only on its environment's host", async () => {
+    const m = servicesMachine();
+    // On desk-mac, naming a terminal of lima-strata's environment.
+    m.processes.push(inTerminal(4520, "term_r", STORAGE));
+    const remote = remoteMachine();
+    remote.processes.push({ ...inTerminal(4521, "term_r", "/tmp/preview"), tty: "pts/3" });
+    const w = servicesWorld({
+      terminals: [{ id: "term_r", title: "remote preview", environmentId: "env_remote" }],
+    });
+    const server = await startServer(w, m, { hosts: { host_2: remote } });
+    const list = await server.call("services.list");
+    expect(byPid(list, 4520)).toBeUndefined();
+    expect(byPid(list, 4521, "host_2")).toMatchObject({
+      environmentId: "env_remote",
+      terminalTitle: "remote preview",
+    });
+  });
+
+  it("SVC-2: when an environment's terminals can't be listed, its scan goes ahead as if no terminal matched", async () => {
+    const m = servicesMachine();
+    m.processes.push(inTerminal(4530, "term_wt", STORAGE));
+    const w = servicesWorld({
+      terminals: [{ id: "term_wt", title: "preview", environmentId: "env_wt" }],
+    });
+    const server = await startServer(w, m);
+    const listTerminals = server.sdk.terminals.list;
+    const read = listTerminals.getMockImplementation()!;
+    listTerminals.mockImplementation(async () => {
+      throw new Error("bb is restarting");
+    });
+    const failed = await server.call("services.list");
+    expect(failed.error).toBeNull();
+    expect(byPid(failed, 4530)).toBeUndefined();
+    expect(pids(failed)).toEqual(expect.arrayContaining([33438, 48345, 51002]));
+    listTerminals.mockImplementation(read);
+    expect(byPid(await server.call("services.list"), 4530)?.environmentId).toBe("env_wt");
+  });
+
   it("SVC-3: a process is listed whether or not it has a controlling terminal or BB_TERMINAL_SESSION_ID, and its row is the same", async () => {
     const m = servicesMachine();
     m.processes.push(
@@ -293,13 +406,13 @@ describe("services: what is listed", () => {
         "host_1",
         {
           environments: [
-            { id: "env_a", path: "/Users/me/repo" },
-            { id: "env_wt", path: WORKTREE },
-            { id: "env_b", path: "/Users/me/hub" },
+            { id: "env_a", path: "/Users/me/repo", terminals: [] },
+            { id: "env_wt", path: WORKTREE, terminals: [] },
+            { id: "env_b", path: "/Users/me/hub", terminals: [] },
           ],
         },
       ],
-      ["host_2", { environments: [{ id: "env_remote", path: "/home/me/repo" }] }],
+      ["host_2", { environments: [{ id: "env_remote", path: "/home/me/repo", terminals: [] }] }],
     ]);
     // The same PID on two hosts is two processes.
     expect(list.groups.find((g: any) => g.environmentId === "env_remote")).toMatchObject({
@@ -765,8 +878,8 @@ describe("services: on other hosts", () => {
     );
     // Each list scanned; the host was only ever asked about the newer environments.
     expect(scans.map((c: any) => c.input.environments)).toEqual([
-      [{ id: "env_remote", path: "/home/me/repo" }],
-      [{ id: "env_remote", path: "/home/me/repo" }],
+      [{ id: "env_remote", path: "/home/me/repo", terminals: [] }],
+      [{ id: "env_remote", path: "/home/me/repo", terminals: [] }],
     ]);
     expect(await server.call("services.plan", server.id(4375, STARTED_AT, "host_2"))).toEqual({
       outcome: "ready",
