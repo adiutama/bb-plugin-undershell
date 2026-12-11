@@ -1,10 +1,13 @@
 // Services: the servers running in bb environments outside bb terminals, as
 // one flat full-width table read like a log, newest first, with the thread
 // and the project as columns, and the selected process's log in a drawer
-// below it (ADR 202612111134). Rows an agent service record labels are named,
-// and the drawer adds their set and how to connect. Shown as the plugin
-// page's view, with the count in its title bar (ADR 202612110819). The server entry scans and signals the processes; the page
-// asks it over plugin RPC. Nothing here lives in the URL (SVC-21).
+// below it (ADR 202612111134), across every host with environments, with a
+// Machine column when there are several (ADR 202612111332). Rows an agent
+// service record labels are named, and the drawer adds their set and how to
+// connect. Shown as the plugin page's view, with the count in its title bar
+// (ADR 202612110819). The server entry has each host scan and signal its
+// processes; the page asks it over plugin RPC. Nothing here lives in the URL
+// (SVC-21).
 import {
   experimental_copyToClipboard,
   type PluginNavPanelProps,
@@ -38,7 +41,9 @@ import { useVisible } from "@/hooks/useVisible";
 import { message } from "@/lib/errors";
 import type {
   Connect,
+  PortLink,
   Service,
+  ServiceHost,
   ServiceSet,
   ServicesContract,
   StopExpectation,
@@ -48,17 +53,19 @@ import {
   filterRows,
   findWords,
   hasPassword,
+  hostName,
   localLink,
   MASK,
   maskUrl,
   placeName,
+  portUrl,
   programName,
   type ServiceRow,
   serviceCount,
   serviceKey,
   serviceRows,
   setLabel,
-  thisHostName,
+  titleHost,
 } from "@/lib/services-view";
 import { formatAgo } from "@/lib/time";
 import { cn } from "@/lib/utils";
@@ -89,10 +96,13 @@ const DRAWER_BUTTON_CLASS =
   "h-7 gap-1.5 border-foreground/12 px-2.5 text-[12.5px] font-normal pointer-coarse:h-9 [&_[data-icon-root]]:size-3.5";
 const STOP_BUTTON_CLASS = cn("border-destructive/35", DESTRUCTIVE_TEXT);
 
-/** SVC-6: where "Open" points for a port. */
-export function serviceUrl(port: number): string {
-  return `http://127.0.0.1:${port}`;
+/** A process's identity in the server's RPC: its host, PID and start time. */
+function identity(service: Service) {
+  return { hostId: service.hostId, pid: service.pid, startedAt: service.startedAt };
 }
+
+/** SVC-6: opens a port of a listed process, as its host's link says. */
+type OpenPort = (service: Service, port: number) => void;
 
 /**
  * SVC-10: the list, scanned every 5 s while the Services view is `shown`, and
@@ -182,16 +192,19 @@ function useServiceLog(rpc: Rpc, service: Service | null, listed: boolean, visib
   const rpcRef = useRef(rpc);
   rpcRef.current = rpc;
   const key = service ? serviceKey(service) : null;
+  const hostId = service?.hostId;
   const pid = service?.pid;
   const startedAt = service?.startedAt;
   useEffect(() => {
-    if (key === null || pid === undefined || startedAt === undefined) return;
+    if (key === null || hostId === undefined || pid === undefined || startedAt === undefined) {
+      return;
+    }
     if (!listed || !visible) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const read = async () => {
       try {
-        const result = await rpcRef.current.call("services.log", { pid, startedAt });
+        const result = await rpcRef.current.call("services.log", { hostId, pid, startedAt });
         if (cancelled) return;
         // Ended: the list says so on its next scan; keep what was shown.
         if (result.outcome === "none") setState({ key, log: { kind: "none" } });
@@ -206,7 +219,7 @@ function useServiceLog(rpc: Rpc, service: Service | null, listed: boolean, visib
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [key, pid, startedAt, listed, visible]);
+  }, [key, hostId, pid, startedAt, listed, visible]);
   return state && state.key === key ? state.log : ({ kind: "loading" } as const);
 }
 
@@ -221,14 +234,17 @@ function useServiceConnect(rpc: Rpc, service: Service | null, listed: boolean) {
   const rpcRef = useRef(rpc);
   rpcRef.current = rpc;
   const key = service ? serviceKey(service) : null;
+  const hostId = service?.hostId;
   const pid = service?.pid;
   const startedAt = service?.startedAt;
   const labelled = Boolean(service?.name && service.set);
   useEffect(() => {
-    if (key === null || pid === undefined || startedAt === undefined) return;
+    if (key === null || hostId === undefined || pid === undefined || startedAt === undefined) {
+      return;
+    }
     if (!listed || !labelled) return;
     let cancelled = false;
-    void rpcRef.current.call("services.connect", { pid, startedAt }).then(
+    void rpcRef.current.call("services.connect", { hostId, pid, startedAt }).then(
       (result) => {
         if (!cancelled && result.outcome !== "ended") setState({ key, connect: result });
       },
@@ -239,7 +255,7 @@ function useServiceConnect(rpc: Rpc, service: Service | null, listed: boolean) {
     return () => {
       cancelled = true;
     };
-  }, [key, pid, startedAt, listed, labelled]);
+  }, [key, hostId, pid, startedAt, listed, labelled]);
   return state && state.key === key ? state.connect : null;
 }
 
@@ -264,7 +280,7 @@ export function ServicesView({ store, visible }: { store: ServicesStore; visible
   // SVC-5, SVC-16, SVC-21: the selected row, kept here only; once the process
   // is no longer listed, the drawer shows it as it was.
   const [selected, setSelected] = useState<ServiceRow | null>(null);
-  const rows = serviceRows(list?.groups ?? []);
+  const rows = serviceRows(list?.groups ?? [], list?.hosts ?? []);
   const selectedKey = selected ? serviceKey(selected.service) : null;
   const current = rows.find((row) => serviceKey(row.service) === selectedKey) ?? null;
   const ended = selected !== null && list !== null && current === null;
@@ -308,10 +324,7 @@ export function ServicesView({ store, visible }: { store: ServicesStore; visible
 
   /** SVC-19: what Stop would signal now; null when the process changed. */
   const planStop = async (service: Service) => {
-    const plan = await rpc.call("services.plan", {
-      pid: service.pid,
-      startedAt: service.startedAt,
-    });
+    const plan = await rpc.call("services.plan", identity(service));
     if (plan.outcome === "changed") return null;
     const expected: StopExpectation = {
       scope: plan.scope,
@@ -343,12 +356,7 @@ export function ServicesView({ store, visible }: { store: ServicesStore; visible
         changed();
         return;
       }
-      const result = await rpc.call("services.stop", {
-        pid: service.pid,
-        startedAt: service.startedAt,
-        force,
-        expected,
-      });
+      const result = await rpc.call("services.stop", { ...identity(service), force, expected });
       if (result.outcome === "changed") changed();
       else {
         if (!force) setStopped((map) => new Map(map).set(serviceKey(service), Date.now()));
@@ -362,12 +370,28 @@ export function ServicesView({ store, visible }: { store: ServicesStore; visible
     }
   };
 
+  // SVC-6: on another host, bb routes the port through its tunnel first.
+  const openPort: OpenPort = (service, port) => {
+    void (async () => {
+      try {
+        const opened = await rpc.call("services.open", { ...identity(service), port });
+        if (opened.outcome === "url") window.open(opened.url, "_blank", "noopener,noreferrer");
+        else if (opened.outcome === "none") toast.error(opened.reason);
+        else changed();
+      } catch (cause) {
+        toast.error(`Could not open :${port}: ${message(cause)}`);
+      }
+    })();
+  };
+
   const words = findWords(find);
-  // SVC-11: only this host's environments are checked; SVC-31: no other is shown.
   const shownRows = filterRows(rows, words);
-  // SVC-32: once a scan ran, the title names this host.
-  const thisHost = list ? thisHostName(list.hosts) : "";
-  const titleHost = list?.available && list.hostKnown ? thisHost : null;
+  const hosts = list?.hosts ?? [];
+  // SVC-32: the one host with environments, named in the title.
+  const onlyHost = titleHost(hosts);
+  // SVC-12, SVC-31: a host that could not be scanned is said once, under the title.
+  const notes = hosts.flatMap((host) => (host.scan === "listed" ? [] : [hostNote(host)]));
+  const anyListed = hosts.length === 0 || hosts.some((host) => host.scan === "listed");
 
   let body: ReactNode;
   if (list === null) {
@@ -376,23 +400,12 @@ export function ServicesView({ store, visible }: { store: ServicesStore; visible
     ) : (
       <EmptyPane icon="Zap" message="Looking for services…" />
     );
-  } else if (!list.available) {
-    // SVC-12; SVC-11 too when bb's host is unknown.
-    body = (
-      <EmptyPane
-        icon="Zap"
-        message="Service detection is unavailable on this machine: lsof was not found."
-      >
-        {list.hostKnown ? null : <p>{UNKNOWN_HOST}</p>}
-      </EmptyPane>
-    );
-  } else if (!list.hostKnown) {
-    // SVC-11: no environment was checked, so nothing else is shown.
-    body = <EmptyPane icon="Zap" message={UNKNOWN_HOST} />;
   } else if (shownRows.length > 0) {
     body = (
       <ServicesTable
         rows={shownRows}
+        machines={hosts.length > 1}
+        openPort={openPort}
         selectedKey={current ? selectedKey : null}
         now={now}
         stopState={stopState}
@@ -406,16 +419,22 @@ export function ServicesView({ store, visible }: { store: ServicesStore; visible
     // SVC-15
     body = (
       <p className="px-4 pt-4 text-[12.5px] text-muted-foreground">
-        No service on {thisHost} matches “{find.trim()}”.
+        No service matches “{find.trim()}”.
       </p>
     );
-  } else {
+  } else if (anyListed) {
     // SVC-17
     body = (
-      <EmptyPane icon="Zap" message={`No servers running on ${thisHost}.`}>
+      <EmptyPane
+        icon="Zap"
+        message={onlyHost ? `No servers running on ${onlyHost}.` : "No servers running."}
+      >
         <p>{EMPTY_EXPLANATION}</p>
       </EmptyPane>
     );
+  } else {
+    // SVC-12, SVC-31: no host could say; the lines under the title say why.
+    body = null;
   }
   const shownStop = shown && !ended ? stopState(shown) : "none";
 
@@ -425,11 +444,11 @@ export function ServicesView({ store, visible }: { store: ServicesStore; visible
         <header className={cn(BAND_CLASS, "flex items-center gap-3 pl-5 pr-3")}>
           <h2 className="min-w-0 truncate text-[13px] font-semibold">
             Services
-            {titleHost !== null ? (
+            {onlyHost !== null ? (
               <>
                 {" on "}
                 <span data-title-host="" className={cn("font-normal", SUBTLE)}>
-                  {titleHost}
+                  {onlyHost}
                 </span>
               </>
             ) : null}
@@ -463,10 +482,21 @@ export function ServicesView({ store, visible }: { store: ServicesStore; visible
               : `Could not list every environment: ${list?.error}`}
           </p>
         ) : null}
+        {notes.length > 0 ? (
+          <div
+            data-host-notes=""
+            className={cn("shrink-0 border-b border-foreground/8 px-5 py-1.5 text-[12px]", SUBTLE)}
+          >
+            {notes.map((note) => (
+              <p key={note}>{note}</p>
+            ))}
+          </div>
+        ) : null}
         <div className="flex min-h-0 flex-1 flex-col overflow-auto">{body}</div>
         {shownRow ? (
           <LogDrawer
             row={shownRow}
+            openPort={openPort}
             ended={ended}
             log={log}
             connect={connect}
@@ -508,8 +538,13 @@ export function ServicesView({ store, visible }: { store: ServicesStore; visible
 const EMPTY_EXPLANATION =
   "Services lists processes listening on a port inside an environment's folder, or started by one of its threads, that are not running in a bb terminal.";
 
-/** SVC-11: without bb's own host, no environment could be checked. */
-const UNKNOWN_HOST = "Could not tell which machine bb runs on, so no environment was checked.";
+/** SVC-12, SVC-31: why a host's servers are not shown. */
+function hostNote(host: ServiceHost): string {
+  const name = hostName(host);
+  return host.scan === "unavailable"
+    ? `Service detection is unavailable on ${name}: lsof was not found.`
+    : `${name} didn't answer; its servers aren't shown.`;
+}
 
 /** SVC-19: how many processes Stop signals. */
 function stopDescription(service: Service, commands: readonly string[]): string {
@@ -524,6 +559,8 @@ type StopState = "none" | "stopping" | "force";
 /** SVC-4: one flat table, no header rows: a row per process, in the order given. */
 function ServicesTable({
   rows,
+  machines,
+  openPort,
   selectedKey,
   now,
   stopState,
@@ -533,6 +570,9 @@ function ServicesTable({
   onForceStop,
 }: {
   rows: readonly ServiceRow[];
+  /** SVC-32: more than one host has environments. */
+  machines: boolean;
+  openPort: OpenPort;
   selectedKey: string | null;
   now: number;
   stopState: (service: Service) => StopState;
@@ -550,6 +590,7 @@ function ServicesTable({
         <col className="w-[150px]" />
         <col />
         <col className="w-[22%]" />
+        {machines ? <col className="w-[130px]" /> : null}
         <col className={states.includes("stopping") ? "w-[88px]" : "w-[56px]"} />
         <col className={states.includes("force") ? "w-[136px]" : "w-[52px]"} />
       </colgroup>
@@ -567,6 +608,11 @@ function ServicesTable({
           <th scope="col" className={head}>
             Project
           </th>
+          {machines ? (
+            <th scope="col" className={head}>
+              Machine
+            </th>
+          ) : null}
           <th scope="col" className={cn(head, "text-right")}>
             Up
           </th>
@@ -580,6 +626,8 @@ function ServicesTable({
           <ServiceTableRow
             key={serviceKey(row.service)}
             row={row}
+            machine={machines}
+            openPort={openPort}
             selected={serviceKey(row.service) === selectedKey}
             now={now}
             stop={stopState(row.service)}
@@ -594,35 +642,72 @@ function ServicesTable({
   );
 }
 
-/** SVC-6: each port opens `http://127.0.0.1:<port>` in a new tab, without selecting the row. */
-function PortLinks({ service, selected }: { service: Service; selected: boolean }) {
+/**
+ * SVC-6: each port opens in a new tab, without selecting the row: at
+ * `127.0.0.1` on this host, through bb's tunnel on another. A port bb cannot
+ * open is plain text, and hovering it says why.
+ */
+function PortLinks({
+  service,
+  link,
+  openPort,
+  selected,
+}: {
+  service: Service;
+  link: PortLink;
+  openPort: OpenPort;
+  selected: boolean;
+}) {
+  const portClass =
+    "inline-flex items-center gap-1.5 rounded-sm font-mono text-[13px] font-semibold tabular-nums text-foreground";
   return (
     <span>
-      {service.ports.map((port, index) => (
-        <span key={port}>
-          {index > 0 ? " " : null}
-          <a
-            href={serviceUrl(port)}
-            target="_blank"
-            rel="noopener noreferrer"
-            aria-label={`Open :${port} in a new tab`}
-            title={serviceUrl(port)}
-            onClick={(event) => event.stopPropagation()}
-            className="inline-flex items-center gap-1.5 rounded-sm font-mono text-[13px] font-semibold tabular-nums text-foreground underline-offset-2 outline-none hover:underline focus-visible:ring-1 focus-visible:ring-ring"
-          >
-            :{port}
-            <Icon
-              name="ExternalLink"
-              className={cn(
-                "size-3",
-                SUBTLE,
-                selected ? "opacity-100" : "opacity-0 group-hover/row:opacity-100",
-              )}
-              aria-hidden="true"
-            />
-          </a>
-        </span>
-      ))}
+      {service.ports.map((port, index) => {
+        const url = portUrl(link, port);
+        return (
+          <span key={port}>
+            {index > 0 ? " " : null}
+            {url === null ? (
+              <span
+                data-port-closed=""
+                title={link.kind === "none" ? link.reason : undefined}
+                className={portClass}
+              >
+                :{port}
+              </span>
+            ) : (
+              <a
+                href={url}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label={`Open :${port} in a new tab`}
+                title={url}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  if (link.kind !== "tunnel") return;
+                  event.preventDefault();
+                  openPort(service, port);
+                }}
+                className={cn(
+                  portClass,
+                  "underline-offset-2 outline-none hover:underline focus-visible:ring-1 focus-visible:ring-ring",
+                )}
+              >
+                :{port}
+                <Icon
+                  name="ExternalLink"
+                  className={cn(
+                    "size-3",
+                    SUBTLE,
+                    selected ? "opacity-100" : "opacity-0 group-hover/row:opacity-100",
+                  )}
+                  aria-hidden="true"
+                />
+              </a>
+            )}
+          </span>
+        );
+      })}
     </span>
   );
 }
@@ -697,6 +782,8 @@ function Program({
 
 function ServiceTableRow({
   row,
+  machine,
+  openPort,
   selected,
   now,
   stop,
@@ -706,6 +793,9 @@ function ServiceTableRow({
   onForceStop,
 }: {
   row: ServiceRow;
+  /** SVC-32: the Machine column is shown. */
+  machine: boolean;
+  openPort: OpenPort;
   selected: boolean;
   now: number;
   stop: StopState;
@@ -733,7 +823,7 @@ function ServiceTableRow({
           selected ? "border-l-foreground/60" : "border-l-transparent",
         )}
       >
-        <PortLinks service={service} selected={selected} />
+        <PortLinks service={service} link={row.link} openPort={openPort} selected={selected} />
       </td>
       <td className={cell}>
         <Program command={service.command} name={service.name} set={service.set} />
@@ -765,6 +855,11 @@ function ServiceTableRow({
         )}
       </td>
       <td className={cn(cell, "text-foreground/80")}>{row.projectName}</td>
+      {machine ? (
+        <td data-machine="" className={cn(cell, "text-foreground/80")}>
+          {row.hostName}
+        </td>
+      ) : null}
       <td className={cn(cell, "text-right tabular-nums", SUBTLE)}>
         {stop === "none" ? formatAgo(service.startedAt, now) : "Stopping…"}
       </td>
@@ -836,8 +931,19 @@ function RowMenu({
   );
 }
 
-/** SVC-6: the drawer's Open: the port, or a menu with one item per port. */
-function OpenButton({ service }: { service: Service }) {
+/**
+ * SVC-6: the drawer's Open: the port, or a menu with one item per port, each
+ * opening as the row's port does.
+ */
+function OpenButton({
+  service,
+  link,
+  openPort,
+}: {
+  service: Service;
+  link: PortLink;
+  openPort: OpenPort;
+}) {
   const [only] = service.ports;
   const label = (
     <>
@@ -845,14 +951,30 @@ function OpenButton({ service }: { service: Service }) {
       Open
     </>
   );
+  if (link.kind === "none") {
+    // A disabled button shows no tooltip of its own; its wrapper says why.
+    return (
+      <span title={link.reason} className="inline-flex">
+        <Button variant="outline" size="sm" className={DRAWER_BUTTON_CLASS} disabled>
+          {label}
+        </Button>
+      </span>
+    );
+  }
+  const onClick = (port: number) => (event: { preventDefault(): void }) => {
+    if (link.kind !== "tunnel") return;
+    event.preventDefault();
+    openPort(service, port);
+  };
   if (service.ports.length === 1 && only !== undefined) {
     return (
       <Button asChild variant="outline" size="sm" className={DRAWER_BUTTON_CLASS}>
         <a
-          href={serviceUrl(only)}
+          href={portUrl(link, only) ?? undefined}
           target="_blank"
           rel="noopener noreferrer"
           aria-label={`Open :${only} in a new tab`}
+          onClick={onClick(only)}
         >
           {label}
         </a>
@@ -869,7 +991,12 @@ function OpenButton({ service }: { service: Service }) {
       <DropdownMenuContent align="end">
         {service.ports.map((port) => (
           <DropdownMenuItem key={port} asChild>
-            <a href={serviceUrl(port)} target="_blank" rel="noopener noreferrer">
+            <a
+              href={portUrl(link, port) ?? undefined}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={onClick(port)}
+            >
               Open :{port}
             </a>
           </DropdownMenuItem>
@@ -893,6 +1020,7 @@ function fileName(path: string): string {
  */
 function LogDrawer({
   row,
+  openPort,
   ended,
   log,
   connect,
@@ -903,6 +1031,7 @@ function LogDrawer({
   onClose,
 }: {
   row: ServiceRow;
+  openPort: OpenPort;
   ended: boolean;
   log: LogState;
   connect: ConnectState | null;
@@ -990,7 +1119,7 @@ function LogDrawer({
         <span className="ml-auto flex shrink-0 items-center gap-3.5">
           {ended ? null : (
             <>
-              <OpenButton service={service} />
+              <OpenButton service={service} link={row.link} openPort={openPort} />
               {stop === "force" ? (
                 <Button
                   variant="outline"

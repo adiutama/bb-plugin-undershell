@@ -5,6 +5,7 @@ import {
   disposeServers,
   labelledMachine,
   RECORD,
+  remoteMachine,
   servicesMachine,
   servicesWorld,
   startServer,
@@ -49,7 +50,7 @@ describe("agent surface: services", () => {
     vi.useRealTimers();
   });
 
-  it("AGENT-7: chooses the calling thread's environment or --environment, and says when it has none or is not checked", async () => {
+  it("AGENT-7: chooses the calling thread's environment or --environment, and says when it has none", async () => {
     const server = await startServer(servicesWorld(), servicesMachine());
     const own = await server.runCli(["services"], { threadId: "thr_map" });
     expect(own.stdout).toContain("Services in environment env_wt");
@@ -58,11 +59,29 @@ describe("agent surface: services", () => {
     });
     expect(main.stdout).toContain("Services in environment env_a");
     expect(main.stdout).toContain("(none running)");
-    const remote = await server.runCli(["services", "--environment", "env_remote"]);
-    expect(remote.stdout).toContain("Not checked: the environment is on another host.");
     const none = await server.runCli(["services"]);
     expect(none.exitCode).not.toBe(0);
     expect(none.stderr).toContain("--environment");
+  });
+
+  it("AGENT-7: an environment on another host is listed from that host, scanning only it; one that didn't answer says so", async () => {
+    const hosts: Record<string, any> = { host_2: remoteMachine() };
+    const server = await startServer(servicesWorld(), servicesMachine(), { hosts });
+    const remote = await server.runCli(["services", "--environment", "env_remote"]);
+    expect(remote.stdout).toContain(
+      "Services in environment env_remote (kai-platform › remote-box)",
+    );
+    expect(remote.stdout).toContain("  :8080  pid 33438");
+    expect(remote.stdout).toContain("    log /home/me/repo/.agents/api.log");
+    expect(remote.stdout).not.toContain("s3cr3t");
+    expect(server.harness.experimental_hostRpcCalls.map((c) => c.hostId)).toEqual(["host_2"]);
+    hosts.host_2 = "offline";
+    const down = await startServer(servicesWorld(), servicesMachine(), { hosts });
+    const result = await down.runCli(["services", "--environment", "env_remote", "--json"]);
+    expect(JSON.parse(result.stdout ?? "")).toMatchObject({ checked: false, services: [] });
+    expect((await down.runCli(["services", "--environment", "env_remote"])).stdout).toContain(
+      "  Not checked: lima-strata didn't answer.",
+    );
   });
 
   it("AGENT-8: --json prints each process's pid, ports, command, startedAt, threadId, logPath, environmentId, name, and set", async () => {
@@ -105,6 +124,26 @@ describe("agent surface: services", () => {
     // Unlabelled processes print as before.
     const plain = await server.runCli(["services", "--environment", "env_b"]);
     expect(plain.stdout).not.toContain("service ");
+  });
+
+  it("AGENT-7: an environment on another host is listed from that host, scanning only it; one that didn't answer says so", async () => {
+    const hosts: Record<string, any> = { host_2: remoteMachine() };
+    const server = await startServer(servicesWorld(), servicesMachine(), { hosts });
+    const remote = await server.runCli(["services", "--environment", "env_remote"]);
+    expect(remote.stdout).toContain(
+      "Services in environment env_remote (kai-platform › remote-box)",
+    );
+    expect(remote.stdout).toContain("  :8080  pid 33438");
+    expect(remote.stdout).toContain("    log /home/me/repo/.agents/api.log");
+    expect(remote.stdout).not.toContain("s3cr3t");
+    expect(server.harness.experimental_hostRpcCalls.map((c) => c.hostId)).toEqual(["host_2"]);
+    hosts.host_2 = "offline";
+    const down = await startServer(servicesWorld(), servicesMachine(), { hosts });
+    const result = await down.runCli(["services", "--environment", "env_remote", "--json"]);
+    expect(JSON.parse(result.stdout ?? "")).toMatchObject({ checked: false, services: [] });
+    expect((await down.runCli(["services", "--environment", "env_remote"])).stdout).toContain(
+      "  Not checked: lima-strata didn't answer.",
+    );
   });
 
   it("AGENT-8: --json adds each process's name and set (record, id, title); never URLs or credentials", async () => {

@@ -1,6 +1,6 @@
 # Agent surface
 
-- Status: agreed
+- Status: implemented
 - Prefix: AGENT
 - Decisions: 202612110819, 202612111134, 202612111332
 

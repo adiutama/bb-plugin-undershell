@@ -29,19 +29,21 @@ opens the Services view.
 
 Agents often start servers detached (`nohup … &`, a database's own daemon) so
 they outlive the session; those never show up as terminals. Open **Undershell**
-from the rail to see them (the title bar shows how many run): every process on
-this machine that listens on a TCP port and belongs to one of your
-environments, either because an agent of that
+from the rail to see them (the title bar shows how many run): every process,
+on any machine that has environments, that listens on a TCP port and belongs
+to one of your environments, either because an agent of that
 environment started it (bb's `BB_ENVIRONMENT_ID` variable) or because it runs
 inside the environment's folder. Processes with a terminal (a bb terminal,
 Terminal.app, iTerm) are left out, and bb's own processes are never listed or
 stopped.
 
 - One flat table, read like a log, newest first: each process's port (a link
-  that opens `http://127.0.0.1:<port>`), its program (`node`, `postgres`;
+  that opens `http://127.0.0.1:<port>`, or on another machine the port through
+  bb's shared-port tunnel for it), its program (`node`, `postgres`;
   point at it for the full command line), the thread that started it (a link
   to the thread; for a process no thread started, its environment's name),
-  its project, and how long it has been up. Point at the thread to see
+  its project, the machine it runs on (when more than one has environments),
+  and how long it has been up. Point at the thread to see
   `project › environment`. **Find** narrows the rows by port, command line,
   PID, service or set name, thread, project or environment.
 - Servers labelled with an *agent service record* (see below) are named by
@@ -70,8 +72,15 @@ stopped.
 - The list refreshes every 5 seconds while the page is shown, and not at all
   while it is hidden. It needs `lsof` (macOS and Linux); without it the view
   says so.
-- Only the machine running bb is checked, and the title says which one
-  ("Services on studio-mac"). Environments on other machines are not shown.
+- Every machine with environments is checked at once, by the plugin's host
+  entry running there; Stop, the log and the record are handled on the
+  process's own machine, and of a process's environment only bb's and the
+  agent service variables leave it. With one such machine, the title names it
+  ("Services on studio-mac"). A machine that doesn't answer gets one line
+  under the title ("lima-strata didn't answer; its servers aren't shown.") and
+  is tried again after a while. Opening a port on another machine asks bb to
+  route that port through its tunnel; where bb can't, the port is copy-only
+  and pointing at it says why.
 
 #### Agent service records
 
@@ -95,7 +104,7 @@ Agents and you can list an environment's servers from the command line:
 
 ```sh
 bb undershell services                      # the calling thread's environment
-bb undershell services --environment env_…  # any environment
+bb undershell services --environment env_…  # any environment, on any machine
 bb undershell services --json               # pid, ports, command, startedAt, threadId, logPath, name, set
 ```
 

@@ -23,6 +23,8 @@ import {
   disposeServers,
   labelledMachine,
   recordJson,
+  remoteMachine,
+  type ServerOptions,
   servicesMachine,
   servicesWorld,
   startServer,
@@ -35,6 +37,7 @@ const METHODS = [
   "services.stop",
   "services.log",
   "services.connect",
+  "services.open",
 ] as const;
 
 let visibility: DocumentVisibilityState = "visible";
@@ -76,9 +79,20 @@ afterEach(async () => {
 /** The title bar (SVC-1). */
 const titleBar = () => screen.getByTestId("title-bar");
 
+/** servicesWorld without its environment on lima-strata: one host has environments. */
+function localWorld(overrides: Partial<World> = {}): World {
+  const w = servicesWorld(overrides);
+  w.environments = w.environments.filter((env) => env.hostId === "host_1");
+  return w;
+}
+
 /** The plugin's page and its title bar over a server running on `m`, its RPC wired through. */
-async function mountServices(w: World = servicesWorld(), m: Machine = servicesMachine()) {
-  const server = await startServer(w, m);
+async function mountServices(
+  w: World = localWorld(),
+  m: Machine = servicesMachine(),
+  options: ServerOptions = {},
+) {
+  const server = await startServer(w, m, options);
   const rpc = Object.fromEntries(
     METHODS.map((method) => [method, vi.fn((input: unknown) => server.call(method, input))]),
   );
@@ -133,7 +147,7 @@ describe("services page", () => {
   it("SVC-1: with no listed service, the title bar shows no count", async () => {
     const m = servicesMachine();
     m.processes = m.processes.filter((p) => ![48345, 33438, 51002].includes(p.pid));
-    const { rpc } = await mountServices(servicesWorld(), m);
+    const { rpc } = await mountServices(localWorld(), m);
     await waitFor(() => expect(listCalls(rpc)).toBe(1));
     await act(async () => {});
     expect(titleBar()).toBeEmptyDOMElement();
@@ -174,7 +188,7 @@ describe("services page", () => {
       env: {},
       ports: [3000],
     });
-    await mountServices(servicesWorld(), m);
+    await mountServices(localWorld(), m);
     await screen.findByRole("table", { name: "Services" });
     // vite 23:40:00, api 20:19:50, then 20:16:31 by port: :3000 before :55400.
     expect(shownPids()).toEqual([51002, 48345, 61000, 33438]);
@@ -191,45 +205,25 @@ describe("services page", () => {
     );
   });
 
-  it("SVC-31: environments on another host are never shown: no row, line, list or count, a find included", async () => {
-    const w = servicesWorld();
-    w.environments.push({
-      id: "env_remote_2",
-      projectId: "proj_2",
-      name: null,
-      branchName: "feat/remote-two",
-      path: "/home/me/hub",
-      hostId: "host_2",
-      status: "ready",
-    });
-    await mountServices(w);
+  it("SVC-31: a host that didn't answer gets one muted line under the title; the other hosts' rows stay", async () => {
+    await mountServices(servicesWorld(), servicesMachine(), { hosts: { host_2: "offline" } });
+    await screen.findByRole("table", { name: "Services" });
+    const note = screen.getByText("lima-strata didn't answer; its servers aren't shown.");
+    expect(note.closest("[data-host-notes]")).toHaveClass("text-[var(--subtle-foreground)]");
+    expect(shownPids()).toEqual([51002, 48345, 33438]);
+    expect(screen.getAllByText(/didn't answer/)).toHaveLength(1);
+  });
+
+  it("SVC-31: a host that answers with no servers shows nothing", async () => {
+    await mountServices(servicesWorld());
     await screen.findByRole("table", { name: "Services" });
     const view = screen.getByRole("region", { name: "Services" });
-    expect(shownPids()).toEqual([51002, 48345, 33438]);
-    for (const text of ["remote-box", "feat/remote-two", "lima-strata", "Not checked"]) {
-      expect(view).not.toHaveTextContent(text);
-    }
-    // No disclosure: only the ⋯ menus expand.
-    expect(view.querySelector("[aria-expanded]:not([aria-haspopup])")).toBeNull();
-    fireEvent.change(screen.getByRole("textbox", { name: "Find service" }), {
-      target: { value: "remote" },
-    });
-    expect(screen.getByText("No service on desk-mac matches “remote”.")).toBeVisible();
     expect(view).not.toHaveTextContent("lima-strata");
     expect(view).not.toHaveTextContent("remote-box");
+    expect(view.querySelector("[data-host-notes]")).toBeNull();
   });
 
-  it("SVC-31, SVC-17: with nothing listed here, only the message shows, nothing about other hosts", async () => {
-    const m = servicesMachine();
-    m.processes = m.processes.filter((p) => ![48345, 33438, 51002].includes(p.pid));
-    await mountServices(servicesWorld(), m);
-    await screen.findByText("No servers running on desk-mac.");
-    const view = screen.getByRole("region", { name: "Services" });
-    expect(view).not.toHaveTextContent("lima-strata");
-    expect(view).not.toHaveTextContent("Not checked");
-  });
-
-  it("SVC-32: once a scan ran, the title reads Services on this host, the host muted", async () => {
+  it("SVC-32: with one host with environments, the title reads Services on it, muted, and there is no Machine column", async () => {
     await mountServices();
     await screen.findByRole("table", { name: "Services" });
     const title = screen.getByRole("heading", { level: 2 });
@@ -237,56 +231,44 @@ describe("services page", () => {
     const host = title.querySelector("[data-title-host]");
     expect(host).toHaveTextContent(/^desk-mac$/);
     expect(host).toHaveClass("text-[var(--subtle-foreground)]");
-    expect(screen.queryByText(/is checked/)).toBeNull();
+    expect(screen.queryByRole("columnheader", { name: "Machine" })).toBeNull();
   });
 
-  it("SVC-32: when bb gives this host no name, the title says this machine", async () => {
-    await mountServices(servicesWorld({ hosts: [] }));
+  it("SVC-32: when bb gives that host no name, the title says this machine", async () => {
+    await mountServices(localWorld({ hosts: [] }));
     await screen.findByRole("table", { name: "Services" });
     expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent(
       /^Services on this machine$/,
     );
   });
 
-  it("SVC-32: the title is just Services when bb's host is unknown or detection is unavailable", async () => {
-    await mountServices(servicesWorld({ localHostId: null }));
-    await screen.findByText(
-      "Could not tell which machine bb runs on, so no environment was checked.",
-    );
-    expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent(/^Services$/);
-    cleanup();
-    const m = servicesMachine();
-    m.lsof = false;
-    await mountServices(servicesWorld(), m);
-    await screen.findByText(
-      "Service detection is unavailable on this machine: lsof was not found.",
-    );
-    expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent(/^Services$/);
-  });
-
-  it("SVC-18, SVC-14: a known starting thread is a link that opens the thread without selecting the row; otherwise the environment's name, muted, no link; hovering shows project › environment", async () => {
-    const { slot } = await mountServices();
+  it("SVC-32, SVC-11: with several hosts with environments, the title is Services and a Machine column between Project and Up names each row's host", async () => {
+    await mountServices(servicesWorld(), servicesMachine(), { hosts: { host_2: remoteMachine() } });
     await screen.findByRole("table", { name: "Services" });
-    const byThread = within(row(48345)).getAllByRole("cell")[2]!;
-    expect(byThread).toHaveAttribute("title", "kai-platform › bb/map-all-page-urls");
-    fireEvent.click(within(byThread).getByRole("button", { name: "Map all page URLs" }));
-    expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({
-      method: "toThread",
-      threadId: "thr_map",
-    });
-    expect(row(48345)).not.toHaveAttribute("data-selected");
-    expect(screen.queryByRole("region", { name: "Log" })).toBeNull();
-    // No thread: the environment's name, muted, and nothing to click.
-    const byHand = within(row(51002)).getAllByRole("cell")[2]!;
-    expect(byHand).toHaveTextContent(/^main$/);
-    expect(within(byHand).getByText("main")).toHaveClass("text-[var(--subtle-foreground)]");
-    expect(within(byHand).queryByRole("button")).toBeNull();
-    expect(within(byHand).queryByRole("link")).toBeNull();
-    expect(byHand).toHaveAttribute("title", "undershell › main");
+    expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent(/^Services$/);
+    expect(screen.getAllByRole("columnheader").map((th) => th.textContent)).toEqual([
+      "Port",
+      "Program",
+      "Thread",
+      "Project",
+      "Machine",
+      "Up",
+      "Actions",
+    ]);
+    // One table, newest first, across hosts; the same PID on two hosts is two rows.
+    const rows = Array.from(table().querySelectorAll<HTMLElement>("[data-service-pid]"));
+    expect(
+      rows.map((r) => [r.dataset.servicePid, r.querySelector("[data-machine]")?.textContent]),
+    ).toEqual([
+      ["51002", "desk-mac"],
+      ["48345", "desk-mac"],
+      ["33438", "lima-strata"],
+      ["33438", "desk-mac"],
+    ]);
   });
 
   it("SVC-15: the header shows the title and a find field; finding narrows rows by every word, the PID, thread and project included", async () => {
-    const w = servicesWorld();
+    const w = localWorld();
     // A word only the thread's title has.
     w.threads[0]!.title = "Map all page URLs for payments";
     await mountServices(w);
@@ -311,41 +293,25 @@ describe("services page", () => {
     expect(shownPids()).toEqual([51002]);
     fireEvent.change(find, { target: { value: "nginx" } });
     expect(screen.queryByRole("table")).toBeNull();
-    expect(screen.getByText("No service on desk-mac matches “nginx”.")).toBeInTheDocument();
+    expect(screen.getByText("No service matches “nginx”.")).toBeInTheDocument();
   });
 
-  it("SVC-15: with no process listed at all, a find says no service on this host matches", async () => {
+  it("SVC-15: with no process listed at all, a find says no service matches", async () => {
     const m = servicesMachine();
     m.processes = m.processes.filter((p) => ![48345, 33438, 51002].includes(p.pid));
-    await mountServices(servicesWorld(), m);
+    await mountServices(localWorld(), m);
     await screen.findByText("No servers running on desk-mac.");
     fireEvent.change(screen.getByRole("textbox", { name: "Find service" }), {
       target: { value: "vite" },
     });
-    expect(screen.getByText("No service on desk-mac matches “vite”.")).toBeVisible();
+    expect(screen.getByText("No service matches “vite”.")).toBeVisible();
     expect(screen.queryByText(/No servers running/)).toBeNull();
   });
 
-  it("SVC-15, SVC-11: when bb does not say which host it runs on, a find shows SVC-11's message", async () => {
-    await mountServices(servicesWorld({ localHostId: null }));
-    await screen.findByText(
-      "Could not tell which machine bb runs on, so no environment was checked.",
-    );
-    fireEvent.change(screen.getByRole("textbox", { name: "Find service" }), {
-      target: { value: "remote" },
-    });
-    expect(
-      screen.getByText("Could not tell which machine bb runs on, so no environment was checked."),
-    ).toBeVisible();
-    expect(screen.queryByText(/matches/)).toBeNull();
-  });
-
-  it("SVC-17: with nothing listed, the page says no servers run on this host and what it lists", async () => {
+  it("SVC-17: with nothing listed, the page says no servers run on the one host and what it lists", async () => {
     const m = servicesMachine();
     m.processes = m.processes.filter((p) => ![48345, 33438, 51002].includes(p.pid));
-    const w = servicesWorld();
-    w.environments = w.environments.filter((env) => env.id !== "env_remote");
-    await mountServices(w, m);
+    await mountServices(localWorld(), m);
     expect(await screen.findByText("No servers running on desk-mac.")).toBeVisible();
     expect(screen.getByText(/listening on a port inside an environment's folder/)).toBeVisible();
     expect(screen.queryByRole("table")).toBeNull();
@@ -354,47 +320,36 @@ describe("services page", () => {
   it("SVC-17: when bb gives this host no name, it is this machine", async () => {
     const m = servicesMachine();
     m.processes = m.processes.filter((p) => ![48345, 33438, 51002].includes(p.pid));
-    await mountServices(servicesWorld({ hosts: [{ id: "host_2", name: "lima-strata" }] }), m);
+    await mountServices(localWorld({ hosts: [{ id: "host_2", name: "lima-strata" }] }), m);
     expect(await screen.findByText("No servers running on this machine.")).toBeVisible();
   });
 
-  it("SVC-11, SVC-31: when bb's own machine cannot be told, the page says no environment was checked, and nothing else", async () => {
-    await mountServices(servicesWorld({ localHostId: null }));
-    expect(
-      await screen.findByText(
-        "Could not tell which machine bb runs on, so no environment was checked.",
-      ),
-    ).toBeVisible();
-    expect(screen.queryByText(/No servers running/)).toBeNull();
-    expect(screen.queryByRole("table")).toBeNull();
-    expect(screen.queryByText(/remote-box|lima-strata/)).toBeNull();
-  });
-
-  it("SVC-12: without lsof the page says detection is unavailable instead of an empty list", async () => {
+  it("SVC-17: with several hosts and nothing listed, the page says no servers are running", async () => {
     const m = servicesMachine();
-    m.lsof = false;
+    m.processes = m.processes.filter((p) => ![48345, 33438, 51002].includes(p.pid));
     await mountServices(servicesWorld(), m);
-    expect(
-      await screen.findByText(
-        "Service detection is unavailable on this machine: lsof was not found.",
-      ),
-    ).toBeVisible();
-    expect(screen.queryByText(/No servers running/)).toBeNull();
+    expect(await screen.findByText("No servers running.")).toBeVisible();
   });
 
-  it("SVC-12, SVC-11: without lsof and without bb's host, the page says both, with no table", async () => {
+  it("SVC-12: without lsof on a host, the page says detection is unavailable on it, by name, instead of an empty list", async () => {
     const m = servicesMachine();
     m.lsof = false;
-    await mountServices(servicesWorld({ localHostId: null }), m);
+    await mountServices(localWorld(), m);
     expect(
-      await screen.findByText(
-        "Service detection is unavailable on this machine: lsof was not found.",
-      ),
+      await screen.findByText("Service detection is unavailable on desk-mac: lsof was not found."),
     ).toBeVisible();
-    expect(
-      screen.getByText("Could not tell which machine bb runs on, so no environment was checked."),
-    ).toBeVisible();
+    expect(screen.queryByText(/No servers running/)).toBeNull();
     expect(screen.queryByRole("table")).toBeNull();
+  });
+
+  it("SVC-12: a host without lsof is said by name while the other hosts' rows stay", async () => {
+    const m = servicesMachine();
+    m.lsof = false;
+    await mountServices(servicesWorld(), m, { hosts: { host_2: remoteMachine() } });
+    expect(
+      await screen.findByText("Service detection is unavailable on desk-mac: lsof was not found."),
+    ).toBeVisible();
+    expect(shownPids()).toEqual([33438]);
   });
 
   it("SVC-5, SVC-14: selecting a row opens a drawer with its ports, program, PID, uptime, project › environment, log file to copy, Open, Stop, the exact command line to copy, and the log tail; another row switches it; × closes it", async () => {
@@ -512,6 +467,56 @@ describe("services page", () => {
     expect(items[0]).toHaveAttribute("target", "_blank");
   });
 
+  it("SVC-6: another host's port opens through bb's shared-port tunnel: clicking routes it, then opens it in a new tab", async () => {
+    const opened = vi.fn();
+    vi.stubGlobal("open", opened);
+    const { rpc, server } = await mountServices(servicesWorld(), servicesMachine(), {
+      hosts: { host_2: remoteMachine() },
+    });
+    await screen.findByRole("table", { name: "Services" });
+    const remote = Array.from(table().querySelectorAll<HTMLElement>("[data-service-pid]")).find(
+      (r) => r.querySelector("[data-machine]")?.textContent === "lima-strata",
+    )!;
+    const link = within(remote).getByRole("link", { name: "Open :8080 in a new tab" });
+    expect(link).toHaveAttribute("href", "https://lima-strata-gate--8080.getbb.app");
+    expect(server.harness.sharedPortDeclarations).toEqual([]);
+    fireEvent.click(link);
+    await waitFor(() =>
+      expect(opened).toHaveBeenCalledWith(
+        "https://lima-strata-gate--8080.getbb.app",
+        "_blank",
+        "noopener,noreferrer",
+      ),
+    );
+    expect(rpc["services.open"]).toHaveBeenCalledWith({
+      hostId: "host_2",
+      pid: 33438,
+      startedAt: STARTED_AT,
+      port: 8080,
+    });
+    expect(server.harness.sharedPortDeclarations).toEqual([{ hostId: "host_2", ports: [8080] }]);
+    expect(remote).not.toHaveAttribute("data-selected");
+  });
+
+  it("SVC-6: when bb cannot tunnel to a host, its port is not a link and hovering says why; Copy port still works", async () => {
+    const { slot } = await mountServices(servicesWorld(), servicesMachine(), {
+      hosts: { host_2: remoteMachine() },
+      tunnels: {},
+    });
+    await screen.findByRole("table", { name: "Services" });
+    const remote = Array.from(table().querySelectorAll<HTMLElement>("[data-service-pid]")).find(
+      (r) => r.querySelector("[data-machine]")?.textContent === "lima-strata",
+    )!;
+    expect(within(remote).queryByRole("link")).toBeNull();
+    const port = within(remote).getByText(":8080");
+    expect(port.getAttribute("title")).toMatch(/^bb can't open this host's ports here: /);
+    const menu = await openMenu(within(remote).getByRole("button", { name: /^More actions for / }));
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Copy port :8080" }));
+    await waitFor(() =>
+      expect(slot.inspection.experimental_clipboardWrites.at(-1)).toMatchObject({ text: "8080" }),
+    );
+  });
+
   it("SVC-7: a row's ⋯ menu copies the PID, the command line, or a port, and offers Stop…", async () => {
     const { slot } = await mountServices();
     await screen.findByRole("table", { name: "Services" });
@@ -598,7 +603,7 @@ describe("services page", () => {
     vi.useFakeTimers({ shouldAdvanceTime: false });
     const m = servicesMachine();
     m.processes.find((p) => p.pid === 33438)!.ignoresTerm = true;
-    const { server } = await mountServices(servicesWorld(), m);
+    const { server } = await mountServices(localWorld(), m);
     await advance(0);
     fireEvent.click(row(33438));
     await advance(0);
@@ -705,7 +710,7 @@ describe("services page: agent service records", () => {
       env: {},
       ports: [3000],
     });
-    await mountServices(servicesWorld(), m);
+    await mountServices(localWorld(), m);
     await screen.findByRole("table", { name: "Services" });
     // Newest first; the unlabelled :3000 sits between the set's rows.
     expect(shownPids()).toEqual([51002, 48345, 60001, 33438]);
@@ -731,7 +736,7 @@ describe("services page: agent service records", () => {
   });
 
   it("SVC-25, SVC-27: when the record cannot be read, the set's title is the name of the folder holding it", async () => {
-    await mountServices(servicesWorld(), labelledMachine(null));
+    await mountServices(localWorld(), labelledMachine(null));
     await screen.findByRole("table", { name: "Services" });
     expect(within(table()).getAllByRole("row")).toHaveLength(4);
     fireEvent.click(row(48345));
@@ -741,7 +746,7 @@ describe("services page: agent service records", () => {
   });
 
   it("SVC-26: a labelled row shows its name in the Program column with the program after it, muted; hovering still shows the command line", async () => {
-    await mountServices(servicesWorld(), labelledMachine());
+    await mountServices(localWorld(), labelledMachine());
     await screen.findByRole("table", { name: "Services" });
     const program = within(row(48345)).getAllByRole("cell")[1]!;
     expect(program).toHaveTextContent(/^api node$/);
@@ -761,7 +766,7 @@ describe("services page: agent service records", () => {
     const m = labelledMachine();
     const api = m.processes.find((p) => p.pid === 48345)!;
     api.env = { ...api.env, AGENT_SERVICE_NAME: "backend" };
-    await mountServices(servicesWorld(), m);
+    await mountServices(localWorld(), m);
     await screen.findByRole("table", { name: "Services" });
     const find = screen.getByRole("textbox", { name: "Find service" });
     fireEvent.change(find, { target: { value: "BACKEND" } });
@@ -773,7 +778,7 @@ describe("services page: agent service records", () => {
   });
 
   it("SVC-15, SVC-27: find matches the folder name shown as an unreadable record's set title", async () => {
-    await mountServices(servicesWorld(), labelledMachine(null));
+    await mountServices(localWorld(), labelledMachine(null));
     await screen.findByRole("table", { name: "Services" });
     const find = screen.getByRole("textbox", { name: "Find service" });
     fireEvent.change(find, { target: { value: "20261017-201623-d32d" } });
@@ -781,7 +786,7 @@ describe("services page: agent service records", () => {
   });
 
   it("SVC-28: selecting a labelled row shows Connect: its entry's URLs with their labels and the set's credentials with label and username; copy gives full values", async () => {
-    const { slot } = await mountServices(servicesWorld(), labelledMachine());
+    const { slot } = await mountServices(localWorld(), labelledMachine());
     await screen.findByRole("table", { name: "Services" });
     fireEvent.click(row(33438));
     await waitFor(() => expect(connect()).toBeInTheDocument());
@@ -814,7 +819,7 @@ describe("services page: agent service records", () => {
     const m = labelledMachine(
       JSON.stringify(recordJson({ services: [{ name: "api", urls: [] }] })),
     );
-    const { rpc } = await mountServices(servicesWorld(), m);
+    const { rpc } = await mountServices(localWorld(), m);
     await screen.findByRole("table", { name: "Services" });
     fireEvent.click(row(51002));
     await within(drawer()).findByText(/has no log file/);
@@ -830,7 +835,7 @@ describe("services page: agent service records", () => {
   });
 
   it("SVC-29: secrets and URL passwords show as •••• until Show, in the drawer only; copying gives the full value", async () => {
-    const { slot, page } = await mountServices(servicesWorld(), labelledMachine());
+    const { slot, page } = await mountServices(localWorld(), labelledMachine());
     await screen.findByRole("table", { name: "Services" });
     expect(document.body).not.toHaveTextContent("abcd1234");
     fireEvent.click(row(33438));
@@ -870,7 +875,7 @@ describe("services page: agent service records", () => {
       { label: "Database", url: "postgres://127.0.0.1:55400/kai" },
     ];
     const record = recordJson({ services: [{ name: "api", urls }] });
-    await mountServices(servicesWorld(), labelledMachine(JSON.stringify(record)));
+    await mountServices(localWorld(), labelledMachine(JSON.stringify(record)));
     await screen.findByRole("table", { name: "Services" });
     fireEvent.click(row(48345));
     await waitFor(() => expect(connect()).toBeInTheDocument());
@@ -905,7 +910,7 @@ describe("services page: agent service records", () => {
       credentials: [{ label: `<i>${markup}</i>`, username: markup, secret: markup }],
       services: [{ name: "api", urls: [{ label: markup, url: `http://127.0.0.1:1/${markup}` }] }],
     });
-    await mountServices(servicesWorld(), labelledMachine(JSON.stringify(record)));
+    await mountServices(localWorld(), labelledMachine(JSON.stringify(record)));
     await screen.findByRole("table", { name: "Services" });
     fireEvent.click(row(48345));
     await waitFor(() => expect(connect()).toBeInTheDocument());

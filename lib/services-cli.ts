@@ -1,7 +1,9 @@
 // `bb undershell services`: what the Services view lists for one
-// environment, for agents (AGENT-7, AGENT-8), with each process's service name
-// and set; agents read the record itself for URLs and credentials.
+// environment, on whichever host it is (AGENT-7, AGENT-8), with each
+// process's service name and set; agents read the record itself for URLs and
+// credentials.
 import type { Service, ServicesList } from "./services-contract";
+import { hostName } from "./services-view";
 import { formatAgo } from "./time";
 
 /** What the CLI asks bb, to find the calling thread's environment. */
@@ -28,20 +30,26 @@ export async function resolveEnvironment(
 
 export interface EnvironmentServices {
   environmentId: string;
+  /** SVC-12: false where `lsof` is not available on the environment's host. */
   available: boolean;
-  /** SVC-11: false when the environment is on another host. */
+  /** SVC-31: false when the environment's host didn't answer. */
   checked: boolean;
+  /** The environment's host, as SVC-32 names it; null when bb does not list the environment. */
+  host: string | null;
   /** `project › environment`, when bb lists the environment. */
   place: string | null;
   services: Service[];
 }
 
+/** AGENT-7: the environment's processes, from a list of its host alone (`Services.list`). */
 export function servicesIn(list: ServicesList, environmentId: string): EnvironmentServices {
   const group = list.groups.find((g) => g.environmentId === environmentId);
+  const host = list.hosts.find((h) => h.id === group?.hostId) ?? list.hosts[0] ?? null;
   return {
     environmentId,
-    available: list.available,
-    checked: group?.checked ?? true,
+    available: host?.scan !== "unavailable",
+    checked: host?.scan !== "failed",
+    host: host ? hostName(host) : null,
     place: group ? `${group.projectName} › ${group.environmentName}` : null,
     services: group?.services ?? [],
   };
@@ -69,10 +77,11 @@ function serviceLine(service: Service): string | null {
 export function formatServicesText(listing: EnvironmentServices, now: number): string {
   const heading = `Services in environment ${listing.environmentId}`;
   const out = [listing.place ? `${heading} (${listing.place})` : heading];
+  const host = listing.host ?? "its host";
   if (!listing.available) {
-    out.push("  Detection is unavailable on this machine: lsof was not found.");
+    out.push(`  Detection is unavailable on ${host}: lsof was not found.`);
   } else if (!listing.checked) {
-    out.push("  Not checked: the environment is on another host.");
+    out.push(`  Not checked: ${host} didn't answer.`);
   } else if (listing.services.length === 0) {
     out.push("  (none running)");
   }

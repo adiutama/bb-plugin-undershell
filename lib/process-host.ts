@@ -1,7 +1,7 @@
 // The real ProcessHost: `lsof` and `ps` through execFile (argument arrays, no
 // shell), files through node:fs (records opened without following symlinks),
-// signals through process.kill. Only the
-// server entry uses it; tests use recorded output instead.
+// signals through process.kill. Only the host entry uses it, on the host it
+// runs on; tests use recorded output instead.
 import { execFile } from "node:child_process";
 import type { BigIntStats } from "node:fs";
 import { constants } from "node:fs";
@@ -53,7 +53,7 @@ function resolveCommand(command: string): Promise<string | null> {
 const GENERIC_RUNTIMES = new Set(["node", "nodejs", "bun", "deno"]);
 
 /**
- * SVC-22: bb's executable is the one running this server: bb ships its server
+ * SVC-22: bb's executable is the one running this host entry (or server): bb ships its server
  * on its own binary (`/Applications/bb.app/Contents/MacOS/bb` on macOS, as
  * `ps` shows for bb's server, host daemon, and provider bridges). When the
  * server runs on a plain JavaScript runtime (a development setup), there is no

@@ -142,9 +142,13 @@ describe("service record: reading it", () => {
       expect(api.name).toBe("api");
       expect(api.set).toMatchObject({ id: null, title: null, case: null });
       expect(byPid(list, 33438).set.record).toBe(api.set.record);
-      expect(await server.call("services.connect", { pid: 48345, startedAt: API_STARTED })).toEqual(
-        { outcome: "none" },
-      );
+      expect(
+        await server.call("services.connect", {
+          hostId: "host_1",
+          pid: 48345,
+          startedAt: API_STARTED,
+        }),
+      ).toEqual({ outcome: "none" });
     });
   }
 
@@ -189,7 +193,13 @@ describe("service record: reading it", () => {
       title: null,
       case: null,
     });
-    expect(await server.call("services.connect", { pid: 48345, startedAt: API_STARTED })).toEqual({
+    expect(
+      await server.call("services.connect", {
+        hostId: "host_1",
+        pid: 48345,
+        startedAt: API_STARTED,
+      }),
+    ).toEqual({
       outcome: "connect",
       urls: [{ label: "App", url: "http://127.0.0.1:55401" }],
       credentials: [{ label: "Case login", username: null, secret: "abcd1234" }],
@@ -222,7 +232,7 @@ describe("service record: opening it safely", () => {
     expect(server.reads).toEqual([]);
     m.records = { [RECORD]: { kind: "symlink" } };
     await server.call("services.list");
-    await server.call("services.connect", { pid: 48345, startedAt: API_STARTED });
+    await server.call("services.connect", { hostId: "host_1", pid: 48345, startedAt: API_STARTED });
     expect(server.reads).toEqual([]);
   });
 
@@ -231,7 +241,13 @@ describe("service record: opening it safely", () => {
     const { server, list } = await listedWith(m);
     expect(server.reads).toEqual([RECORD]);
     expect(byPid(list, 48345).set).toMatchObject({ record: RECORD, title: null });
-    expect(await server.call("services.connect", { pid: 48345, startedAt: API_STARTED })).toEqual({
+    expect(
+      await server.call("services.connect", {
+        hostId: "host_1",
+        pid: 48345,
+        startedAt: API_STARTED,
+      }),
+    ).toEqual({
       outcome: "none",
     });
   });
@@ -274,7 +290,13 @@ describe("service record: plain text", () => {
     const text = (await server.runCli(["services", "--environment", "env_wt"])).stdout ?? "";
     expect(text).toContain('    service api, set "]0;pwned[31mred[0m set 2J"');
     expect(text).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/);
-    expect(await server.call("services.connect", { pid: 48345, startedAt: API_STARTED })).toEqual({
+    expect(
+      await server.call("services.connect", {
+        hostId: "host_1",
+        pid: 48345,
+        startedAt: API_STARTED,
+      }),
+    ).toEqual({
       outcome: "connect",
       urls: [{ label: "App", url: "http://127.0.0.1:1/[2J" }],
       // The secret is masked and copied as written.
@@ -328,7 +350,13 @@ describe("service record: on this machine's files", () => {
 describe("service record: connect", () => {
   it("SVC-28: the selected process's entry's URLs and the set's credentials, read from the record now", async () => {
     const { server } = await listedWith();
-    expect(await server.call("services.connect", { pid: 33438, startedAt: STARTED_AT })).toEqual({
+    expect(
+      await server.call("services.connect", {
+        hostId: "host_1",
+        pid: 33438,
+        startedAt: STARTED_AT,
+      }),
+    ).toEqual({
       outcome: "connect",
       urls: [
         { label: "Superuser", url: "postgres://postgres@127.0.0.1:55400/kai_platform" },
@@ -340,7 +368,11 @@ describe("service record: connect", () => {
     server.machine.records = {
       [RECORD]: valid({ credentials: [{ label: "Admin", username: "root", secret: "s3cret" }] }),
     };
-    const api = await server.call("services.connect", { pid: 48345, startedAt: API_STARTED });
+    const api = await server.call("services.connect", {
+      hostId: "host_1",
+      pid: 48345,
+      startedAt: API_STARTED,
+    });
     expect(api).toMatchObject({
       urls: [{ label: "App", url: "http://127.0.0.1:55401" }],
       credentials: [{ label: "Admin", username: "root", secret: "s3cret" }],
@@ -350,16 +382,32 @@ describe("service record: connect", () => {
   it("SVC-28: no Connect without an entry named as the process, nor for a process not listed", async () => {
     const m = labelledMachine(valid({ services: [{ name: "web", urls: [] }] }));
     const { server } = await listedWith(m);
-    expect(await server.call("services.connect", { pid: 48345, startedAt: API_STARTED })).toEqual({
+    expect(
+      await server.call("services.connect", {
+        hostId: "host_1",
+        pid: 48345,
+        startedAt: API_STARTED,
+      }),
+    ).toEqual({
       outcome: "none",
     });
-    expect(await server.call("services.connect", { pid: 51002, startedAt: VITE_STARTED })).toEqual({
+    expect(
+      await server.call("services.connect", {
+        hostId: "host_1",
+        pid: 51002,
+        startedAt: VITE_STARTED,
+      }),
+    ).toEqual({
       outcome: "none",
     });
-    expect(await server.call("services.connect", { pid: 48345, startedAt: 1 })).toEqual({
+    expect(
+      await server.call("services.connect", { hostId: "host_1", pid: 48345, startedAt: 1 }),
+    ).toEqual({
       outcome: "ended",
     });
-    expect(await server.call("services.connect", { pid: 4242, startedAt: STARTED_AT })).toEqual({
+    expect(
+      await server.call("services.connect", { hostId: "host_1", pid: 4242, startedAt: STARTED_AT }),
+    ).toEqual({
       outcome: "ended",
     });
   });
@@ -397,7 +445,9 @@ describe("service record: never acted on", () => {
     expect(shape(labelled.list)).toEqual(shape(plain.list));
     // The log is the process's standard output, as lsof says.
     for (const server of [plain.server, labelled.server]) {
-      expect(await server.call("services.log", { pid: 48345, startedAt: API_STARTED })).toEqual({
+      expect(
+        await server.call("services.log", { hostId: "host_1", pid: 48345, startedAt: API_STARTED }),
+      ).toEqual({
         outcome: "log",
         path: "/Users/me/.agents/app.log",
         text: "booting\nlistening on :55401\n",
@@ -407,7 +457,7 @@ describe("service record: never acted on", () => {
     expect(labelled.server.reads).toEqual([RECORD]);
     // Stop plans the same target, and signals what it planned.
     const plan = (server: any) =>
-      server.call("services.plan", { pid: 48345, startedAt: API_STARTED });
+      server.call("services.plan", { hostId: "host_1", pid: 48345, startedAt: API_STARTED });
     expect(await plan(labelled.server)).toEqual(await plan(plain.server));
     expect(await labelled.server.stop(48345, API_STARTED, false)).toEqual({
       outcome: "signalled",

@@ -1,11 +1,11 @@
 // Undershell backend entry.
 //
-// The server scans and signals processes for the Services view over plugin
-// RPC, and hosts the `bb undershell` CLI command for agents.
+// The server lists the Services view's processes over plugin RPC, having the
+// host entry on each host with environments scan, read and signal them there
+// (ADR 202612111332), and hosts the `bb undershell` CLI command for agents.
 import { type BbPluginApi, cliCommand, defineCli, PluginCliError } from "@get-bb/plugin-sdk";
-import { nodeProcessHost } from "./lib/process-host";
-import type { ProcessHost } from "./lib/processes";
-import { Services } from "./lib/services";
+import { hostContract } from "./lib/host-contract";
+import { Services, type ServicesOptions } from "./lib/services";
 import {
   formatServicesText,
   resolveEnvironment,
@@ -22,19 +22,27 @@ const environmentOption = {
 } as const;
 
 export default function plugin(bb: BbPluginApi) {
-  return createPlugin(bb, nodeProcessHost());
+  return createPlugin(bb);
 }
 
-/** The plugin over `host`: the real machine, or recorded output in tests. */
-export async function createPlugin(bb: BbPluginApi, host: ProcessHost) {
-  const services = new Services(bb.sdk, host);
+/** The plugin; tests shorten its timeouts and set its clock. */
+export async function createPlugin(bb: BbPluginApi, options: ServicesOptions = {}) {
+  const services = new Services(
+    bb.sdk,
+    bb.hosts.experimental_client({ contract: hostContract }),
+    bb.hosts,
+    options,
+  );
+  bb.onDispose(() => services.dispose());
   bb.rpc.register(servicesContract, {
     "services.list": () => services.list(),
-    "services.plan": ({ pid, startedAt }) => services.plan(pid, startedAt),
-    "services.stop": ({ pid, startedAt, force, expected }) =>
-      services.stop(pid, startedAt, force, expected),
-    "services.log": ({ pid, startedAt }) => services.log(pid, startedAt),
-    "services.connect": ({ pid, startedAt }) => services.connect(pid, startedAt),
+    "services.plan": ({ hostId, pid, startedAt }) => services.plan(hostId, pid, startedAt),
+    "services.stop": ({ hostId, pid, startedAt, force, expected }) =>
+      services.stop(hostId, pid, startedAt, force, expected),
+    "services.log": ({ hostId, pid, startedAt }) => services.log(hostId, pid, startedAt),
+    "services.connect": ({ hostId, pid, startedAt }) => services.connect(hostId, pid, startedAt),
+    "services.open": ({ hostId, pid, startedAt, port }) =>
+      services.open(hostId, pid, startedAt, port),
   });
 
   bb.cli.register(
@@ -45,7 +53,7 @@ export async function createPlugin(bb: BbPluginApi, host: ProcessHost) {
         services: cliCommand({
           summary: "List the servers running in an environment outside bb terminals",
           description:
-            "Shows the processes the Services view lists for the environment: each listening process with its ports, PID, command line, service name and set (from an agent service record), starting thread, and log file. Run it before starting a server, and reuse a listed one instead of starting another.",
+            "Shows the processes the Services view lists for the environment, on whichever host it is: each listening process with its ports, PID, command line, service name and set (from an agent service record), starting thread, and log file. Run it before starting a server, and reuse a listed one instead of starting another.",
           options: {
             environment: environmentOption,
             json: { type: "boolean", description: "Print machine-readable JSON" },
@@ -62,7 +70,7 @@ export async function createPlugin(bb: BbPluginApi, host: ProcessHost) {
                 hint: "Pass --environment <id>; `bb environment list` shows the ids.",
               });
             }
-            const listing = servicesIn(await services.list(), environmentId);
+            const listing = servicesIn(await services.list({ environmentId }), environmentId);
             return {
               exitCode: 0,
               stdout: input.options.json
