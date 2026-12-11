@@ -406,6 +406,34 @@ describe("services page", () => {
     expect(shownPids()).toEqual([33438]);
   });
 
+  it("SVC-34: Tab reaches the table, ↑ ↓ move focus, Enter or Space opens the drawer, which follows focus; Esc closes it and returns focus; / focuses find", async () => {
+    await mountServices();
+    await screen.findByRole("table", { name: "Services" });
+    const rows = shownPids().map(row);
+    expect(rows.map((r) => r.tabIndex)).toEqual([0, -1, -1, -1]);
+    const [r0, r1, r2] = rows as [HTMLElement, HTMLElement, HTMLElement];
+    r0.focus();
+    fireEvent.keyDown(r0, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(r1);
+    expect(screen.queryByRole("region", { name: "Log" })).toBeNull();
+    fireEvent.keyDown(r1, { key: "Enter" });
+    expect(r1).toHaveAttribute("data-selected");
+    expect(drawer()).toBeInTheDocument();
+    fireEvent.keyDown(r1, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(r2);
+    expect(r2).toHaveAttribute("data-selected");
+    within(drawer()).getByRole("button", { name: "Close log" }).focus();
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Escape" });
+    expect(screen.queryByRole("region", { name: "Log" })).toBeNull();
+    expect(document.activeElement).toBe(r2);
+    fireEvent.keyDown(r2, { key: " " });
+    expect(drawer()).toBeInTheDocument();
+    fireEvent.keyDown(r2, { key: "/" });
+    const find = screen.getByRole("textbox", { name: "Find service" });
+    expect(document.activeElement).toBe(find);
+    expect(fireEvent.keyDown(find, { key: "/" })).toBe(true);
+  });
+
   it("SVC-5, SVC-14: selecting a row opens a drawer with its ports, program, PID, uptime, project › environment, log file to copy, Open, Stop, the exact command line to copy, and the log tail; another row switches it; × closes it", async () => {
     vi.setSystemTime(STARTED_AT + 2 * 3_600_000);
     const { slot } = await mountServices();
