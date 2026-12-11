@@ -1,9 +1,9 @@
 # Ship an agent skill for environment-scoped long-running processes
 
-- Status: accepted
+- Status: superseded
 - Date: 2026-10-10
 - Supersedes: none
-- Superseded by: none
+- Superseded by: 202612110819
 - Applies to: skills/ (planned), docs/specs/agent-surface.md (planned)
 
 ## Context

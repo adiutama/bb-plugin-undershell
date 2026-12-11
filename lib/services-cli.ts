@@ -1,8 +1,30 @@
-// `bb terminal-hub services`: what the Services page lists for one
+// `bb terminal-hub services`: what the Services view lists for one
 // environment, for agents (AGENT-7, AGENT-8), with each process's service name
 // and set; agents read the record itself for URLs and credentials.
 import type { Service, ServicesList } from "./services-contract";
 import { formatAgo } from "./time";
+
+/** What the CLI asks bb, to find the calling thread's environment. */
+export interface CliSdk {
+  threads: {
+    get(args: { threadId: string }): Promise<{ environmentId: string | null }>;
+  };
+}
+
+/**
+ * AGENT-7: the environment to list: `--environment` when given, else the
+ * calling thread's; null without either.
+ */
+export async function resolveEnvironment(
+  sdk: CliSdk,
+  flag: string | undefined,
+  threadId: string | undefined,
+): Promise<string | null> {
+  if (flag) return flag;
+  if (!threadId) return null;
+  const thread = await sdk.threads.get({ threadId });
+  return thread.environmentId;
+}
 
 export interface EnvironmentServices {
   environmentId: string;

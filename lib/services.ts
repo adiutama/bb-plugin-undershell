@@ -1,10 +1,10 @@
-// The Services page's server side: which listening processes belong to bb's
+// The Services view's server side: which listening processes belong to bb's
 // environments (SVC-2, SVC-3), who started them (SVC-18), which set they
 // belong to (SVC-25 to SVC-28), and stopping them (SVC-8, SVC-9, SVC-13,
 // SVC-19). Runs in the server entry, on the machine
 // running bb; the page and `bb terminal-hub services` both read it.
-import type { EnvironmentRecord } from "./hub-store";
-import { environmentInfos, message } from "./hub-store";
+import { type EnvironmentRecord, environmentInfos } from "./environments";
+import { message } from "./errors";
 import {
   type BbVariables,
   type Listener,
@@ -51,7 +51,7 @@ interface IndexedEnvironment {
   hostId: string;
 }
 
-/** bb's projects and environments, in bb's order (LIST-33), named as LIST-34 names them. */
+/** bb's projects and environments, in bb's order, named as SVC-14 names them. */
 export interface EnvironmentIndex {
   environments: IndexedEnvironment[];
   /** SVC-11: the host bb runs on; null when bb does not say. */

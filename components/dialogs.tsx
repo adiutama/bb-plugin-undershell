@@ -1,5 +1,5 @@
-// The confirmation and rename dialogs the row menu and bulk cleanup open.
-import { type FormEvent, type ReactNode, useEffect, useState } from "react";
+// The confirmation dialog Stop opens.
+import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -9,7 +9,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
 
 export function ConfirmDialog({
   open,
@@ -46,55 +45,6 @@ export function ConfirmDialog({
             {confirmLabel}
           </Button>
         </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-export function RenameDialog({
-  open,
-  initialTitle,
-  onRename,
-  onCancel,
-}: {
-  open: boolean;
-  initialTitle: string;
-  onRename: (title: string) => void;
-  onCancel: () => void;
-}) {
-  const [title, setTitle] = useState(initialTitle);
-  useEffect(() => {
-    if (open) setTitle(initialTitle);
-  }, [open, initialTitle]);
-  const submit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (title.trim() !== "") onRename(title.trim());
-  };
-  return (
-    <Dialog open={open} onOpenChange={(next) => (next ? undefined : onCancel())}>
-      <DialogContent className="sm:max-w-md">
-        <form onSubmit={submit} className="flex flex-col gap-4">
-          <DialogHeader>
-            <DialogTitle>Rename terminal</DialogTitle>
-            <DialogDescription>
-              The new title shows everywhere this terminal appears.
-            </DialogDescription>
-          </DialogHeader>
-          <Input
-            aria-label="Terminal title"
-            value={title}
-            maxLength={200}
-            onChange={(event) => setTitle(event.target.value)}
-          />
-          <DialogFooter>
-            <Button type="button" variant="ghost" onClick={onCancel}>
-              Cancel
-            </Button>
-            <Button type="submit" disabled={title.trim() === ""}>
-              Rename
-            </Button>
-          </DialogFooter>
-        </form>
       </DialogContent>
     </Dialog>
   );

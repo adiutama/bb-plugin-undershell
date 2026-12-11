@@ -3,9 +3,8 @@
 //
 //   npm run test:live -- --environment env_…   (defaults to $BB_ENVIRONMENT_ID)
 //
-// Starts an environment-scoped terminal, checks that `bb terminal-hub list`
-// shows it with its server hint, checks the page can fetch the Ghostty WASM,
-// and closes the terminal again.
+// Checks that `bb terminal-hub services` lists the environment, as JSON and
+// as text.
 import { execFileSync } from "node:child_process";
 
 const args = process.argv.slice(2);
@@ -27,46 +26,11 @@ function check(ok, label) {
   if (!ok) process.exitCode = 1;
 }
 
-const title = `terminal-hub smoke ${Date.now()}`;
-const created = JSON.parse(
-  bb([
-    "terminal",
-    "create",
-    "--environment",
-    environmentId,
-    "--title",
-    title,
-    "--json",
-    "--command",
-    "echo 'Local: http://localhost:4319/'; sleep 120",
-  ]),
+const listing = JSON.parse(
+  bb(["terminal-hub", "services", "--environment", environmentId, "--json"]),
 );
-const id = created.id ?? created.session?.id;
-try {
-  check(typeof id === "string", `created ${id}`);
-  await new Promise((resolve) => setTimeout(resolve, 1500));
+check(listing.environmentId === environmentId, `JSON lists ${listing.environmentId}`);
+check(Array.isArray(listing.services), `${listing.services?.length ?? "no"} services listed`);
 
-  const listing = JSON.parse(
-    bb(["terminal-hub", "list", "--environment", environmentId, "--json"]),
-  );
-  const row = listing.terminals.find((/** @type {{ id: string }} */ t) => t.id === id);
-  check(row !== undefined, "bb terminal-hub list shows it");
-  check(row?.scope === "environment", "listed at environment scope");
-  check(row?.serverHint === "http://localhost:4319/", `server hint ${row?.serverHint}`);
-
-  const text = bb(["terminal-hub", "list", "--environment", environmentId]);
-  check(text.includes(title), "text output names it");
-
-  const server = process.env.BB_SERVER_URL;
-  if (server) {
-    const response = await fetch(`${server}/api/v1/plugins/terminal-hub/http/ghostty-vt.wasm`);
-    check(
-      response.ok && response.headers.get("content-type") === "application/wasm",
-      `Ghostty WASM served (${response.status})`,
-    );
-  } else {
-    console.log("skip Ghostty WASM check: BB_SERVER_URL is not set");
-  }
-} finally {
-  if (typeof id === "string") bb(["terminal", "close", id]);
-}
+const text = bb(["terminal-hub", "services", "--environment", environmentId]);
+check(text.startsWith(`Services in environment ${environmentId}`), "text output names it");

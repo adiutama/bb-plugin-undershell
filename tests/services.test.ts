@@ -1,4 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest";
+import {
+  distinguishingSegment,
+  type EnvironmentRecord,
+  environmentInfos,
+} from "../lib/environments";
 import { bbExecutableOf } from "../lib/process-host";
 import { parseFiles, parseListeners, parseProcesses } from "../lib/processes";
 import { LOG_TAIL_BYTES } from "../lib/services";
@@ -257,7 +262,7 @@ describe("services: what is listed", () => {
     });
   });
 
-  it("SVC-14: groups follow bb's project and environment order, named as LIST-34 names them, and only environments with a process", async () => {
+  it("SVC-14: groups follow bb's project and environment order, named as bb names them, and only environments with a process", async () => {
     const { list } = await listed();
     expect(
       list.groups.filter((g: any) => g.checked).map((g: any) => [g.projectName, g.environmentName]),
@@ -684,3 +689,44 @@ describe("services: reading lsof and ps", () => {
 function agentEnv() {
   return { BB_ENVIRONMENT_ID: "env_a", BB_THREAD_ID: "thr_x" };
 }
+
+describe("services: environment names", () => {
+  const env = (
+    id: string,
+    name: string | null,
+    branchName: string | null,
+    path: string,
+  ): EnvironmentRecord => ({ id, name, branchName, path, hostId: "host_1", status: "ready" });
+
+  it("SVC-14: a unique name stands alone; shared names get the last path segment that differs", () => {
+    const names = environmentInfos([
+      env("a", null, "main", "/Users/me/repo"),
+      env("b", null, "feature/review", "/T/review-pr-CuiApF/repo"),
+      env("c", null, "feature/review", "/T/review-pr-Pn4Tl8/repo"),
+      env("d", "feature/review", null, "/T/review-pr-BYxDhc/repo"),
+      env("e", null, null, "/Users/me/checkouts/scratch"),
+    ]).map((info) => info.name);
+    expect(names).toEqual([
+      "main",
+      "feature/review · review-pr-CuiApF",
+      "feature/review · review-pr-Pn4Tl8",
+      "feature/review · review-pr-BYxDhc",
+      "scratch",
+    ]);
+  });
+
+  it("SVC-14: the differing segment is the last one that differs from every other path", () => {
+    expect(distinguishingSegment("/a/x/repo", ["/a/y/repo"])).toBe("x");
+    expect(distinguishingSegment("/a/x/one", ["/a/x/two"])).toBe("one");
+    // Shorter paths count as differing where they have no segment.
+    expect(distinguishingSegment("/deep/a/repo", ["/a/repo"])).toBe("deep");
+    // Identical paths have nothing to tell them apart.
+    expect(distinguishingSegment("/same/repo", ["/same/repo"])).toBeNull();
+    expect(
+      environmentInfos([
+        env("x", null, "dup", "/same/repo"),
+        env("y", null, "dup", "/same/repo"),
+      ]).map((info) => info.name),
+    ).toEqual(["dup", "dup"]);
+  });
+});

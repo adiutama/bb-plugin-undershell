@@ -5,11 +5,10 @@
 > [docs/PIVOT.md](docs/PIVOT.md). The last Terminal Hub version is tagged
 > `terminal-hub-final`.
 
-A [BB](https://getbb.app) plugin that adds a **Terminals** page: one place to
-see and control every terminal running in a checkout or worktree, whichever
-thread or agent started it. It sits alongside BB's per-thread terminals and
-does not replace them. Its **Services** view lists the servers running in your
-checkouts outside bb terminals, such as ones agents started detached.
+A [BB](https://getbb.app) plugin that lists the servers running in your
+checkouts and worktrees outside bb terminals, such as ones agents started
+detached, and lets you stop them. Live terminals stay in bb's own thread
+sidebar.
 
 Requires bb 0.46 or later.
 
@@ -22,69 +21,18 @@ npm install
 bb plugin install .
 ```
 
-bb builds the page on install. A **Terminals** entry appears in the rail.
+bb builds the page on install. A **Terminals** entry appears in the rail; it
+opens the Services view.
 
 ## Use
-
-Open **Terminals** from the rail. On the left, every project lists its
-environments (checkouts and worktrees) that have terminals, in bb's order and
-under the project's name, as bb's own sidebar groups them. Each environment
-shows its name as bb shows it (`main`, `bb/map-all-page-urls`) and how many
-terminals run there. Pick one: its terminals become tabs above the terminal
-view.
-
-- The page opens on the environment of the thread you came from, if something
-  runs there; else on the one it last showed; else on the first listed. Each
-  environment remembers its last tab until bb reloads.
-- **+** beside **Find environment** opens **New terminal in…** with every
-  project's environments, including the ones where nothing runs yet (but not
-  ones whose folder is gone); the page offers the same when nothing runs
-  anywhere. Point at a project's name to show its own **+** for just its
-  environments; click the name to fold the project. Each **New terminal in…**
-  opens with a search field: type part of an environment or project name,
-  move with **↑** and **↓**, and press **Enter** to start a shell there. The
-  **+** after the last tab starts one in the selected environment.
-- Tabs are in the order the terminals were started, so a new shell is always
-  the rightmost tab, whether you, a thread, or an agent started it. A tab
-  shows the title and, for a running server, its port (`:3000`). A terminal
-  that ended keeps a dimmed tab with its exit code until you dismiss it.
-- Each tab's **×** (on the selected tab, or when you point at one) closes the
-  terminal, asking first if a thread started it; on an ended terminal it
-  dismisses the tab.
-- **Find environment** at the top of the rail narrows it to environments whose
-  name, project, terminal titles, ports, or threads contain every word you
-  type, so `5173` finds where vite runs. In it, **↓** moves into the rail,
-  **Enter** opens the first match, and **Esc** clears it. The page binds no
-  other keys, so ⌘T, ⌘W, ⌘P and the rest keep bb's meaning.
-- The bar above the terminal shows its title (and exit code once it ended);
-  under it, the project, environment and starting folder, the thread that owns
-  it as a link (with its state when it is not active, like `idle 2h`), and the
-  thread that spawned that one. On the right: the server address as a link,
-  **Restart shell**, and a **⋯** menu to **Rename** and **Close** (or
-  **Dismiss**). Closing a thread's terminal asks first.
-- The terminal is rendered live with Ghostty's engine. Click into it to type;
-  only the view you are typing in resizes the shell, so the same terminal open
-  in a thread's sidebar keeps its size until then. **Cmd/Ctrl+F** searches its
-  scrollback. End a shell from its view (`exit`, Ctrl-D, or Ctrl-C on its
-  process) and its tab goes, with the next one selected.
-- Leave the page, to open a thread for example, and come back: the rail and
-  tabs are there at once, scrolled and folded as you left them, with the same
-  find text. Until everything is checked again the rail says **Updating…**
-  (or **Reconnecting…** while bb cannot be reached) under the find field, and
-  nothing claims a terminal is missing. A reload starts fresh.
-- The URL names the project, environment, and terminal, so reloads, links, and
-  back/forward return to the same shell.
-
-Terminal Hub sits alongside bb's own terminals and leaves the thread sidebar
-alone.
 
 ### Services
 
 Agents often start servers detached (`nohup … &`, a database's own daemon) so
-they outlive the session; those never show up as terminals. Press **Services**
-in the Terminals page's title bar, beside the close button, to see them in
-place of the terminals (the button shows how many run): every process on this
-machine that listens on a TCP port and belongs to one of your environments, either because an agent of that
+they outlive the session; those never show up as terminals. Open **Terminals**
+from the rail to see them (the title bar shows how many run): every process on
+this machine that listens on a TCP port and belongs to one of your
+environments, either because an agent of that
 environment started it (bb's `BB_ENVIRONMENT_ID` variable) or because it runs
 inside the environment's folder. Processes with a terminal (a bb terminal,
 Terminal.app, iTerm) are left out, and bb's own processes are never listed or
@@ -116,12 +64,11 @@ stopped.
   process is still running 5 seconds later, **Force stop** (on the row and in
   the drawer) sends SIGKILL. Before any signal, the process is checked to
   still be the one listed.
-- Press **Services** again, or pick an environment in the rail, to return to
-  the terminals as you left them. The view is not part of the URL, so a
-  reload shows the terminals.
-- The list refreshes every 5 seconds while Services is shown, and the button's
-  count every 30 seconds otherwise. Environments on another machine are shown
-  as not checked. It needs `lsof` (macOS and Linux); without it the view says
+- The selected row is not part of the URL, so a reload opens the view with
+  nothing selected.
+- The list refreshes every 5 seconds while the page is shown, and not at all
+  while it is hidden. Environments on another machine are shown as not
+  checked. It needs `lsof` (macOS and Linux); without it the view says
   so.
 
 #### Agent service records
@@ -139,20 +86,15 @@ Processes macOS hides the environment of (Apple-signed programs such as
 
 ### For agents
 
-The plugin ships a skill that tells agents to start dev servers and watchers
-as environment terminals (`bb terminal create --environment … --title …`),
-to check what is already running first, to label detached servers with an
-agent service record, and to leave them running when done.
-Agents and you can list an environment's terminals, and the servers running
-outside them, from the command line; the skill tells agents to check both
-before starting a server:
+The plugin ships a skill that tells agents to check which servers already run
+before starting one, to reuse a listed one instead of starting a duplicate,
+and to label the detached servers they start with an agent service record.
+Agents and you can list an environment's servers from the command line:
 
 ```sh
-bb terminal-hub list                      # the calling thread's environment
-bb terminal-hub list --environment env_…  # any environment
-bb terminal-hub list --json               # id, title, status, scope, thread, serverHint
-bb terminal-hub services                  # what the Services view lists for it, with service names and sets
-bb terminal-hub services --json           # pid, ports, command, startedAt, threadId, logPath, name, set
+bb terminal-hub services                      # the calling thread's environment
+bb terminal-hub services --environment env_…  # any environment
+bb terminal-hub services --json               # pid, ports, command, startedAt, threadId, logPath, name, set
 ```
 
 ## Contributing
@@ -204,8 +146,8 @@ Each folder has a `_template.md`. Specs move `draft` → `agreed` →
 ### Tests
 
 Tests live in `tests/`. A test covers a rule when its title starts with the
-rule's ID: `it("ACT-1: confirms before closing a thread terminal", …)`. Several
-IDs are comma-separated: `it("ACT-1, ACT-2: …")`.
+rule's ID: `it("SVC-8: asks before stopping a process", …)`. Several
+IDs are comma-separated: `it("SVC-8, SVC-19: …")`.
 
 `check:specs` reads coverage from the Vitest JSON report that `npm test` writes
 to `.cache/test-results.json`, so only tests that actually ran and passed count.
@@ -215,8 +157,7 @@ Fixtures go in `tests/fixtures/`, which Vitest does not run.
 ### Commits
 
 Conventional style: `feat:`, `fix:`, `test:`, `chore:`, `docs:`, with
-`docs(adr):` for decisions and `docs(spec):` for specs. A commit that ports a
-file from Floating Ghostty names the source file.
+`docs(adr):` for decisions and `docs(spec):` for specs.
 
 ## License
 

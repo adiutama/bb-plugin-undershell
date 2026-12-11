@@ -1,14 +1,24 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   COUNT_REFRESH_MS,
   FORCE_STOP_AFTER_MS,
   SERVICES_REFRESH_MS,
+  useServicesPolling,
 } from "../components/services-page";
+import { ServicesStore } from "../lib/services-store";
 import type { World } from "./fixtures/fake-bb";
 import { type Machine, STARTED_AT } from "./fixtures/fake-host";
-import { loadApp, mountPage, openMenu, stopFollowing } from "./fixtures/page";
+import { loadApp, mountPage, openMenu } from "./fixtures/page";
 import {
   disposeServers,
   labelledMachine,
@@ -56,7 +66,6 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  stopFollowing();
   cleanup();
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -64,25 +73,16 @@ afterEach(async () => {
   await disposeServers();
 });
 
-/** The title bar's Services button (SVC-1). */
-const servicesButton = () =>
-  within(screen.getByTestId("title-bar")).getByRole("button", { name: /^Services/ });
+/** The title bar (SVC-1). */
+const titleBar = () => screen.getByTestId("title-bar");
 
-/**
- * The Terminals page and its title bar over a server running on `m`, its RPC
- * wired through; with `open`, switched to the Services view.
- */
-async function mountServices(
-  w: World = servicesWorld(),
-  m: Machine = servicesMachine(),
-  { open = true }: { open?: boolean } = {},
-) {
+/** The plugin's page and its title bar over a server running on `m`, its RPC wired through. */
+async function mountServices(w: World = servicesWorld(), m: Machine = servicesMachine()) {
   const server = await startServer(w, m);
   const rpc = Object.fromEntries(
     METHODS.map((method) => [method, vi.fn((input: unknown) => server.call(method, input))]),
   );
-  const page = await mountPage(w, "", { projectId: null }, undefined, rpc);
-  if (open) fireEvent.click(servicesButton());
+  const page = await mountPage(w, rpc);
   return { slot: page.slot, page, server, rpc };
 }
 
@@ -112,33 +112,26 @@ async function advance(ms: number) {
 }
 
 describe("services page", () => {
-  it("SVC-1: no page for services; the Terminals page's title bar holds the Services button", async () => {
+  it("SVC-1: the plugin's page shows the Services view, its only view", async () => {
     const app = await loadApp();
     expect(app.navPanels.map((p) => p.id)).toEqual(["terminals"]);
-    expect(app.navPanels[0]?.headerContent).toBeTypeOf("function");
-  });
-
-  it("SVC-1: the button shows the count, switches the main view to Services and back, pressed while shown; the rail stays", async () => {
-    await mountServices(servicesWorld(), servicesMachine(), { open: false });
-    await waitFor(() => expect(servicesButton()).toHaveTextContent("Services3"));
-    expect(servicesButton()).toHaveAttribute("aria-pressed", "false");
-    expect(screen.queryByRole("region", { name: "Services" })).toBeNull();
-    fireEvent.click(servicesButton());
-    expect(servicesButton()).toHaveAttribute("aria-pressed", "true");
+    await mountServices();
     expect(await screen.findByRole("table", { name: "Services" })).toBeInTheDocument();
-    expect(screen.getByRole("navigation", { name: "Environments" })).toBeInTheDocument();
-    fireEvent.click(servicesButton());
-    expect(servicesButton()).toHaveAttribute("aria-pressed", "false");
-    expect(screen.queryByRole("region", { name: "Services" })).toBeNull();
+    expect(screen.queryByRole("navigation", { name: "Environments" })).toBeNull();
   });
 
-  it("SVC-1: with no listed service, the button shows no count", async () => {
+  it("SVC-1: the title bar shows the number of listed services", async () => {
+    await mountServices();
+    await waitFor(() => expect(titleBar()).toHaveTextContent("3 running"));
+  });
+
+  it("SVC-1: with no listed service, the title bar shows no count", async () => {
     const m = servicesMachine();
     m.processes = m.processes.filter((p) => ![48345, 33438, 51002].includes(p.pid));
-    const { rpc } = await mountServices(servicesWorld(), m, { open: false });
+    const { rpc } = await mountServices(servicesWorld(), m);
     await waitFor(() => expect(listCalls(rpc)).toBe(1));
     await act(async () => {});
-    expect(servicesButton()).toHaveTextContent(/^Services$/);
+    expect(titleBar()).toBeEmptyDOMElement();
   });
 
   it("SVC-4, SVC-24: one full-width table with Port, Program, Started by, Up, and a ⋯ menu; a row per process, no PID column", async () => {
@@ -494,71 +487,74 @@ describe("services page", () => {
     expect(table().querySelector('[data-service-pid="33438"]')).toBeNull();
   });
 
-  it("SVC-10: 5 seconds while the Services view shows, the count every 30 seconds otherwise, nothing while hidden", async () => {
+  it("SVC-10: 5 seconds while the Services view shows, nothing while hidden or once the page is left", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: false });
-    const { rpc, slot } = await mountServices(servicesWorld(), servicesMachine(), {
-      open: false,
-    });
+    const { rpc, slot } = await mountServices();
     await advance(0);
     expect(listCalls(rpc)).toBe(1);
-    await advance(COUNT_REFRESH_MS - 1);
+    await advance(SERVICES_REFRESH_MS - 1);
     expect(listCalls(rpc)).toBe(1);
     await advance(1);
     expect(listCalls(rpc)).toBe(2);
-    // Showing Services scans at once, then every 5 s.
-    fireEvent.click(servicesButton());
-    await advance(0);
-    expect(listCalls(rpc)).toBe(3);
-    await advance(SERVICES_REFRESH_MS);
-    expect(listCalls(rpc)).toBe(4);
     visibility = "hidden";
     act(() => {
       document.dispatchEvent(new Event("visibilitychange"));
     });
-    await advance(COUNT_REFRESH_MS * 2);
-    expect(listCalls(rpc)).toBe(4);
+    await advance(SERVICES_REFRESH_MS * 4);
+    expect(listCalls(rpc)).toBe(2);
     visibility = "visible";
     act(() => {
       document.dispatchEvent(new Event("visibilitychange"));
     });
     await advance(0);
-    expect(listCalls(rpc)).toBe(5);
-    // Back to the terminals: the count's 30 s again.
-    fireEvent.click(servicesButton());
-    await advance(SERVICES_REFRESH_MS * 2);
-    expect(listCalls(rpc)).toBe(5);
-    await advance(COUNT_REFRESH_MS);
-    expect(listCalls(rpc)).toBe(6);
+    expect(listCalls(rpc)).toBe(3);
     // Leaving the page stops it.
     slot.lifecycle.unmount();
-    await advance(COUNT_REFRESH_MS * 4);
-    expect(listCalls(rpc)).toBe(6);
+    await advance(SERVICES_REFRESH_MS * 4);
+    expect(listCalls(rpc)).toBe(3);
   });
 
-  it("SVC-21: the URL carries no view nor row; the view opens with nothing selected, and switching or selecting adds no history entry", async () => {
-    const { slot, page } = await mountServices();
+  it("SVC-10: while the Services view is not shown, the title bar's count every 30 seconds, nothing while hidden", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    const rpc = { call: vi.fn(async () => ({ available: true, groups: [] }) as any) };
+    const store = new ServicesStore();
+    const { rerender, unmount } = renderHook(
+      ({ visible }) => useServicesPolling(rpc as any, store, visible, false),
+      { initialProps: { visible: true } },
+    );
+    await advance(0);
+    expect(rpc.call).toHaveBeenCalledTimes(1);
+    await advance(SERVICES_REFRESH_MS * 2);
+    expect(rpc.call).toHaveBeenCalledTimes(1);
+    await advance(COUNT_REFRESH_MS - SERVICES_REFRESH_MS * 2);
+    expect(rpc.call).toHaveBeenCalledTimes(2);
+    rerender({ visible: false });
+    await advance(COUNT_REFRESH_MS * 2);
+    expect(rpc.call).toHaveBeenCalledTimes(2);
+    unmount();
+  });
+
+  it("SVC-21: the URL carries no view nor row; the view opens with nothing selected, and selecting adds no history entry", async () => {
+    const { slot } = await mountServices();
     await screen.findByRole("table", { name: "Services" });
     expect(table().querySelector("[data-selected]")).toBeNull();
     expect(screen.queryByRole("region", { name: "Log" })).toBeNull();
     fireEvent.click(row(33438));
     fireEvent.click(row(51002));
-    // Back and forth: the view opens anew, with nothing selected.
-    fireEvent.click(servicesButton());
-    fireEvent.click(servicesButton());
-    expect(await screen.findByRole("table", { name: "Services" })).toBeInTheDocument();
-    expect(table().querySelector("[data-selected]")).toBeNull();
-    expect(page.subPath()).toBe("");
+    expect(table().querySelector("[data-selected]")).not.toBeNull();
     expect(slot.inspection.navigateCalls).toEqual([]);
   });
 
-  it("SVC-21: reloading shows the terminals", async () => {
+  it("SVC-21: a reload opens the view with nothing selected and the drawer closed", async () => {
     await mountServices();
     await screen.findByRole("table", { name: "Services" });
+    fireEvent.click(row(33438));
     cleanup();
     // A reload starts a new app, with a new SDK.
-    await mountServices(servicesWorld(), servicesMachine(), { open: false });
-    expect(servicesButton()).toHaveAttribute("aria-pressed", "false");
-    expect(screen.queryByRole("region", { name: "Services" })).toBeNull();
+    await mountServices();
+    await screen.findByRole("table", { name: "Services" });
+    expect(table().querySelector("[data-selected]")).toBeNull();
+    expect(screen.queryByRole("region", { name: "Log" })).toBeNull();
   });
 });
 

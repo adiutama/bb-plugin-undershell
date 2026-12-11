@@ -1,9 +1,9 @@
 # Session rows have a menu of actions
 
-- Status: accepted
+- Status: superseded
 - Date: 2026-10-10
 - Supersedes: none
-- Superseded by: none
+- Superseded by: 202612110819
 - Applies to: docs/specs/actions.md (planned)
 
 ## Context

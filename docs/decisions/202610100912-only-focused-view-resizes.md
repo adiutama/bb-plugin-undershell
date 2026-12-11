@@ -1,9 +1,9 @@
 # Only the focused view resizes a shared terminal
 
-- Status: accepted
+- Status: superseded
 - Date: 2026-10-10
 - Supersedes: none
-- Superseded by: none
+- Superseded by: 202612110819
 - Applies to: docs/specs/terminal-view.md (planned)
 
 ## Context

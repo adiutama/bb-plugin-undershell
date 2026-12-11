@@ -1,9 +1,9 @@
 # Ship a CLI command to list running terminals
 
-- Status: accepted
+- Status: superseded
 - Date: 2026-10-10
 - Supersedes: none
-- Superseded by: none
+- Superseded by: 202612110819
 - Applies to: docs/specs/agent-surface.md (planned)
 
 ## Context

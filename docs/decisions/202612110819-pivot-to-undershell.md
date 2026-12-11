@@ -1,8 +1,8 @@
 # Pivot to Undershell: an audit log of agent shell commands and the Services view, without the Terminals page
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-11
-- Supersedes: 202610100901, 202610100905, 202610100907, 202610100908, 202610100910, 202610100911, 202610100912, 202610100913, 202610101645, 202610171617
+- Supersedes: 202610100901, 202610100905, 202610100907, 202610100908, 202610100910, 202610100911, 202610100912, 202610100913, 202610101645, 202610171617, 202610180433
 - Superseded by: none
 - Applies to: all specs, server.ts, app.tsx, components/, hooks/, lib/, skills/, package.json, README.md, docs/overview.md, docs/architecture.md
 
@@ -40,6 +40,9 @@ sight:
   thread, and text. Only shell commands are listed; file edits and other tool
   calls are not.
 - **Services view (kept):** as decided in ADRs 202610180433 and 202610180513.
+  The Services table, drawer and Stop behaviour decided in ADR 202610180433
+  stay as they are; only where Services sits changes: it is a view of the
+  plugin's page, beside Commands once that exists.
 - **Agent CLI and skill:** `bb undershell services` keeps the current
   `services` output. A new `bb undershell up --name <name> -- <command>`
   reuses a matching labelled service if it already runs, else starts the

@@ -1,9 +1,9 @@
 # The Services table leads with the port and the program, and acts in the drawer
 
-- Status: accepted
+- Status: superseded
 - Date: 2026-10-18
 - Supersedes: 202610171823
-- Superseded by: none
+- Superseded by: 202612110819
 - Applies to: docs/specs/services.md, components/services-page.tsx, lib/services-view.ts, README.md
 
 ## Context
