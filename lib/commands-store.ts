@@ -15,7 +15,7 @@ export interface CommandsSnapshot {
   threads: ReadonlyMap<string, CommandThread>;
   /** The cursor at which each removed thread was dropped from the log. */
   removals: ReadonlyMap<string, string>;
-  /** The new window's reset is buffered until its final page arrives. */
+  /** A reset is buffered until its final, successful page arrives. */
   holdingReset: boolean;
   /** The window's start the page asks for; null before the first sync. */
   since: number | null;
@@ -56,7 +56,7 @@ function applyAnswer(
 
 export class CommandsStore {
   private shown: Index = EMPTY;
-  /** A reset's answers, held until its last page so the table never empties midway. */
+  /** A reset's answers, held until the replacement is complete. */
   private pending: Index | null = null;
   private snapshot: CommandsSnapshot = {
     rows: [],
@@ -89,13 +89,21 @@ export class CommandsStore {
   synced(answer: CommandsSync): void {
     const base = answer.reset ? EMPTY : (this.pending ?? this.shown);
     const next = applyAnswer(base, answer);
-    const holding = (answer.reset || this.pending !== null) && answer.more;
+    const resetting = answer.reset || this.pending !== null;
+    const holding = resetting && (answer.more || answer.error !== null);
     this.pending = holding ? next : null;
-    const dropping = answer.removedThreadIds.length > 0;
+    const removedIds = new Set(answer.removedThreadIds);
+    if (resetting && !holding) {
+      // A restart may have lost removal notices. The complete snapshot confirms what's gone.
+      for (const id of this.shown.threads.keys()) {
+        if (!next.threads.has(id)) removedIds.add(id);
+      }
+    }
+    const dropping = removedIds.size > 0;
     const removals = dropping
       ? new Map([
           ...this.snapshot.removals,
-          ...answer.removedThreadIds.map((id) => [id, answer.cursor] as const),
+          ...Array.from(removedIds, (id) => [id, answer.cursor] as const),
         ])
       : this.snapshot.removals;
     if (!holding) this.shown = next;

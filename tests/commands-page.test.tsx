@@ -823,6 +823,55 @@ describe("commands page: sync regressions", () => {
     expect(screen.queryByRole("region", { name: "Output" })).toBeNull();
   });
 
+  it.each([false, true])(
+    "CMD-16: a restart closes the drawer for a thread missing from the reset (first listing fails: %s)",
+    async (listingFails) => {
+      const w = commandsWorld({
+        events: {
+          thr_1: ran(1, recent, { id: "one", command: "pwd", aggregatedOutput: "recorded" }),
+        },
+      });
+      const server = await startCommands(w);
+      let call = server.call;
+      const sync = vi.fn((input: unknown) => call("commands.sync", input));
+      await mountRealCommands(server, sync);
+      await advance(COMMANDS_SYNC_MS);
+      fireEvent.click(row("one"));
+      await advance(5);
+      expect(within(drawer()).getByRole("button", { name: "Copy output" })).toBeEnabled();
+
+      const other = server.page();
+      await other.sync();
+      const listed = w.threads;
+      w.threads = [];
+      server.emit("thread:changed", { id: "thr_1", changes: ["thread-deleted"] });
+      expect((await other.sync()).removedThreadIds).toEqual(["thr_1"]);
+      call = await server.restart();
+
+      if (listingFails) {
+        server.sdk.threads.list.mockRejectedValueOnce(new Error("listing offline"));
+        await advance(COMMANDS_SYNC_MS);
+        expect(screen.getByRole("alert")).toHaveTextContent("Could not list threads");
+        expect(drawer()).toBeInTheDocument();
+      }
+      await advance(COMMANDS_SYNC_MS);
+      expect(await sync.mock.results.at(-1)?.value).toMatchObject({
+        error: null,
+        reset: !listingFails,
+        more: false,
+        removedThreadIds: [],
+        threads: [],
+      });
+      expect(screen.queryByRole("table", { name: "Commands" })).toBeNull();
+      expect(screen.queryByRole("region", { name: "Output" })).toBeNull();
+
+      w.threads = listed;
+      server.emit("thread:changed", { id: "thr_1", changes: ["thread-created"] });
+      await advance(COMMANDS_SYNC_MS + 110);
+      expect(row("one")).not.toHaveAttribute("data-selected");
+    },
+  );
+
   it("CMD-15: a real forward read leaves Load older enabled without showing full progress", async () => {
     const w = commandsWorld({
       threads: [thread({ id: "thr_1", createdAt: SINCE - DAY, updatedAt: NOW })],
