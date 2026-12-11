@@ -68,8 +68,10 @@ sight:
 - The Commands view has no cross-thread query to build on. It lists threads
   and reads each one's new events after the last `seq` it saw. Large histories
   need paging, and the first load will be slow.
-- The working folder of a command comes from its thread's environment, since
-  `cwd` can be empty. Codex threads are still unchecked.
+- Claude Code, Codex and OpenCode all record `commandExecution` items. The
+  working folder comes from the thread's environment when `cwd` is empty
+  (Claude Code), and Codex's `<shell> -lc '…'` wrapper is unwrapped for
+  display.
 - Ruled out: a Claude Code hook or transcript reading as the log's source
   (Claude Code only), and keeping the Terminals page hidden instead of
   removing it.
