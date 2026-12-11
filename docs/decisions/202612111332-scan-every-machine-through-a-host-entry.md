@@ -1,6 +1,6 @@
 # Scan every machine with environments through a host entry
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-11
 - Supersedes: none
 - Superseded by: none

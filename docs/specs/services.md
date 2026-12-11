@@ -1,8 +1,8 @@
 # Services
 
-- Status: implemented
+- Status: agreed
 - Prefix: SVC
-- Decisions: 202612110819, 202612111134
+- Decisions: 202612110819, 202612111134, 202612111332
 
 A view of the plugin's page listing the servers running in bb environments' folders that are not bb
 terminals, mostly ones agents started detached, so the user can see them,
@@ -13,12 +13,12 @@ open them, read their logs, and stop them.
 The plugin's page shows Services as one flat table, newest first, and its title bar shows how many are running. Services read like a log: which ports are taken, what each one runs, which thread started it and where. The log and the actions that matter are one click away, in a drawer.
 
 ```
-┌ Services on studio-mac ─────────────────────────────────────────────────────── [⌕ Find        ] ┐
-│  Port      Program       Thread                                 Project                Up       │
-│  :47811    python        Undershell: design council on Ser…     bb-plugin-undershell   now   ⋯  │
-│▌ :55401 ↗  api  node     Map all page URLs for the app          kai-platform           5h    ⋯  │
-│  :55400    db  postgres  Map all page URLs for the app          kai-platform           5h    ⋯  │
-│  :3164     node          Worker: payments slice D (settlemen…   kai-platform           2d    ⋯  │
+┌ Services ───────────────────────────────────────────────────────────────────── [⌕ Find        ] ┐
+│  Port      Program       Thread                          Project               Machine      Up  │
+│  :47811    python        Undershell: design council on…  bb-plugin-undershell  neogatotkaca now ⋯│
+│▌ :55401 ↗  api  node     Map all page URLs for the app   kai-platform          lima-strata  5h  ⋯│
+│  :55400    db  postgres  Map all page URLs for the app   kai-platform          lima-strata  5h  ⋯│
+│  :3164     node          Worker: payments slice D (se…   kai-platform          lima-strata  2d  ⋯│
 ├─────────────────────────────────────────────────────────────────────────────────────────────────┤
 │  :55401  api  node   PID 48345   Up 5h   kai-platform › bb/map-all-page-urls-for-the-app-thr_6… │
 │  set "Kai app" (A-153 review)   ▤ app-kai.log                       [↗ Open] [Stop]   ✕         │
@@ -39,40 +39,41 @@ The plugin's page shows Services as one flat table, newest first, and its title 
 - The drawer shows the exact command line, whole, with a copy button.
 - `⋯` holds Copy PID, Copy command line, Copy port and Stop….
 - The marked row is selected, and its log is in the drawer.
-- Nothing is shown for environments on other machines; the title says which
-  machine is shown.
+- Every machine with environments is scanned; the Machine column says where
+  each server runs. A machine that didn't answer gets one muted line under the
+  title.
 
 ## Rules
 
 - **SVC-1** The plugin's page shows Services as a view. Until Commands exists it is the page's only view; the page's title bar shows the number of listed services when above zero. (ADR 202612110819)
-- **SVC-2** A process on the machine running bb is listed when it listens on a TCP port and belongs to an environment: the one its `BB_ENVIRONMENT_ID` environment variable names, when bb knows it; else the one whose `path` is its working folder or contains it. When its environment variables cannot be read, only the folder applies. (ADR 202612110819)
+- **SVC-2** A process on any host that has environments is listed when it listens on a TCP port and belongs to an environment on that host: the one its `BB_ENVIRONMENT_ID` environment variable names, when bb knows it; else the one whose `path` is its working folder or contains it. When its environment variables cannot be read, only the folder applies. (ADR 202612110819, 202612111332)
 - **SVC-3** A process that has a controlling terminal, or whose environment has `BB_TERMINAL_SESSION_ID`, is not listed. (ADR 202612110819)
 - **SVC-18** A process whose `BB_THREAD_ID` names a thread bb knows shows that thread's title in the Thread column, as a link. Clicking it opens the thread in bb and does not select the row. Otherwise the cell shows its environment's name (SVC-14) in muted text, with no link. Hovering the cell shows `project › environment` (SVC-14) whole. (ADR 202612110819, 202612111134)
 - **SVC-4** The Services view holds one full-width table with the columns Port, Program, Thread, Project and Up, headed in sentence case, and a `⋯` menu per row, with no header rows. Each process is one row: its listening ports in ascending order (SVC-6), its program (SVC-24), its starting thread (SVC-18), its project's name, and the time since it started, right-aligned. Rows are ordered newest first by start time, then by lowest port. The PID is not a column. (ADR 202612110819, 202612111134)
 - **SVC-24** A row's program is the file name of its command line's first word: `node` for `/Users/me/.local/share/mise/installs/node/22.23.2/bin/node --require … apps/api/src/main.ts`. Hovering it shows the full command line, wrapped. (ADR 202612110819)
 - **SVC-14** A process's environment is named as bb names it: its name, else its branch, else the last part of its path, and when environments of the same project share a name, each is followed by " · " and the last segment of its path that differs from the others'. Where a row shows it (SVC-18, SVC-5) it reads `project › environment`. (ADR 202612110819, 202612111134)
-- **SVC-15** The Services view's header shows the title "Services" and a find field. The find field narrows the rows to those where every whitespace-separated word appears, ignoring case, in a port, the command line, the PID, the service's name (SVC-26), its set's title or case (SVC-25), the thread's title, the environment's name, or the project's name. With no match, including when no process is listed at all, the view says "No service on <this host> matches “…”.", the host named as in SVC-32; when bb does not say which host it runs on, SVC-11's message is shown instead. (ADR 202612110819, 202612111134)
+- **SVC-15** The Services view's header shows the title "Services" and a find field. The find field narrows the rows to those where every whitespace-separated word appears, ignoring case, in a port, the command line, the PID, the service's name (SVC-26), its set's title or case (SVC-25), the thread's title, the environment's name, or the project's name. With no match, including when no process is listed at all, the view says "No service matches “…”." (ADR 202612110819, 202612111134)
 - **SVC-5** Selecting a row opens a drawer along the bottom of the Services view, below the table. Its header shows the process's ports, its program, its PID, the time since it started, `project › environment` (SVC-14) whole, its set's title when it has one (SVC-25), and its log file's name (the full path on hover, with a copy action). Below the header, the exact command line is shown whole, wrapped, in monospace and selectable, with a button that copies it. It also has Open, Stop and × buttons. Below that, the log file's last 64 KB is shown read-only, scrolled to the end and refreshed while shown. One drawer is open at a time: selecting another row switches it, and × closes it. When standard output is not a regular file, the drawer says the process has no log file. (ADR 202612110819, 202612111134)
 - **SVC-16** When the selected process is no longer listed, its drawer says it ended and keeps the last log shown until closed. (ADR 202612110819)
-- **SVC-17** With no listed process and an empty find field, the Services view says "No servers running on <this host>.", the host named as in SVC-32, and explains that it lists processes listening on a port inside an environment's folder. When bb does not say which host it runs on, SVC-11's message is shown instead. (ADR 202612110819, 202612111134)
-- **SVC-6** Each port in a row is a link that opens `http://127.0.0.1:<port>` in a new browser tab. The drawer's "Open" does the same; for a process with several ports, it offers a menu with one item per port. (ADR 202612110819)
+- **SVC-17** With no listed process and an empty find field, the Services view says "No servers running." (or "No servers running on <host>." when SVC-32 names a single host), and explains that it lists processes listening on a port inside an environment's folder. (ADR 202612110819, 202612111134)
+- **SVC-6** Each port in a row is a link that opens it in a new browser tab: `http://127.0.0.1:<port>` for this host, and through bb's shared-port tunnel for another host. When bb cannot tunnel a port, it is not a link and hovering says why; Copy port still works. The drawer's "Open" does the same; for a process with several ports, it offers a menu with one item per port. (ADR 202612110819, 202612111332)
 - **SVC-7** A row's `⋯` menu copies the PID, the command line, or a port (one item per port), and offers Stop…. (ADR 202612110819)
-- **SVC-8** "Stop", from the row's `⋯` menu or the drawer, asks for confirmation. It then re-checks that the PID has the start time that was listed. If it does, it sends SIGTERM; if not, it reports that the process changed and refreshes. (ADR 202612110819)
+- **SVC-8** "Stop", from the row's `⋯` menu or the drawer, asks for confirmation. The host entry on the process's host then re-checks that the PID has the start time that was listed. If it does, it sends SIGTERM; if not, it reports that the process changed and the list refreshes. (ADR 202612110819, 202612111332)
 - **SVC-19** Stop and Force stop signal the listener's whole process group when the group's leader is gone, is listed, or belongs to the same environment by SVC-2, and every process in the group had its environment read, has no controlling terminal and no `BB_TERMINAL_SESSION_ID`, and is not protected (SVC-22); otherwise only the listener. The confirmation says how many processes will be signalled. (ADR 202612110819)
 - **SVC-9** After Stop, the row's Up cell says "Stopping…". If the process is still alive 5 seconds after SIGTERM, its row shows a "Force stop" button beside its `⋯`, and the drawer's Stop becomes "Force stop". Force stop sends SIGKILL after the same identity check. (ADR 202612110819)
 - **SVC-10** While the Services view is shown the list refreshes every 5 seconds. Otherwise, the title bar's count refreshes every 30 seconds. Nothing refreshes while the page is hidden. (ADR 202612110819)
-- **SVC-11** Environments on another host are not checked: their processes are not looked at. When bb does not say which host it runs on, no environment is checked, and the view says "Could not tell which machine bb runs on, so no environment was checked." (ADR 202612110819)
-- **SVC-31** Environments on another host are never shown: no row, line, list or count. (ADR 202612111134)
-- **SVC-32** Once a scan ran, the Services view's title reads "Services on <this host>", this host named as bb names it, else "this machine", with the host in muted text. When bb does not say which host it runs on (SVC-11) or detection is unavailable (SVC-12), the title is just "Services". (ADR 202612111134)
-- **SVC-12** When `lsof` is not available, the Services view says detection is unavailable on this machine instead of an empty list. (ADR 202612110819)
-- **SVC-13** The server signals only PIDs it listed in its latest scan. (ADR 202612110819)
+- **SVC-11** Every host that has environments, this one included, is scanned by the plugin's host entry running on that host; the hosts are scanned in parallel, each with its own timeout. (ADR 202612111332)
+- **SVC-31** When a host's scan fails or times out, one muted line under the title says "<host> didn't answer; its servers aren't shown.", the host named as bb names it. That host is tried again after a backoff; the other hosts' rows stay listed. A host that answers with no servers shows nothing. (ADR 202612111134, 202612111332)
+- **SVC-32** When more than one host has environments, the table has a Machine column between Project and Up, showing the host's name as bb names it, and the title is "Services". When only one host has environments, there is no Machine column and the title reads "Services on <host>", with the host in muted text. (ADR 202612111134, 202612111332)
+- **SVC-12** When `lsof` is not available on a host, the Services view says detection is unavailable on that host, by name, instead of listing nothing for it. (ADR 202612110819, 202612111332)
+- **SVC-13** A host entry signals only PIDs it listed in its own latest scan. (ADR 202612110819, 202612111332)
 - **SVC-20** A process listening only on Unix sockets, with no TCP port, is not listed. (ADR 202612110819)
 - **SVC-21** The URL carries neither the view shown nor a selected row: the Services view opens with no row selected and the drawer closed, a reload included, and selecting a row adds no history entry. (ADR 202612110819)
-- **SVC-22** bb's own processes are never listed and never signalled: the plugin server's process, its ancestors, every process in their process groups, and any process running bb's executable. (ADR 202612110819)
+- **SVC-22** bb's own processes are never listed and never signalled, on any host: the plugin's server or host-entry process, its ancestors, every process in their process groups, and any process running bb's executable or bb's daemon. (ADR 202612110819, 202612111332)
 - **SVC-25** Rows whose processes have the same `AGENT_SERVICE_RECORD` environment variable form a set. A set has no row of its own and does not change the rows' order. Its title (the record's `title` when the record is readable, SVC-27, else the name of the folder holding the record) shows on hovering the row's program and in the drawer header, with its `case` beside it. (ADR 202612111134)
 - **SVC-26** A row whose process has `AGENT_SERVICE_NAME` shows that name in the Program column, with the program (SVC-24) after it in muted text (`api  node`); hovering still shows the full command line. (ADR 202612111134)
 - **SVC-27** The record is read only when `AGENT_SERVICE_RECORD` is an absolute path to a regular file, not a symlink, owned by the current user, of at most 64 KiB, holding a JSON object with `version` 1 and a `services` array. Otherwise it is unreadable and only SVC-25's set (titled by the folder name) and SVC-26's name apply. Fields of the wrong type, entries missing a required field, and unknown fields are ignored one by one. (ADR 202612111134)
 - **SVC-28** When the record is readable and has an entry whose `name` matches the row's, the drawer shows a Connect section: that entry's URLs, each with its label, and the set's credentials, each with its label and username. Copy actions give each full value. (ADR 202612111134)
 - **SVC-29** Credential secrets and the password in a URL's user info are shown as `••••` until the user presses Show, in the drawer only; copying gives the full value. A URL is a link, opening in a new browser tab, only when its scheme is `http` or `https` and its host is `127.0.0.1`, `localhost` or `::1`; other URLs are copy-only. Record strings are shown as plain text. (ADR 202612111134)
 - **SVC-30** Nothing read from a record changes which processes are listed, which log is shown, or what Stop signals. (ADR 202612111134)
-
+- **SVC-33** Of a process's environment, only `BB_*` and `AGENT_SERVICE_*` variables leave its host. Log tails and agent service records are read on the process's host with the checks of SVC-5 and SVC-27. (ADR 202612111332)
