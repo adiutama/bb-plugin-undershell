@@ -53,7 +53,7 @@
   },
   "bb": {
     "name": "Undershell",
-    "description": "See and stop the servers running in a checkout or worktree outside bb terminals, whichever thread or agent started them.",
+    "description": "See and stop the servers running in a checkout or worktree, whichever thread or agent started them, and audit the shell commands agents ran in every thread.",
     "branding": {
       "icon": "Terminal"
     },
