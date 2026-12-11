@@ -92,6 +92,11 @@ const row = (pid: number) => {
   if (!found) throw new Error(`no row for ${pid}`);
   return found;
 };
+/** The PIDs of the rows shown, top to bottom. */
+const shownPids = () =>
+  Array.from(table().querySelectorAll<HTMLElement>("[data-service-pid]")).map((r) =>
+    Number(r.dataset.servicePid),
+  );
 const drawer = () => screen.getByRole("region", { name: "Log" });
 /** SVC-7: a row's ⋯ menu. */
 const rowMenu = (pid: number) =>
@@ -134,26 +139,45 @@ describe("services page", () => {
     expect(titleBar()).toBeEmptyDOMElement();
   });
 
-  it("SVC-4, SVC-24: one full-width table with Port, Program, Started by, Up, and a ⋯ menu; a row per process, no PID column", async () => {
+  it("SVC-4, SVC-24: one full-width table with Port, Program, Thread, Project, Up, and a ⋯ menu; a row per process, no PID column, no header rows", async () => {
     vi.setSystemTime(STARTED_AT + 2 * 3_600_000);
     await mountServices();
     await screen.findByRole("table", { name: "Services" });
-    const headers = within(table().querySelector("thead") as HTMLElement)
+    const headers = within(table())
       .getAllByRole("columnheader")
       .map((th) => th.textContent);
-    expect(headers).toEqual(["Port", "Program", "Started by", "Up", "Actions"]);
+    expect(headers).toEqual(["Port", "Program", "Thread", "Project", "Up", "Actions"]);
     expect(table()).toHaveClass("w-full");
+    expect(table().querySelectorAll("tbody")).toHaveLength(1);
     const vite = within(row(51002)).getAllByRole("cell");
-    expect(vite).toHaveLength(5);
+    expect(vite).toHaveLength(6);
     expect(vite[0]).toHaveTextContent(":5173 :24678");
     expect(vite[1]).toHaveTextContent(/^node$/);
+    expect(vite[3]).toHaveTextContent(/^undershell$/);
     expect(row(51002)).not.toHaveTextContent("51002");
-    const up = within(row(33438)).getAllByRole("cell")[3]!;
+    const up = within(row(33438)).getAllByRole("cell")[4]!;
     expect(up).toHaveTextContent("2h");
     expect(up).toHaveClass("text-right");
+    expect(within(row(33438)).getAllByRole("cell")[3]).toHaveTextContent(/^kai-platform$/);
     expect(
       within(row(33438)).getByRole("button", { name: /^More actions for / }),
     ).toBeInTheDocument();
+  });
+
+  it("SVC-4: rows are ordered newest first by start time, then by lowest port, across environments", async () => {
+    const m = servicesMachine();
+    // Started with postgres (33438), on a lower port, in another environment.
+    m.processes.push({
+      pid: 61000,
+      command: "node api.js",
+      cwd: "/Users/me/repo",
+      env: {},
+      ports: [3000],
+    });
+    await mountServices(servicesWorld(), m);
+    await screen.findByRole("table", { name: "Services" });
+    // vite 23:40:00, api 20:19:50, then 20:16:31 by port: :3000 before :55400.
+    expect(shownPids()).toEqual([51002, 48345, 61000, 33438]);
   });
 
   it("SVC-24: the program is the file name of the command's first word; hovering shows the full command line", async () => {
@@ -167,89 +191,7 @@ describe("services page", () => {
     );
   });
 
-  it("SVC-14: rows under headers with the project's initial, its name, and the environment, in bb's order; none for another host's environment", async () => {
-    await mountServices();
-    await screen.findByRole("table", { name: "Services" });
-    const headers = within(table())
-      .getAllByRole("columnheader")
-      .filter((th) => th.getAttribute("scope") === "colgroup")
-      .map((th) => th.textContent);
-    expect(headers).toEqual(["Kkai-platformbb/map-all-page-urls", "Uundershellmain"]);
-    const groups = table().querySelectorAll("tbody");
-    expect(within(groups[0] as HTMLElement).getAllByRole("row")).toHaveLength(3);
-    expect(table()).not.toHaveTextContent("remote-box");
-  });
-
-  it("SVC-31: after the table, one collapsed line per other host; clicking it shows and hides its environments as project › environment", async () => {
-    await mountServices();
-    await screen.findByRole("table", { name: "Services" });
-    const line = screen.getByRole("button", { name: "Not checked: 1 environment on lima-strata" });
-    // After the table.
-    expect(table().compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    // A native button: Enter and Space activate it as a click does.
-    expect(line.tagName).toBe("BUTTON");
-    expect(line).toHaveAttribute("type", "button");
-    expect(line).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByText(/remote-box/)).toBeNull();
-    fireEvent.click(line);
-    expect(line).toHaveAttribute("aria-expanded", "true");
-    const list = document.getElementById(line.getAttribute("aria-controls") ?? "");
-    expect(
-      within(list as HTMLElement)
-        .getAllByRole("listitem")
-        .map((li) => li.textContent),
-    ).toEqual(["Kkai-platform › remote-box"]);
-    fireEvent.click(line);
-    expect(line).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByText(/remote-box/)).toBeNull();
-  });
-
-  it("SVC-31: one line per other host in bb's order, named as bb names it, else another machine; its environments in bb's order", async () => {
-    const w = servicesWorld({
-      hosts: [
-        { id: "host_3", name: "" },
-        { id: "host_2", name: "lima-strata" },
-        { id: "host_1", name: "desk-mac" },
-      ],
-    });
-    w.environments.push(
-      {
-        id: "env_far",
-        projectId: "proj_2",
-        name: "far",
-        branchName: null,
-        path: "/srv/far",
-        hostId: "host_3",
-        status: "ready",
-      },
-      {
-        id: "env_remote_2",
-        projectId: "proj_2",
-        name: null,
-        branchName: "feat/remote-two",
-        path: "/home/me/hub",
-        hostId: "host_2",
-        status: "ready",
-      },
-    );
-    await mountServices(w);
-    await screen.findByRole("table", { name: "Services" });
-    const lines = screen.getAllByRole("button", { name: /^Not checked/ });
-    expect(lines.map((line) => line.textContent)).toEqual([
-      "Not checked: 1 environment on another machine",
-      "Not checked: 2 environments on lima-strata",
-    ]);
-    fireEvent.click(lines[1]!);
-    const list = document.getElementById(lines[1]!.getAttribute("aria-controls") ?? "");
-    expect(
-      within(list as HTMLElement)
-        .getAllByRole("listitem")
-        .map((li) => li.textContent),
-    ).toEqual(["Kkai-platform › remote-box", "Uundershell › feat/remote-two"]);
-    expect(lines[0]).toHaveAttribute("aria-expanded", "false");
-  });
-
-  it("SVC-31: while find has text, each line counts and lists only matching environments, expanded; one with no match is hidden", async () => {
+  it("SVC-31: environments on another host are never shown: no row, line, list or count, a find included", async () => {
     const w = servicesWorld();
     w.environments.push({
       id: "env_remote_2",
@@ -262,106 +204,56 @@ describe("services page", () => {
     });
     await mountServices(w);
     await screen.findByRole("table", { name: "Services" });
-    const find = screen.getByRole("textbox", { name: "Find service" });
-    // Every word, in the project's or the environment's name.
-    fireEvent.change(find, { target: { value: "KAI remote" } });
-    const line = screen.getByRole("button", {
-      name: "Not checked: 1 matching environment on lima-strata",
-    });
-    expect(line).toHaveAttribute("aria-expanded", "true");
-    const list = document.getElementById(line.getAttribute("aria-controls") ?? "");
-    expect(
-      within(list as HTMLElement)
-        .getAllByRole("listitem")
-        .map((li) => li.textContent),
-    ).toEqual(["Kkai-platform › remote-box"]);
-    fireEvent.change(find, { target: { value: "remote" } });
-    expect(
-      screen.getByRole("button", { name: "Not checked: 2 matching environments on lima-strata" }),
-    ).toBeInTheDocument();
-    // No match: the line is hidden, below the message that none matched here.
-    fireEvent.change(find, { target: { value: "nginx" } });
-    expect(screen.getByText("No service on desk-mac matches “nginx”.")).toBeVisible();
-    expect(screen.queryByRole("button", { name: /^Not checked/ })).toBeNull();
-  });
-
-  it("SVC-15, SVC-31: with no row matching here, a matching line on another host follows the message", async () => {
-    await mountServices();
-    await screen.findByRole("table", { name: "Services" });
+    const view = screen.getByRole("region", { name: "Services" });
+    expect(shownPids()).toEqual([51002, 48345, 33438]);
+    for (const text of ["remote-box", "feat/remote-two", "lima-strata", "Not checked"]) {
+      expect(view).not.toHaveTextContent(text);
+    }
+    // No disclosure: only the ⋯ menus expand.
+    expect(view.querySelector("[aria-expanded]:not([aria-haspopup])")).toBeNull();
     fireEvent.change(screen.getByRole("textbox", { name: "Find service" }), {
-      target: { value: "remote-box" },
+      target: { value: "remote" },
     });
-    const message = screen.getByText("No service on desk-mac matches “remote-box”.");
-    const line = screen.getByRole("button", {
-      name: "Not checked: 1 matching environment on lima-strata",
-    });
-    expect(message.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.getByText("No service on desk-mac matches “remote”.")).toBeVisible();
+    expect(view).not.toHaveTextContent("lima-strata");
+    expect(view).not.toHaveTextContent("remote-box");
   });
 
-  it("SVC-31: while find has text a line can still be collapsed or expanded; clearing find restores each line, and nothing goes to the URL", async () => {
-    const { slot } = await mountServices();
-    await screen.findByRole("table", { name: "Services" });
-    const find = screen.getByRole("textbox", { name: "Find service" });
-    const line = () => screen.getByRole("button", { name: /^Not checked: 1 / });
-    // Collapsed before find: expanded while finding, collapsible, collapsed again after.
-    fireEvent.change(find, { target: { value: "remote" } });
-    expect(line()).toHaveAttribute("aria-expanded", "true");
-    fireEvent.click(line());
-    expect(line()).toHaveAttribute("aria-expanded", "false");
-    fireEvent.click(line());
-    expect(line()).toHaveAttribute("aria-expanded", "true");
-    fireEvent.change(find, { target: { value: "" } });
-    expect(line()).toHaveAttribute("aria-expanded", "false");
-    // Expanded before find: collapsed during find, expanded again after.
-    fireEvent.click(line());
-    fireEvent.change(find, { target: { value: "remote" } });
-    fireEvent.click(line());
-    expect(line()).toHaveAttribute("aria-expanded", "false");
-    fireEvent.change(find, { target: { value: "" } });
-    expect(line()).toHaveAttribute("aria-expanded", "true");
-    // A new find expands it again.
-    fireEvent.change(find, { target: { value: "kai" } });
-    expect(line()).toHaveAttribute("aria-expanded", "true");
-    expect(slot.inspection.navigateCalls).toEqual([]);
+  it("SVC-31, SVC-17: with nothing listed here, only the message shows, nothing about other hosts", async () => {
+    const m = servicesMachine();
+    m.processes = m.processes.filter((p) => ![48345, 33438, 51002].includes(p.pid));
+    await mountServices(servicesWorld(), m);
+    await screen.findByText("No servers running on desk-mac.");
+    const view = screen.getByRole("region", { name: "Services" });
+    expect(view).not.toHaveTextContent("lima-strata");
+    expect(view).not.toHaveTextContent("Not checked");
   });
 
-  it("SVC-31: a reload shows every line collapsed", async () => {
+  it("SVC-32: once a scan ran, the title reads Services on this host, the host muted", async () => {
     await mountServices();
     await screen.findByRole("table", { name: "Services" });
-    fireEvent.click(screen.getByRole("button", { name: /^Not checked/ }));
-    cleanup();
-    await mountServices();
+    const title = screen.getByRole("heading", { level: 2 });
+    expect(title).toHaveTextContent(/^Services on desk-mac$/);
+    const host = title.querySelector("[data-title-host]");
+    expect(host).toHaveTextContent(/^desk-mac$/);
+    expect(host).toHaveClass("text-[var(--subtle-foreground)]");
+    expect(screen.queryByText(/is checked/)).toBeNull();
+  });
+
+  it("SVC-32: when bb gives this host no name, the title says this machine", async () => {
+    await mountServices(servicesWorld({ hosts: [] }));
     await screen.findByRole("table", { name: "Services" });
-    expect(screen.getByRole("button", { name: /^Not checked/ })).toHaveAttribute(
-      "aria-expanded",
-      "false",
+    expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent(
+      /^Services on this machine$/,
     );
   });
 
-  it("SVC-32: with environments on another host, the header says only this host is checked, beside find", async () => {
-    await mountServices();
-    await screen.findByRole("table", { name: "Services" });
-    const header = screen.getByRole("heading", { name: "Services" }).parentElement as HTMLElement;
-    expect(within(header).getByText("Only desk-mac is checked")).toBeVisible();
-    expect(within(header).getByRole("textbox", { name: "Find service" })).toBeInTheDocument();
-  });
-
-  it("SVC-32: when bb gives this host no name, the note says this machine", async () => {
-    await mountServices(servicesWorld({ hosts: [] }));
-    await screen.findByRole("table", { name: "Services" });
-    expect(screen.getByText("Only this machine is checked")).toBeVisible();
-    expect(
-      screen.getByRole("button", { name: "Not checked: 1 environment on another machine" }),
-    ).toBeInTheDocument();
-  });
-
-  it("SVC-32: no note without environments on another host, nor when detection is unavailable", async () => {
-    const w = servicesWorld();
-    w.environments = w.environments.filter((env) => env.id !== "env_remote");
-    await mountServices(w);
-    await screen.findByRole("table", { name: "Services" });
-    expect(screen.queryByText(/is checked/)).toBeNull();
+  it("SVC-32: the title is just Services when bb's host is unknown or detection is unavailable", async () => {
+    await mountServices(servicesWorld({ localHostId: null }));
+    await screen.findByText(
+      "Could not tell which machine bb runs on, so no environment was checked.",
+    );
+    expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent(/^Services$/);
     cleanup();
     const m = servicesMachine();
     m.lsof = false;
@@ -369,35 +261,42 @@ describe("services page", () => {
     await screen.findByText(
       "Service detection is unavailable on this machine: lsof was not found.",
     );
-    expect(screen.queryByText(/is checked/)).toBeNull();
+    expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent(/^Services$/);
   });
 
-  it("SVC-18: a known starting thread is a link that opens the thread without selecting the row; others leave the cell empty", async () => {
+  it("SVC-18, SVC-14: a known starting thread is a link that opens the thread without selecting the row; otherwise the environment's name, muted, no link; hovering shows project › environment", async () => {
     const { slot } = await mountServices();
     await screen.findByRole("table", { name: "Services" });
-    fireEvent.click(within(row(48345)).getByRole("button", { name: "Map all page URLs" }));
+    const byThread = within(row(48345)).getAllByRole("cell")[2]!;
+    expect(byThread).toHaveAttribute("title", "kai-platform › bb/map-all-page-urls");
+    fireEvent.click(within(byThread).getByRole("button", { name: "Map all page URLs" }));
     expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({
       method: "toThread",
       threadId: "thr_map",
     });
     expect(row(48345)).not.toHaveAttribute("data-selected");
     expect(screen.queryByRole("region", { name: "Log" })).toBeNull();
-    expect(within(row(51002)).getAllByRole("cell")[2]).toBeEmptyDOMElement();
+    // No thread: the environment's name, muted, and nothing to click.
+    const byHand = within(row(51002)).getAllByRole("cell")[2]!;
+    expect(byHand).toHaveTextContent(/^main$/);
+    expect(within(byHand).getByText("main")).toHaveClass("text-[var(--subtle-foreground)]");
+    expect(within(byHand).queryByRole("button")).toBeNull();
+    expect(within(byHand).queryByRole("link")).toBeNull();
+    expect(byHand).toHaveAttribute("title", "undershell › main");
   });
 
-  it("SVC-15: the header shows the title and a find field; finding narrows rows by every word, the PID included", async () => {
-    await mountServices();
+  it("SVC-15: the header shows the title and a find field; finding narrows rows by every word, the PID, thread and project included", async () => {
+    const w = servicesWorld();
+    // A word only the thread's title has.
+    w.threads[0]!.title = "Map all page URLs for payments";
+    await mountServices(w);
     await screen.findByRole("table", { name: "Services" });
     const view = screen.getByRole("region", { name: "Services" });
-    expect(within(view).getByRole("heading", { name: "Services" })).toBeInTheDocument();
+    expect(within(view).getByRole("heading", { name: /^Services/ })).toBeInTheDocument();
     expect(view).not.toHaveTextContent("running");
     const find = screen.getByRole("textbox", { name: "Find service" });
-    const shownPids = () =>
-      Array.from(table().querySelectorAll<HTMLElement>("[data-service-pid]")).map((r) =>
-        Number(r.dataset.servicePid),
-      );
     fireEvent.change(find, { target: { value: "5540" } });
-    expect(shownPids()).toEqual([33438, 48345]);
+    expect(shownPids()).toEqual([48345, 33438]);
     fireEvent.change(find, { target: { value: "KAI postgres" } });
     expect(shownPids()).toEqual([33438]);
     // The environment's name, the PID, and the full command line.
@@ -405,9 +304,11 @@ describe("services page", () => {
     expect(shownPids()).toEqual([51002]);
     fireEvent.change(find, { target: { value: "apps/api" } });
     expect(shownPids()).toEqual([48345]);
-    // Groups with no row left are hidden.
-    fireEvent.change(find, { target: { value: "vite" } });
-    expect(table()).not.toHaveTextContent("kai-platform");
+    // The thread's title and the project's name.
+    fireEvent.change(find, { target: { value: "PAYMENTS" } });
+    expect(shownPids()).toEqual([48345, 33438]);
+    fireEvent.change(find, { target: { value: "UNDERSHELL" } });
+    expect(shownPids()).toEqual([51002]);
     fireEvent.change(find, { target: { value: "nginx" } });
     expect(screen.queryByRole("table")).toBeNull();
     expect(screen.getByText("No service on desk-mac matches “nginx”.")).toBeInTheDocument();
@@ -448,7 +349,6 @@ describe("services page", () => {
     expect(await screen.findByText("No servers running on desk-mac.")).toBeVisible();
     expect(screen.getByText(/listening on a port inside an environment's folder/)).toBeVisible();
     expect(screen.queryByRole("table")).toBeNull();
-    expect(screen.queryByRole("button", { name: /^Not checked/ })).toBeNull();
   });
 
   it("SVC-17: when bb gives this host no name, it is this machine", async () => {
@@ -458,18 +358,7 @@ describe("services page", () => {
     expect(await screen.findByText("No servers running on this machine.")).toBeVisible();
   });
 
-  it("SVC-17, SVC-31: with nothing listed here, other hosts' lines follow the message", async () => {
-    const m = servicesMachine();
-    m.processes = m.processes.filter((p) => ![48345, 33438, 51002].includes(p.pid));
-    await mountServices(servicesWorld(), m);
-    const message = await screen.findByText("No servers running on desk-mac.");
-    expect(screen.getByText(/listening on a port inside an environment's folder/)).toBeVisible();
-    const line = screen.getByRole("button", { name: "Not checked: 1 environment on lima-strata" });
-    expect(message.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(screen.queryByRole("table")).toBeNull();
-  });
-
-  it("SVC-11, SVC-31, SVC-32: when bb's own machine cannot be told, the page says no environment was checked, and nothing else", async () => {
+  it("SVC-11, SVC-31: when bb's own machine cannot be told, the page says no environment was checked, and nothing else", async () => {
     await mountServices(servicesWorld({ localHostId: null }));
     expect(
       await screen.findByText(
@@ -478,8 +367,7 @@ describe("services page", () => {
     ).toBeVisible();
     expect(screen.queryByText(/No servers running/)).toBeNull();
     expect(screen.queryByRole("table")).toBeNull();
-    expect(screen.queryByText(/Not checked/)).toBeNull();
-    expect(screen.queryByText(/is checked/)).toBeNull();
+    expect(screen.queryByText(/remote-box|lima-strata/)).toBeNull();
   });
 
   it("SVC-12: without lsof the page says detection is unavailable instead of an empty list", async () => {
@@ -492,10 +380,9 @@ describe("services page", () => {
       ),
     ).toBeVisible();
     expect(screen.queryByText(/No servers running/)).toBeNull();
-    expect(screen.queryByText(/is checked/)).toBeNull();
   });
 
-  it("SVC-12, SVC-11: without lsof and without bb's host, the page says both, with no table, machine lines or scope note", async () => {
+  it("SVC-12, SVC-11: without lsof and without bb's host, the page says both, with no table", async () => {
     const m = servicesMachine();
     m.lsof = false;
     await mountServices(servicesWorld({ localHostId: null }), m);
@@ -508,11 +395,9 @@ describe("services page", () => {
       screen.getByText("Could not tell which machine bb runs on, so no environment was checked."),
     ).toBeVisible();
     expect(screen.queryByRole("table")).toBeNull();
-    expect(screen.queryByText(/Not checked/)).toBeNull();
-    expect(screen.queryByText(/is checked/)).toBeNull();
   });
 
-  it("SVC-5: selecting a row opens a drawer with its ports, program, PID, uptime, log file to copy, Open, Stop, and the log tail; another row switches it; × closes it", async () => {
+  it("SVC-5, SVC-14: selecting a row opens a drawer with its ports, program, PID, uptime, project › environment, log file to copy, Open, Stop, the exact command line to copy, and the log tail; another row switches it; × closes it", async () => {
     vi.setSystemTime(STARTED_AT + 2 * 3_600_000);
     const { slot } = await mountServices();
     await screen.findByRole("table", { name: "Services" });
@@ -529,6 +414,15 @@ describe("services page", () => {
     expect(header).toHaveTextContent("postgres");
     expect(header).toHaveTextContent("PID 33438");
     expect(header).toHaveTextContent("Up 2h");
+    expect(header.querySelector("[data-place]")).toHaveTextContent(
+      /^kai-platform › bb\/map-all-page-urls$/,
+    );
+    expect(header.querySelector("[data-service-set]")).toBeNull();
+    // The exact command line, whole, wrapped, in monospace, selectable.
+    const command = drawer().querySelector<HTMLElement>("[data-command]")!;
+    expect(command.textContent).toBe("/opt/homebrew/bin/postgres -D /Users/me/.agents/pg -p 55400");
+    expect(command).toHaveClass("whitespace-pre-wrap", "break-all", "font-mono", "select-text");
+    expect(command).not.toHaveClass("truncate");
     const file = drawer().querySelector("[data-log-path]")!;
     expect(file).toHaveTextContent(/^pg\.log$/);
     expect(file).toHaveAttribute("title", "/Users/me/.agents/pg.log");
@@ -537,14 +431,16 @@ describe("services page", () => {
     ).toHaveAttribute("href", "http://127.0.0.1:55400");
     expect(within(drawer()).getByRole("button", { name: "Stop" })).toBeInTheDocument();
     fireEvent.click(within(drawer()).getByRole("button", { name: "Copy log path" }));
+    fireEvent.click(within(drawer()).getByRole("button", { name: "Copy command line" }));
     await waitFor(() =>
       expect(slot.inspection.experimental_clipboardWrites).toEqual([
         { text: "/Users/me/.agents/pg.log" },
+        { text: "/opt/homebrew/bin/postgres -D /Users/me/.agents/pg -p 55400" },
       ]),
     );
     expect(drawer().querySelector("[data-log]")?.tagName).toBe("PRE");
 
-    fireEvent.click(within(row(48345)).getAllByRole("cell")[3]!);
+    fireEvent.click(within(row(48345)).getAllByRole("cell")[4]!);
     await waitFor(() => expect(drawer()).toHaveTextContent("listening on :55401"));
     expect(screen.getAllByRole("region", { name: "Log" })).toHaveLength(1);
     expect(row(33438)).not.toHaveAttribute("data-selected");
@@ -713,7 +609,7 @@ describe("services page", () => {
     expect(server.kills).toEqual([{ target: -33438, signal: "SIGTERM" }]);
     // Shutting down, it closed its port but still runs.
     server.machine.processes.find((p) => p.pid === 33438)!.ports = [];
-    expect(within(row(33438)).getAllByRole("cell")[3]).toHaveTextContent("Stopping…");
+    expect(within(row(33438)).getAllByRole("cell")[4]).toHaveTextContent("Stopping…");
     expect(within(row(33438)).queryByRole("button", { name: "Force stop" })).toBeNull();
     await advance(FORCE_STOP_AFTER_MS);
     expect(within(drawer()).getByRole("button", { name: "Force stop" })).toBeInTheDocument();
@@ -798,20 +694,9 @@ describe("services page", () => {
 
 describe("services page: agent service records", () => {
   const connect = () => screen.getByRole("region", { name: "Connect" });
-  const envRows = (environmentId: string) =>
-    Array.from(
-      table().querySelectorAll<HTMLElement>(`tbody[data-environment-id="${environmentId}"] tr`),
-    )
-      .slice(1)
-      .map((tr) =>
-        tr.dataset.serviceSet !== undefined
-          ? `set ${tr.textContent}`
-          : tr.dataset.setEnd !== undefined
-            ? "end"
-            : Number(tr.dataset.servicePid),
-      );
+  const header = () => drawer().querySelector<HTMLElement>("[data-drawer-header]")!;
 
-  it("SVC-25: a set's rows sit together under a set row with the record's title, its case on hover; unlabelled rows follow", async () => {
+  it("SVC-25: a set has no row of its own and keeps the rows' order; its title shows on hovering the program and in the drawer header, its case beside it", async () => {
     const m = labelledMachine();
     m.processes.push({
       pid: 60001,
@@ -822,25 +707,37 @@ describe("services page: agent service records", () => {
     });
     await mountServices(servicesWorld(), m);
     await screen.findByRole("table", { name: "Services" });
-    expect(envRows("env_wt")).toEqual([
-      "set kai-platform — multi-org access case",
-      33438,
-      48345,
-      "end",
-      60001,
-    ]);
-    // Environments without sets look as they did.
-    expect(envRows("env_b")).toEqual([51002]);
-    fireEvent.focus(screen.getByRole("button", { name: "kai-platform — multi-org access case" }));
-    expect(await screen.findByRole("tooltip")).toHaveTextContent(
-      "adi@strata.co.jp is platform admin, writer at Demo AM Co, read-only at Contoso",
+    // Newest first; the unlabelled :3000 sits between the set's rows.
+    expect(shownPids()).toEqual([51002, 48345, 60001, 33438]);
+    expect(within(table()).getAllByRole("row")).toHaveLength(5);
+    expect(table()).not.toHaveTextContent("multi-org");
+    fireEvent.focus(within(row(33438)).getAllByRole("cell")[1]!.querySelector("button")!);
+    const tooltip = await screen.findByRole("tooltip");
+    expect(tooltip).toHaveTextContent("kai-platform — multi-org access case");
+    expect(tooltip).toHaveTextContent(
+      "(adi@strata.co.jp is platform admin, writer at Demo AM Co, read-only at Contoso)",
     );
+    expect(tooltip).toHaveTextContent(
+      "/opt/homebrew/bin/postgres -D /Users/me/.agents/pg -p 55400",
+    );
+    fireEvent.click(row(33438));
+    const set = header().querySelector("[data-service-set]");
+    expect(set).toHaveTextContent(
+      "kai-platform — multi-org access case(adi@strata.co.jp is platform admin, writer at Demo AM Co, read-only at Contoso)",
+    );
+    // A row in no set has none.
+    fireEvent.click(row(60001));
+    expect(header().querySelector("[data-service-set]")).toBeNull();
   });
 
-  it("SVC-25: when the record cannot be read, the set row shows the name of the folder holding it", async () => {
+  it("SVC-25, SVC-27: when the record cannot be read, the set's title is the name of the folder holding it", async () => {
     await mountServices(servicesWorld(), labelledMachine(null));
     await screen.findByRole("table", { name: "Services" });
-    expect(envRows("env_wt")).toEqual(["set 20261017-201623-d32d", 33438, 48345]);
+    expect(within(table()).getAllByRole("row")).toHaveLength(4);
+    fireEvent.click(row(48345));
+    expect(header().querySelector("[data-service-set]")).toHaveTextContent(
+      /^20261017-201623-d32d$/,
+    );
   });
 
   it("SVC-26: a labelled row shows its name in the Program column with the program after it, muted; hovering still shows the command line", async () => {
@@ -867,18 +764,12 @@ describe("services page: agent service records", () => {
     await mountServices(servicesWorld(), m);
     await screen.findByRole("table", { name: "Services" });
     const find = screen.getByRole("textbox", { name: "Find service" });
-    const shownPids = () =>
-      Array.from(table().querySelectorAll<HTMLElement>("[data-service-pid]")).map((r) =>
-        Number(r.dataset.servicePid),
-      );
     fireEvent.change(find, { target: { value: "BACKEND" } });
     expect(shownPids()).toEqual([48345]);
     fireEvent.change(find, { target: { value: "multi-org" } });
-    expect(shownPids()).toEqual([33438, 48345]);
+    expect(shownPids()).toEqual([48345, 33438]);
     fireEvent.change(find, { target: { value: "contoso backend" } });
     expect(shownPids()).toEqual([48345]);
-    // The set row stays above what is left of it.
-    expect(envRows("env_wt")).toEqual(["set kai-platform — multi-org access case", 48345]);
   });
 
   it("SVC-28: selecting a labelled row shows Connect: its entry's URLs with their labels and the set's credentials with label and username; copy gives full values", async () => {
@@ -1008,11 +899,14 @@ describe("services page: agent service records", () => {
     });
     await mountServices(servicesWorld(), labelledMachine(JSON.stringify(record)));
     await screen.findByRole("table", { name: "Services" });
-    expect(table()).toHaveTextContent(`<b>bold</b> ${markup}`);
     fireEvent.click(row(48345));
     await waitFor(() => expect(connect()).toBeInTheDocument());
+    expect(header()).toHaveTextContent(`<b>bold</b> ${markup}`);
+    expect(header()).toHaveTextContent(`(${markup})`);
     expect(connect()).toHaveTextContent(`<i>${markup}</i>`);
-    for (const shown of [table(), connect()]) expect(shown.querySelector("img, b, i")).toBeNull();
+    for (const shown of [table(), header(), connect()]) {
+      expect(shown.querySelector("img, b:not(.font-normal), i")).toBeNull();
+    }
     expect(document.querySelector("img")).toBeNull();
     expect((window as { hacked?: number }).hacked).toBeUndefined();
   });

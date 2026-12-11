@@ -46,14 +46,12 @@ export const serviceGroupSchema = z.object({
   environmentId: z.string(),
   /** SVC-14: the name as Services shows it. */
   environmentName: z.string(),
-  /** SVC-31: the host the environment is on. */
-  hostId: z.string(),
   /** SVC-11: false for an environment on another host. */
   checked: z.boolean(),
   services: z.array(serviceSchema),
 });
 
-/** SVC-31, SVC-32: a host bb knows, or one an environment is on. */
+/** SVC-32: a host bb knows, or one an environment is on. */
 export const hostSchema = z.object({
   id: z.string(),
   /** As bb names it; null when bb gives no name. */
@@ -68,8 +66,8 @@ export const servicesListSchema = z.object({
   /** SVC-11: bb said which host it runs on; when not, no environment is checked. */
   hostKnown: z.boolean(),
   /**
-   * SVC-31: bb's hosts in bb's order, then any other host an environment is
-   * on, in the environments' order.
+   * SVC-32: bb's hosts in bb's order, then any other host an environment is
+   * on, in the environments' order; the view names the local one.
    */
   hosts: z.array(hostSchema),
   /** SVC-14: in bb's order of projects and environments. */

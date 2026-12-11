@@ -62,7 +62,7 @@ export interface EnvironmentIndex {
 }
 
 /**
- * SVC-31, SVC-32: `known` hosts in bb's order, named as bb names them, then
+ * SVC-32: `known` hosts in bb's order, named as bb names them, then
  * each other host an environment is on, or bb runs on, without a name.
  */
 export function hostsOf(
@@ -121,8 +121,9 @@ interface RecordReads {
 }
 
 /**
- * SVC-25: within an environment, each set's rows together and by port, sets
- * ordered by their lowest port; unlabelled rows after them, by port.
+ * Within an environment, each set's rows together and by port, sets ordered
+ * by their lowest port; unlabelled rows after them, by port. The order
+ * `bb undershell services` prints (AGENT-7); the view sorts its own (SVC-4).
  */
 export function orderServices(services: readonly Service[]): Service[] {
   const firstPort = (service: Service) => service.ports[0] ?? 0;
@@ -178,7 +179,7 @@ export class Services {
     private readonly now: () => number = Date.now,
   ) {}
 
-  /** SVC-2 to SVC-4, SVC-11, SVC-12, SVC-14, SVC-18, SVC-31: scans and lists. */
+  /** SVC-2 to SVC-4, SVC-11, SVC-12, SVC-14, SVC-18, SVC-32: scans and lists. */
   async list(): Promise<ServicesList> {
     const [index, scan, known] = await Promise.all([
       this.loadIndex(),
@@ -224,7 +225,6 @@ export class Services {
         projectName: env.projectName,
         environmentId: env.id,
         environmentName: env.name,
-        hostId: env.hostId,
       };
       // SVC-11: another host's processes are not looked at.
       if (env.hostId !== index.localHostId) {
