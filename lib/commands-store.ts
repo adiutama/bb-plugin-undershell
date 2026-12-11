@@ -1,0 +1,121 @@
+// The page's copy of the Commands index, built from `commands.sync` answers
+// (CMD-15, CMD-16, CMD-17). Kept per bb app until it reloads, so switching to
+// Services and back keeps the rows and the cursor; never in the URL.
+import type {
+  CommandRow,
+  CommandsProgress,
+  CommandsSync,
+  CommandThread,
+} from "./commands-contract";
+import { rowKey, sortRows } from "./commands-view";
+
+export interface CommandsSnapshot {
+  /** Newest first (CMD-4). */
+  rows: readonly CommandRow[];
+  threads: ReadonlyMap<string, CommandThread>;
+  /** The window's start the page asks for; null before the first sync. */
+  since: number | null;
+  cursor: string | null;
+  /** null until the first answer. */
+  progress: CommandsProgress | null;
+  /** CMD-15: the oldest thread's creation time. */
+  earliest: number | null;
+  /** bb could not list threads (the answer's `error`). */
+  error: string | null;
+  /** The sync call itself failed. */
+  failure: string | null;
+}
+
+interface Index {
+  rows: ReadonlyMap<string, CommandRow>;
+  threads: ReadonlyMap<string, CommandThread>;
+}
+
+type Listener = () => void;
+
+const EMPTY: Index = { rows: new Map(), threads: new Map() };
+
+/** The index after one answer's rows, threads and removals. */
+function applyAnswer(index: Index, answer: CommandsSync): Index {
+  const rows = new Map(index.rows);
+  const threads = new Map(index.threads);
+  for (const row of answer.rows) rows.set(rowKey(row), row);
+  for (const thread of answer.threads) threads.set(thread.id, thread);
+  const removed = new Set(answer.removedThreadIds);
+  for (const id of removed) threads.delete(id);
+  for (const [key, row] of rows) if (removed.has(row.threadId)) rows.delete(key);
+  return { rows, threads };
+}
+
+export class CommandsStore {
+  private shown: Index = EMPTY;
+  /** A reset's answers, held until its last page so the table never empties midway. */
+  private pending: Index | null = null;
+  private snapshot: CommandsSnapshot = {
+    rows: [],
+    threads: new Map(),
+    since: null,
+    cursor: null,
+    progress: null,
+    earliest: null,
+    error: null,
+    failure: null,
+  };
+  private listeners = new Set<Listener>();
+
+  subscribe = (listener: Listener): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  getSnapshot = (): CommandsSnapshot => this.snapshot;
+
+  /** The window's start for the next sync: the first one's is `start`. */
+  since(start: number): number {
+    if (this.snapshot.since === null) this.update({ since: start });
+    return this.snapshot.since ?? start;
+  }
+
+  /** Applies a `commands.sync` answer. */
+  synced(answer: CommandsSync): void {
+    const base = answer.reset ? EMPTY : (this.pending ?? this.shown);
+    const next = applyAnswer(base, answer);
+    const holding = (answer.reset || this.pending !== null) && answer.more;
+    this.pending = holding ? next : null;
+    if (!holding) this.shown = next;
+    this.update({
+      ...(holding ? {} : { rows: sortRows(next.rows.values()), threads: next.threads }),
+      cursor: answer.cursor,
+      progress: answer.progress,
+      earliest: answer.earliest,
+      error: answer.error,
+      failure: null,
+    });
+  }
+
+  failed(failure: string): void {
+    this.update({ failure });
+  }
+
+  /** CMD-15: Load older asks for a window starting at `since`; the server answers with a reset. */
+  loadOlder(since: number): void {
+    this.update({ since });
+  }
+
+  private update(patch: Partial<CommandsSnapshot>): void {
+    this.snapshot = { ...this.snapshot, ...patch };
+    for (const listener of this.listeners) listener();
+  }
+}
+
+const stores = new WeakMap<object, CommandsStore>();
+
+/** The store for this bb app; `useSdk()` is stable for the plugin's lifetime. */
+export function commandsStoreFor(sdk: object): CommandsStore {
+  let store = stores.get(sdk);
+  if (!store) {
+    store = new CommandsStore();
+    stores.set(sdk, store);
+  }
+  return store;
+}

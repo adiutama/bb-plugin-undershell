@@ -1,0 +1,652 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { COMMANDS_SYNC_MS } from "../components/commands-page";
+import { COMMANDS_WINDOW_MS } from "../lib/commands-contract";
+import { VIEW_STORAGE_KEY } from "../lib/view-store";
+import { DAY, NOW } from "./fixtures/commands-world";
+import { world } from "./fixtures/fake-bb";
+import { commandRow, commandThread, FakeCommands } from "./fixtures/fake-commands";
+import { mountPage } from "./fixtures/page";
+
+/** CMD-6: bb's Markdown, rendering a mention as a link that records being followed. */
+const links = vi.hoisted(() => ({ opened: [] as string[] }));
+vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@get-bb/plugin-sdk/app")>();
+  return {
+    ...actual,
+    Markdown: ({ content, className }: { content: string; className?: string }) => (
+      <div data-testid="bb-markdown" className={className}>
+        <a
+          href={`#${content}`}
+          onClick={(event) => {
+            event.preventDefault();
+            links.opened.push(content);
+          }}
+        >
+          {content}
+        </a>
+      </div>
+    ),
+  };
+});
+
+let visibility: DocumentVisibilityState = "visible";
+
+beforeEach(() => {
+  localStorage.clear();
+  links.opened = [];
+  visibility = "visible";
+  vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
+  vi.stubGlobal(
+    "matchMedia",
+    vi.fn((query: string) => ({
+      matches: false,
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      onchange: null,
+      dispatchEvent: () => false,
+    })),
+  );
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  vi.useFakeTimers({ now: NOW, shouldAdvanceTime: false });
+});
+
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+/** Lets fake timers run `ms` ahead, settling the RPC promises they start. */
+async function advance(ms: number) {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
+
+const MIN = 60 * 1000;
+
+/** Two projects, three threads, a handful of commands over the last hour. */
+function sample(): FakeCommands {
+  return new FakeCommands(
+    [
+      commandThread({ id: "thr_1", title: "Fold other-machine rows" }),
+      commandThread({
+        id: "thr_2",
+        title: "Map all page URLs",
+        projectId: "proj_2",
+        projectName: "undershell",
+        environmentId: "env_b",
+        environmentName: "bb/map-urls",
+        environmentPath: "/Users/me/w/undershell",
+      }),
+      commandThread({
+        id: "thr_3",
+        title: "Side chat",
+        environmentId: "env_c",
+        environmentName: "review",
+      }),
+    ],
+    [
+      commandRow({ itemId: "c1", createdAt: NOW - 40 * MIN, command: "npm run check" }),
+      commandRow({
+        itemId: "c2",
+        threadId: "thr_2",
+        createdAt: NOW - 30 * MIN,
+        command: "pnpm test apps/api",
+        folder: "/Users/me/w/undershell",
+        outcome: { kind: "exit", code: 1 },
+      }),
+      commandRow({
+        itemId: "c3",
+        createdAt: NOW - 20 * MIN,
+        command: "bun dev",
+        outcome: { kind: "running" },
+        durationMs: null,
+      }),
+      commandRow({
+        itemId: "c4",
+        threadId: "thr_3",
+        createdAt: NOW - 10 * MIN,
+        command: "git diff docs/specs/services.md",
+        folder: null,
+      }),
+    ],
+  );
+}
+
+async function mountCommands(fake: FakeCommands = sample()) {
+  const page = await mountPage(world(), fake.rpc);
+  await advance(5);
+  return { ...page, fake };
+}
+
+/** Opens a menu from its trigger with the keyboard, as Radix expects in jsdom. */
+async function openMenu(trigger: HTMLElement) {
+  trigger.focus();
+  fireEvent.keyDown(trigger, { key: "Enter" });
+  await advance(5);
+  return screen.getByRole("menu");
+}
+
+const table = () => screen.getByRole("table", { name: "Commands" });
+const row = (itemId: string, threadId = "thr_1") => {
+  const found = table().querySelector<HTMLElement>(`[data-row-key="${threadId}/${itemId}"]`);
+  if (!found) throw new Error(`no row for ${itemId}`);
+  return found;
+};
+/** The rows' commands, top to bottom. */
+const shownCommands = () =>
+  Array.from(table().querySelectorAll<HTMLElement>("tbody [data-row-key] [data-command]")).map(
+    (cell) => cell.textContent,
+  );
+const drawer = () => screen.getByRole("region", { name: "Output" });
+const statusLine = () => screen.getByRole("status");
+const find = () => screen.getByRole("textbox", { name: "Find command" });
+
+describe("commands page", () => {
+  it("CMD-1: the page opens on Commands the first time, and on the view last shown after that; never in the URL", async () => {
+    const first = await mountCommands();
+    expect(screen.getByRole("region", { name: "Commands" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Commands" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    fireEvent.click(screen.getByRole("button", { name: /^Services/ }));
+    expect(screen.queryByRole("region", { name: "Commands" })).toBeNull();
+    expect(screen.getByRole("region", { name: "Services" })).toBeInTheDocument();
+    expect(localStorage.getItem(VIEW_STORAGE_KEY)).toBe("services");
+    expect(first.slot.inspection.navigateCalls ?? []).toEqual([]);
+    cleanup();
+    await mountCommands();
+    expect(screen.getByRole("region", { name: "Services" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Commands" }));
+    expect(screen.getByRole("region", { name: "Commands" })).toBeInTheDocument();
+  });
+
+  it("CMD-4: Time, Command, Thread, Project, Exit and a ⋯ menu, newest first; today shows the time of day, earlier days the date too", async () => {
+    const fake = sample().row(
+      commandRow({ itemId: "c0", createdAt: NOW - 3 * DAY, command: "ls" }),
+    );
+    await mountCommands(fake);
+    const headers = within(table())
+      .getAllByRole("columnheader")
+      .map((th) => th.textContent);
+    expect(headers).toEqual(["Time", "Command", "Thread", "Project", "Exit", "Actions"]);
+    expect(shownCommands()).toEqual([
+      "git diff docs/specs/services.md",
+      "bun dev",
+      "pnpm test apps/api",
+      "npm run check",
+      "ls",
+    ]);
+    const today = row("c1").querySelector("time");
+    const time = new Date(NOW - 40 * MIN).toLocaleTimeString(undefined, {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+    expect(today).toHaveTextContent(new RegExp(`^${time}$`));
+    expect(today?.getAttribute("title")).toContain(String(new Date(NOW - 40 * MIN).getFullYear()));
+    const older = row("c0").querySelector("time");
+    expect(older?.textContent).not.toBe(
+      new Date(NOW - 3 * DAY).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }),
+    );
+    expect(older?.textContent).toContain(
+      new Date(NOW - 3 * DAY).toLocaleDateString(undefined, { day: "numeric" }),
+    );
+    expect(
+      within(row("c1")).getByRole("button", { name: /^More actions for / }),
+    ).toBeInTheDocument();
+  });
+
+  it("CMD-5: a command is one line in its row, whole on hover; the drawer and Copy command give the same text", async () => {
+    const long = `node scripts/build.mjs --target ${"x".repeat(200)}`;
+    const fake = new FakeCommands(
+      [commandThread({ id: "thr_1" })],
+      [commandRow({ itemId: "c1", createdAt: NOW - MIN, command: long })],
+    );
+    const { slot } = await mountCommands(fake);
+    const cell = row("c1").querySelector<HTMLElement>("[data-command]");
+    expect(cell).toHaveClass("truncate");
+    if (!cell) throw new Error("no command cell");
+    fireEvent.focus(cell);
+    await advance(400);
+    expect(screen.getByRole("tooltip")).toHaveTextContent(long);
+    fireEvent.click(row("c1"));
+    await advance(5);
+    expect(drawer().querySelector("[data-command]")).toHaveTextContent(long);
+    fireEvent.click(within(drawer()).getByRole("button", { name: "Copy command" }));
+    await advance(5);
+    expect(slot.inspection.experimental_clipboardWrites).toEqual([{ text: long }]);
+  });
+
+  it("CMD-6: the thread cell is bb's link to the message that ran the command; following it does not select the row", async () => {
+    const fake = sample().row(
+      commandRow({ itemId: "c9", createdAt: NOW - 50 * MIN, command: "ls", messageSeq: null }),
+    );
+    await mountCommands(fake);
+    expect(within(row("c2", "thr_2")).getByTestId("bb-markdown")).toHaveTextContent(
+      "@thread:thr_2#msg=9",
+    );
+    // No message before it: the thread itself.
+    expect(within(row("c9")).getByTestId("bb-markdown")).toHaveTextContent(/^@thread:thr_1$/);
+    fireEvent.click(within(row("c2", "thr_2")).getByRole("link"));
+    expect(links.opened).toEqual(["@thread:thr_2#msg=9"]);
+    expect(row("c2", "thr_2")).not.toHaveAttribute("data-selected");
+    expect(screen.queryByRole("region", { name: "Output" })).toBeNull();
+  });
+
+  it("CMD-7: the Exit cell shows the exit code in monospace, destructive when not 0, named for screen readers; or running, no result recorded, denied, or the status", async () => {
+    const fake = new FakeCommands(
+      [commandThread({ id: "thr_1" })],
+      [
+        commandRow({ itemId: "ok", createdAt: NOW - 6 * MIN }),
+        commandRow({ itemId: "bad", createdAt: NOW - 5 * MIN, outcome: { kind: "exit", code: 2 } }),
+        commandRow({ itemId: "run", createdAt: NOW - 4 * MIN, outcome: { kind: "running" } }),
+        commandRow({ itemId: "lost", createdAt: NOW - 3 * MIN, outcome: { kind: "no-result" } }),
+        commandRow({ itemId: "no", createdAt: NOW - 2 * MIN, outcome: { kind: "denied" } }),
+        commandRow({
+          itemId: "int",
+          createdAt: NOW - MIN,
+          outcome: { kind: "status", status: "interrupted" },
+        }),
+      ],
+    );
+    await mountCommands(fake);
+    const exit = (itemId: string) => within(row(itemId)).getAllByRole("cell")[4];
+    expect(within(row("ok")).getByRole("cell", { name: "Exit code 0" })).toHaveTextContent(/^0$/);
+    expect(exit("ok")).toHaveClass("font-mono", "tabular-nums");
+    expect(exit("ok")?.className).not.toContain("destructive");
+    const failed = within(row("bad")).getByRole("cell", { name: "Exit code 2, failed" });
+    expect(failed).toHaveTextContent(/^2$/);
+    expect(failed.className).toContain("--destructive-text");
+    expect(exit("run")).toHaveTextContent(/^running$/);
+    expect(exit("lost")).toHaveTextContent(/^no result recorded$/);
+    expect(exit("no")).toHaveTextContent(/^denied$/);
+    expect(exit("int")).toHaveTextContent(/^interrupted$/);
+  });
+
+  it("CMD-8: the Project column shows the project's name; hovering the thread cell and the drawer show project › environment whole", async () => {
+    await mountCommands();
+    const cells = within(row("c2", "thr_2")).getAllByRole("cell");
+    expect(cells[3]).toHaveTextContent(/^undershell$/);
+    const link = row("c2", "thr_2").querySelector<HTMLElement>("[data-thread-link]");
+    if (!link) throw new Error("no thread link");
+    fireEvent.focus(link);
+    await advance(400);
+    expect(screen.getByRole("tooltip")).toHaveTextContent("undershell › bb/map-urls");
+    fireEvent.click(row("c2", "thr_2"));
+    await advance(5);
+    expect(drawer().querySelector("[data-place]")).toHaveTextContent(/^undershell › bb\/map-urls$/);
+  });
+
+  it("CMD-9: a command whose folder is unknown has no folder in the drawer and no Copy folder", async () => {
+    const { slot } = await mountCommands();
+    fireEvent.click(row("c4", "thr_3"));
+    await advance(5);
+    expect(drawer().querySelector("[data-folder]")).toBeNull();
+    let menu = await openMenu(
+      within(row("c4", "thr_3")).getByRole("button", { name: /^More actions for / }),
+    );
+    expect(within(menu).queryByRole("menuitem", { name: "Copy folder" })).toBeNull();
+    fireEvent.keyDown(menu, { key: "Escape" });
+    await advance(5);
+    fireEvent.click(row("c2", "thr_2"));
+    await advance(5);
+    expect(drawer().querySelector("[data-folder]")).toHaveTextContent("~/w/undershell");
+    menu = await openMenu(
+      within(row("c2", "thr_2")).getByRole("button", { name: /^More actions for / }),
+    );
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Copy folder" }));
+    await advance(5);
+    expect(slot.inspection.experimental_clipboardWrites).toEqual([
+      { text: "/Users/me/w/undershell" },
+    ]);
+  });
+
+  it("CMD-10: one Where menu narrows to a project or one of its environments; Failed and Running narrow further", async () => {
+    await mountCommands();
+    const where = () => screen.getByRole("button", { name: /^Where:/ });
+    let menu = await openMenu(where());
+    expect(
+      within(menu)
+        .getAllByRole("menuitemradio")
+        .map((item) => item.textContent),
+    ).toEqual(["Everywhere", "kai-platform", "main", "review", "undershell", "bb/map-urls"]);
+    fireEvent.click(within(menu).getByRole("menuitemradio", { name: "undershell" }));
+    await advance(5);
+    expect(where()).toHaveTextContent("Where: undershell");
+    expect(shownCommands()).toEqual(["pnpm test apps/api"]);
+    menu = await openMenu(where());
+    fireEvent.click(within(menu).getByRole("menuitemradio", { name: "review" }));
+    await advance(5);
+    expect(where()).toHaveTextContent("Where: kai-platform › review");
+    expect(shownCommands()).toEqual(["git diff docs/specs/services.md"]);
+    menu = await openMenu(where());
+    fireEvent.click(within(menu).getByRole("menuitemradio", { name: "Everywhere" }));
+    await advance(5);
+    fireEvent.click(screen.getByRole("button", { name: "Failed" }));
+    expect(shownCommands()).toEqual(["pnpm test apps/api"]);
+    fireEvent.click(screen.getByRole("button", { name: "Failed" }));
+    fireEvent.click(screen.getByRole("button", { name: "Running" }));
+    expect(screen.getByRole("button", { name: "Running" })).toHaveAttribute("aria-pressed", "true");
+    expect(shownCommands()).toEqual(["bun dev"]);
+  });
+
+  it("CMD-11: Show only this thread narrows to it and shows a chip with its title; × removes it", async () => {
+    await mountCommands();
+    const menu = await openMenu(
+      within(row("c3")).getByRole("button", { name: /^More actions for / }),
+    );
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Show only this thread" }));
+    await advance(5);
+    expect(shownCommands()).toEqual(["bun dev", "npm run check"]);
+    const chip = document.querySelector<HTMLElement>("[data-thread-chip]");
+    expect(chip).toHaveTextContent("Fold other-machine rows");
+    if (!chip) throw new Error("no chip");
+    fireEvent.click(within(chip).getByRole("button", { name: /^Show every thread/ }));
+    expect(document.querySelector("[data-thread-chip]")).toBeNull();
+    expect(shownCommands()).toHaveLength(4);
+  });
+
+  it("CMD-12: find narrows to rows with every word in the command, folder, thread title, environment or project, with the filters; no match says so", async () => {
+    await mountCommands();
+    fireEvent.change(find(), { target: { value: "NPM check" } });
+    expect(shownCommands()).toEqual(["npm run check"]);
+    fireEvent.change(find(), { target: { value: "map-urls" } });
+    expect(shownCommands()).toEqual(["pnpm test apps/api"]);
+    fireEvent.change(find(), { target: { value: "other-machine" } });
+    expect(shownCommands()).toEqual(["bun dev", "npm run check"]);
+    fireEvent.change(find(), { target: { value: "review" } });
+    expect(shownCommands()).toEqual(["git diff docs/specs/services.md"]);
+    fireEvent.change(find(), { target: { value: "w/undershell" } });
+    expect(shownCommands()).toEqual(["pnpm test apps/api"]);
+    fireEvent.change(find(), { target: { value: "kai-platform" } });
+    fireEvent.click(screen.getByRole("button", { name: "Running" }));
+    expect(shownCommands()).toEqual(["bun dev"]);
+    fireEvent.change(find(), { target: { value: " zzz " } });
+    expect(screen.queryByRole("table", { name: "Commands" })).toBeNull();
+    expect(screen.getByText("No command matches “zzz”.")).toBeInTheDocument();
+  });
+
+  it("CMD-13: selecting a row opens a drawer with exit, time and duration, place and folder, the command, and the output read for it", async () => {
+    const fake = sample();
+    fake.outputs.set("thr_2/c2", {
+      outcome: "output",
+      text: "FAIL apps/api/src/cost-sheet.test.ts",
+      truncation: null,
+    });
+    const { slot } = await mountCommands(fake);
+    fireEvent.click(row("c2", "thr_2"));
+    await advance(5);
+    expect(row("c2", "thr_2")).toHaveAttribute("data-selected");
+    const header = drawer().querySelector<HTMLElement>("[data-drawer-header]");
+    if (!header) throw new Error("no header");
+    expect(header.querySelector("[data-exit]")).toHaveTextContent(/^exit 1$/);
+    const time = new Date(NOW - 30 * MIN).toLocaleTimeString(undefined, {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+    expect(header.querySelector("[data-when]")).toHaveTextContent(`${time}, 4.2s`);
+    for (const name of ["Copy output", "Open in thread", "Close output"]) {
+      expect(within(header).getByRole("button", { name })).toBeInTheDocument();
+    }
+    expect(drawer().querySelector("[data-output]")).toHaveTextContent(
+      "FAIL apps/api/src/cost-sheet.test.ts",
+    );
+    expect(fake.rpc["commands.output"]).toHaveBeenCalledTimes(1);
+    expect(fake.rpc["commands.output"]).toHaveBeenCalledWith({ threadId: "thr_2", itemId: "c2" });
+    fireEvent.click(within(header).getByRole("button", { name: "Copy output" }));
+    await advance(5);
+    expect(slot.inspection.experimental_clipboardWrites).toEqual([
+      { text: "FAIL apps/api/src/cost-sheet.test.ts" },
+    ]);
+    // Open in thread follows the same link as the thread cell (CMD-6).
+    fireEvent.click(within(header).getByRole("button", { name: "Open in thread" }));
+    expect(links.opened).toEqual(["@thread:thr_2#msg=9"]);
+    // One drawer: another row switches it; × closes it.
+    fireEvent.click(row("c1"));
+    await advance(5);
+    expect(screen.getAllByRole("region", { name: "Output" })).toHaveLength(1);
+    expect(drawer().querySelector("[data-exit]")).toHaveTextContent(/^exit 0$/);
+    fireEvent.click(within(drawer()).getByRole("button", { name: "Close output" }));
+    expect(screen.queryByRole("region", { name: "Output" })).toBeNull();
+  });
+
+  it("CMD-13: when bb cut the output, Copy says recorded output and the drawer says so where the cut is", async () => {
+    const fake = new FakeCommands(
+      [commandThread({ id: "thr_1" })],
+      [commandRow({ itemId: "c1", createdAt: NOW - MIN, truncated: true, durationMs: null })],
+    );
+    fake.outputs.set("thr_1/c1", {
+      outcome: "output",
+      text: "HEAD-PART\nTAIL-PART",
+      truncation: {
+        originalLength: 5020,
+        retainedHeadLength: 10,
+        retainedTailLength: 9,
+        truncatedAt: 10,
+      },
+    });
+    await mountCommands(fake);
+    fireEvent.click(row("c1"));
+    await advance(5);
+    expect(within(drawer()).getByRole("button", { name: "Copy recorded output" })).toBeEnabled();
+    const output = drawer().querySelector<HTMLElement>("[data-output]");
+    const cut = within(drawer()).getByRole("note");
+    expect(cut).toHaveTextContent("bb cut the output here: 5,001 characters not recorded.");
+    expect(output?.textContent).toBe(`HEAD-PART\n${cut.textContent}TAIL-PART`);
+    // No duration recorded: the time alone.
+    expect(drawer().querySelector("[data-when]")?.textContent).not.toContain(",");
+  });
+
+  it("CMD-14: ⋯ copies the command or folder and offers Show only this thread; nothing runs, re-runs or stops a command", async () => {
+    const { slot } = await mountCommands();
+    const menu = await openMenu(
+      within(row("c1")).getByRole("button", { name: /^More actions for / }),
+    );
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Copy command", "Copy folder", "Show only this thread"]);
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Copy command" }));
+    await advance(5);
+    expect(slot.inspection.experimental_clipboardWrites).toEqual([{ text: "npm run check" }]);
+    fireEvent.click(row("c3"));
+    await advance(5);
+    const buttons = screen.getAllByRole("button").map((button) => button.textContent ?? "");
+    expect(buttons.filter((text) => /^(run|re-?run|stop|kill)\b/i.test(text.trim()))).toEqual([]);
+  });
+
+  it("CMD-15: rows show as they arrive; Load older reads the 7 days before the oldest shown, and is gone once nothing is older", async () => {
+    const fake = sample();
+    fake.progress = { total: 3, read: 1, failed: [], reading: true };
+    fake.earliest = NOW - 30 * DAY;
+    await mountCommands(fake);
+    expect(shownCommands()).toHaveLength(4);
+    expect(fake.sinces[0]).toBe(NOW - COMMANDS_WINDOW_MS);
+    const loadOlder = () => screen.queryByRole("button", { name: "Load older" });
+    // Still reading this window: Load older waits.
+    expect(loadOlder()).toBeDisabled();
+    fake.progress = { total: 3, read: 3, failed: [], reading: false };
+    await advance(COMMANDS_SYNC_MS);
+    const older = loadOlder();
+    if (!older) throw new Error("no Load older");
+    fireEvent.click(older);
+    await advance(5);
+    const oldest = NOW - 40 * MIN;
+    expect(fake.sinces.at(-1)).toBe(oldest - COMMANDS_WINDOW_MS);
+    expect(shownCommands()).toHaveLength(4);
+    fake.earliest = oldest - COMMANDS_WINDOW_MS;
+    await advance(COMMANDS_SYNC_MS);
+    expect(loadOlder()).toBeNull();
+  });
+
+  it("CMD-17: syncs about every second while the Commands view shows and the page is visible; never while hidden or on Services", async () => {
+    const { fake } = await mountCommands();
+    const calls = () => fake.rpc["commands.sync"].mock.calls.length;
+    const first = calls();
+    await advance(3 * COMMANDS_SYNC_MS);
+    expect(calls()).toBe(first + 3);
+    visibility = "hidden";
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await advance(5 * COMMANDS_SYNC_MS);
+    expect(calls()).toBe(first + 3);
+    visibility = "visible";
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await advance(5);
+    expect(calls()).toBe(first + 4);
+    fireEvent.click(screen.getByRole("button", { name: /^Services/ }));
+    await advance(5 * COMMANDS_SYNC_MS);
+    expect(calls()).toBe(first + 4);
+  });
+
+  it("CMD-17: new rows appear without moving the selected row or the scroll position", async () => {
+    const ROW = 38;
+    vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      const parent = this.parentElement;
+      return this.dataset.rowKey && parent ? Array.from(parent.children).indexOf(this) * ROW : 0;
+    });
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(() => ROW);
+    const { fake } = await mountCommands();
+    const scroller = table().parentElement as HTMLElement;
+    let top = 2 * ROW;
+    Object.defineProperty(scroller, "scrollTop", {
+      configurable: true,
+      get: () => top,
+      set: (value: number) => {
+        top = value;
+      },
+    });
+    fireEvent.scroll(scroller);
+    const add = (itemId: string, minutes: number) => {
+      fake.row(commandRow({ itemId, createdAt: NOW - minutes * MIN + 1, command: itemId }));
+    };
+    add("new1", 0);
+    await advance(COMMANDS_SYNC_MS);
+    expect(shownCommands()[0]).toBe("new1");
+    expect(top).toBe(3 * ROW);
+    // At the top with a row selected, the selected row keeps its place.
+    top = 0;
+    fireEvent.scroll(scroller);
+    fireEvent.click(row("c1"));
+    add("new2", -1);
+    await advance(COMMANDS_SYNC_MS);
+    expect(top).toBe(ROW);
+    expect(row("c1")).toHaveAttribute("data-selected");
+  });
+
+  it("CMD-18: with nothing in range, no match, or only filters, the view says so, once every thread in scope is read", async () => {
+    const fake = new FakeCommands([commandThread({ id: "thr_1", read: "unread" })], []);
+    fake.progress = { total: 1, read: 0, failed: [], reading: true };
+    await mountCommands(fake);
+    expect(screen.queryByText(/^No /)).toBeNull();
+    fake.thread(commandThread({ id: "thr_1", read: "read" }));
+    fake.progress = { total: 1, read: 1, failed: [], reading: false };
+    await advance(COMMANDS_SYNC_MS);
+    expect(screen.getByText("No agent commands in the last 7 days.")).toBeInTheDocument();
+    fake.row(commandRow({ itemId: "c1", createdAt: NOW - MIN }));
+    await advance(COMMANDS_SYNC_MS);
+    fireEvent.click(screen.getByRole("button", { name: "Failed" }));
+    expect(screen.getByText("No commands in these filters.")).toBeInTheDocument();
+    fireEvent.change(find(), { target: { value: "nothing" } });
+    expect(screen.getByText("No command matches “nothing”.")).toBeInTheDocument();
+    // An unread thread in scope: no empty message yet.
+    fake.thread(commandThread({ id: "thr_1", read: "failed" }));
+    await advance(COMMANDS_SYNC_MS);
+    expect(screen.queryByText(/^No /)).toBeNull();
+  });
+
+  it("CMD-19: the status line says what is still being read, politely, and offers Retry for threads that couldn't be read, keeping the rows", async () => {
+    const fake = new FakeCommands([commandThread({ id: "thr_1", read: "unread" })], []);
+    fake.progress = { total: 1316, read: 0, failed: [], reading: true };
+    await mountCommands(fake);
+    expect(statusLine()).toHaveTextContent(/^Checking commands…$/);
+    fake.row(commandRow({ itemId: "c1", createdAt: NOW - MIN }));
+    fake.progress = { total: 1316, read: 412, failed: [], reading: true };
+    await advance(COMMANDS_SYNC_MS);
+    expect(statusLine()).toHaveTextContent(/^Checking more threads… \(412\/1,316\)$/);
+    fake.progress = {
+      total: 1316,
+      read: 1313,
+      failed: ["thr_8", "thr_9", "thr_7"],
+      reading: false,
+    };
+    await advance(COMMANDS_SYNC_MS);
+    expect(statusLine()).toHaveTextContent("Couldn't check every thread (3 missed)");
+    expect(shownCommands()).toEqual(["npm test"]);
+    fireEvent.click(within(statusLine()).getByRole("button", { name: "Retry" }));
+    await advance(5);
+    expect(fake.rpc["commands.retry"]).toHaveBeenCalledTimes(1);
+  });
+
+  it("CMD-20: Tab reaches the table, ↑ ↓ move focus, Enter or Space opens the drawer, which follows focus; Esc closes it and returns focus; / focuses find", async () => {
+    await mountCommands();
+    const rows = Array.from(table().querySelectorAll<HTMLElement>("tbody [data-row-key]"));
+    expect(rows.map((r) => r.tabIndex)).toEqual([0, -1, -1, -1]);
+    const [r0, r1, r2] = rows as [HTMLElement, HTMLElement, HTMLElement];
+    r0.focus();
+    fireEvent.keyDown(r0, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(r1);
+    expect(screen.queryByRole("region", { name: "Output" })).toBeNull();
+    fireEvent.keyDown(r1, { key: "Enter" });
+    await advance(5);
+    expect(drawer().querySelector("[data-command]")).toHaveTextContent("bun dev");
+    fireEvent.keyDown(r1, { key: "ArrowDown" });
+    await advance(5);
+    expect(document.activeElement).toBe(r2);
+    expect(drawer().querySelector("[data-command]")).toHaveTextContent("pnpm test apps/api");
+    fireEvent.keyDown(r2, { key: "ArrowUp" });
+    fireEvent.keyDown(r1, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(r0);
+    within(drawer()).getByRole("button", { name: "Close output" }).focus();
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Escape" });
+    expect(screen.queryByRole("region", { name: "Output" })).toBeNull();
+    expect(document.activeElement).toBe(r0);
+    fireEvent.keyDown(r0, { key: " " });
+    expect(drawer()).toBeInTheDocument();
+    fireEvent.keyDown(r0, { key: "/" });
+    expect(document.activeElement).toBe(find());
+    // In a text field, `/` is typed.
+    const typed = fireEvent.keyDown(find(), { key: "/" });
+    expect(typed).toBe(true);
+  });
+
+  it("CMD-21: a command is shown, copied and found exactly as recorded; nothing is masked", async () => {
+    const secret = 'curl -H "Authorization: Bearer sk-live-123" https://api.example.com';
+    const fake = new FakeCommands(
+      [commandThread({ id: "thr_1" })],
+      [commandRow({ itemId: "c1", createdAt: NOW - MIN, command: secret })],
+    );
+    const { slot } = await mountCommands(fake);
+    expect(shownCommands()).toEqual([secret]);
+    fireEvent.change(find(), { target: { value: "sk-live-123" } });
+    expect(shownCommands()).toEqual([secret]);
+    const menu = await openMenu(
+      within(row("c1")).getByRole("button", { name: /^More actions for / }),
+    );
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Copy command" }));
+    await advance(5);
+    expect(slot.inspection.experimental_clipboardWrites).toEqual([{ text: secret }]);
+  });
+});

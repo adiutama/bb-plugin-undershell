@@ -4,17 +4,11 @@
 // below it (ADR 202612111134), across every host with environments, with a
 // Machine column when there are several (ADR 202612111332). Rows an agent
 // service record labels are named, and the drawer adds their set and how to
-// connect. Shown as the plugin page's view, with the count in its title bar
-// (ADR 202612110819). The server entry has each host scan and signal its
+// connect. One of the plugin page's two views, its count on the title bar's switch
+// (CMD-1, ADR 202612110819). The server entry has each host scan and signal its
 // processes; the page asks it over plugin RPC. Nothing here lives in the URL
 // (SVC-21).
-import {
-  experimental_copyToClipboard,
-  type PluginNavPanelProps,
-  useBbNavigate,
-  useRpc,
-  useSdk,
-} from "@get-bb/plugin-sdk/app";
+import { useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
 import {
   type ReactNode,
   useEffect,
@@ -24,6 +18,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { toast } from "sonner";
+import { CopyButton, copy } from "@/components/copy";
 import { ConfirmDialog } from "@/components/dialogs";
 import { EmptyPane } from "@/components/empty-pane";
 import { Button } from "@/components/ui/button";
@@ -37,7 +32,6 @@ import {
 import { Icon } from "@/components/ui/icon";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { useNow } from "@/hooks/useNow";
-import { useVisible } from "@/hooks/useVisible";
 import { message } from "@/lib/errors";
 import type {
   Connect,
@@ -48,7 +42,7 @@ import type {
   ServicesContract,
   StopExpectation,
 } from "@/lib/services-contract";
-import { type ServicesStore, servicesStoreFor } from "@/lib/services-store";
+import type { ServicesStore } from "@/lib/services-store";
 import {
   filterRows,
   findWords,
@@ -61,7 +55,6 @@ import {
   portUrl,
   programName,
   type ServiceRow,
-  serviceCount,
   serviceKey,
   serviceRows,
   setLabel,
@@ -149,38 +142,6 @@ export function useServicesPolling(
 /** The refresh request each store last answered. */
 const askedNonce = new WeakMap<ServicesStore, number>();
 
-/**
- * SVC-1: the plugin's page, which shows the Services view; until Commands
- * exists, it is the only view.
- */
-export function ServicesPage(_props: PluginNavPanelProps) {
-  const store = servicesStoreFor(useSdk());
-  const visible = useVisible();
-  useServicesPolling(useRpc<ServicesContract>(), store, visible, true);
-  return (
-    <main className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-background">
-      <ServicesView store={store} visible={visible} />
-    </main>
-  );
-}
-
-/** SVC-1: the page's title bar shows the number of listed services when above zero. */
-export function ServicesCount(_props: PluginNavPanelProps) {
-  const store = servicesStoreFor(useSdk());
-  const { list } = useSyncExternalStore(store.subscribe, store.getSnapshot);
-  const count = list ? serviceCount(list.groups) : 0;
-  if (count === 0) return null;
-  return (
-    <span
-      data-services-count=""
-      className="flex items-center gap-1.5 px-2 text-[12.5px] text-muted-foreground [&_[data-icon-root]]:size-3.5"
-    >
-      <Icon name="Zap" aria-hidden="true" />
-      <span className="tabular-nums text-foreground/80">{count}</span> running
-    </span>
-  );
-}
-
 type LogState =
   | { kind: "loading" }
   | { kind: "none" }
@@ -257,12 +218,6 @@ function useServiceConnect(rpc: Rpc, service: Service | null, listed: boolean) {
     };
   }, [key, hostId, pid, startedAt, listed, labelled]);
   return state && state.key === key ? state.connect : null;
-}
-
-async function copy(text: string, what: string) {
-  const ok = await experimental_copyToClipboard({ text });
-  if (ok) toast(`Copied ${what}`);
-  else toast.error(`Could not copy ${what}`);
 }
 
 /**
@@ -1342,28 +1297,6 @@ function RevealButton({
       className={cn("h-6 px-1.5 text-[11.5px] font-normal pointer-coarse:h-9", SUBTLE)}
     >
       {shown ? "Hide" : "Show"}
-    </Button>
-  );
-}
-
-function CopyButton({
-  label,
-  icon = "Copy",
-  onCopy,
-}: {
-  label: string;
-  icon?: string;
-  onCopy: () => Promise<void>;
-}) {
-  return (
-    <Button
-      variant="ghost"
-      size="icon"
-      className={cn(ICON_BUTTON_CLASS, "size-6")}
-      aria-label={label}
-      onClick={() => void onCopy()}
-    >
-      <Icon name={icon} fallback="Copy" aria-hidden="true" />
     </Button>
   );
 }

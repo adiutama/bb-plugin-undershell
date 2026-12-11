@@ -45,7 +45,7 @@ The plugin's page shows Services as one flat table, newest first, and its title 
 
 ## Rules
 
-- **SVC-1** The plugin's page shows Services as a view. Until Commands exists it is the page's only view; the page's title bar shows the number of listed services when above zero. (ADR 202612110819)
+- **SVC-1** Services is one of the plugin page's two views (CMD-1). The number of listed services, when above zero, shows on the Services switch in the page's title bar. (ADR 202612110819, 202612111134)
 - **SVC-2** A process on any host that has environments is listed when it listens on a TCP port and belongs to an environment on that host: the one its `BB_ENVIRONMENT_ID` environment variable names, when bb knows it; else the one whose `path` is its working folder or contains it; else the environment of the bb terminal its `BB_TERMINAL_SESSION_ID` names, when bb knows that terminal and its environment is on the same host. When its environment variables cannot be read, only the folder applies. (ADR 202612110819, 202612111332, 202612111620)
 - **SVC-3** A process is listed whether or not it has a controlling terminal or `BB_TERMINAL_SESSION_ID`; its row looks the same either way. (ADR 202612111601)
 - **SVC-18** A process whose `BB_THREAD_ID` names a thread bb knows shows that thread's title in the Thread column, as a link. Clicking it opens the thread in bb and does not select the row. Otherwise the cell shows its environment's name (SVC-14) in muted text, with no link. Hovering the cell shows `project › environment` (SVC-14) whole. (ADR 202612110819, 202612111134)
