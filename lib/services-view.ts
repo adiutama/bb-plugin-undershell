@@ -72,7 +72,7 @@ export function filterRows(rows: readonly ServiceRow[], words: readonly string[]
       service.command,
       String(service.pid),
       service.name ?? "",
-      service.set?.title ?? "",
+      service.set ? setLabel(service.set) : "",
       service.set?.case ?? "",
       service.threadTitle ?? "",
       environmentName,

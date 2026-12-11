@@ -772,6 +772,14 @@ describe("services page: agent service records", () => {
     expect(shownPids()).toEqual([48345]);
   });
 
+  it("SVC-15, SVC-27: find matches the folder name shown as an unreadable record's set title", async () => {
+    await mountServices(servicesWorld(), labelledMachine(null));
+    await screen.findByRole("table", { name: "Services" });
+    const find = screen.getByRole("textbox", { name: "Find service" });
+    fireEvent.change(find, { target: { value: "20261017-201623-d32d" } });
+    expect(shownPids()).toEqual([48345, 33438]);
+  });
+
   it("SVC-28: selecting a labelled row shows Connect: its entry's URLs with their labels and the set's credentials with label and username; copy gives full values", async () => {
     const { slot } = await mountServices(servicesWorld(), labelledMachine());
     await screen.findByRole("table", { name: "Services" });
