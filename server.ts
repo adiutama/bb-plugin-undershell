@@ -2,8 +2,11 @@
 //
 // The server lists the Services view's processes over plugin RPC, having the
 // host entry on each host with environments scan, read and signal them there
-// (ADR 202612111332), and hosts the `bb undershell` CLI command for agents.
+// (ADR 202612111332), keeps the Commands view's index of the commands agents
+// ran (ADR 202612110819), and hosts the `bb undershell` CLI command for agents.
 import { type BbPluginApi, cliCommand, defineCli, PluginCliError } from "@get-bb/plugin-sdk";
+import { Commands, type CommandsOptions } from "./lib/commands";
+import { commandsContract } from "./lib/commands-contract";
 import { hostContract } from "./lib/host-contract";
 import { Services, type ServicesOptions } from "./lib/services";
 import {
@@ -26,7 +29,11 @@ export default function plugin(bb: BbPluginApi) {
 }
 
 /** The plugin; tests shorten its timeouts and set its clock. */
-export async function createPlugin(bb: BbPluginApi, options: ServicesOptions = {}) {
+export async function createPlugin(
+  bb: BbPluginApi,
+  options: ServicesOptions = {},
+  commandsOptions: CommandsOptions = {},
+) {
   const services = new Services(
     bb.sdk,
     bb.hosts.experimental_client({ contract: hostContract }),
@@ -43,6 +50,17 @@ export async function createPlugin(bb: BbPluginApi, options: ServicesOptions = {
     "services.connect": ({ hostId, pid, startedAt }) => services.connect(hostId, pid, startedAt),
     "services.open": ({ hostId, pid, startedAt, port }) =>
       services.open(hostId, pid, startedAt, port),
+  });
+
+  const commands = new Commands(bb.sdk, bb.storage, commandsOptions);
+  bb.onDispose(() => commands.dispose());
+  bb.rpc.register(commandsContract, {
+    "commands.sync": ({ since, cursor }) => commands.sync(since, cursor),
+    "commands.retry": () => {
+      commands.retry();
+      return null;
+    },
+    "commands.output": ({ threadId, itemId }) => commands.output(threadId, itemId),
   });
 
   bb.cli.register(
