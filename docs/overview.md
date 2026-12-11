@@ -1,10 +1,10 @@
-# Terminal Hub overview
+# Undershell overview
 
 Agents often start servers detached (`nohup … &`, a database's own daemon) so
 they outlive their session. Those never show up as bb terminals, so nothing in
 bb says which ports are taken, what runs there, or which thread started it.
 
-Terminal Hub's page shows them: the **Services** view lists every server
+Undershell's page shows them: the **Services** view lists every server
 running in a checkout or worktree outside bb terminals, with its log, and lets
 the user stop it. Live terminals stay in bb's own thread sidebar (ADR
 202612110819).
@@ -12,7 +12,7 @@ the user stop it. Live terminals stay in bb's own thread sidebar (ADR
 ## Layout
 
 ```
-┌ rail ┐┌ Terminals ─────────────────────────────── ⚡ 3 running ┐
+┌ rail ┐┌ Undershell ────────────────────────────── ⚡ 3 running ┐
 │  ⌂   ││ Services                          [Find…              ] │
 │  …   ││ PORT    PROGRAM    STARTED BY                      UP   │
 │ >_ ◀ ││ kai-platform › bb/map-all-page-urls                     │
@@ -30,13 +30,15 @@ the user stop it. Live terminals stay in bb's own thread sidebar (ADR
 
 | Thing | Name |
 | --- | --- |
-| Repo and package | `bb-plugin-terminal-hub` |
-| Plugin id and route | `terminal-hub`, `/plugins/terminal-hub/...` |
-| Display name | Terminal Hub |
-| Rail label and page header | Terminals (with the services count) |
+| Repo and package | `bb-plugin-undershell` |
+| Plugin id and route | `undershell`, `/plugins/undershell/services` |
+| CLI command | `bb undershell` |
+| Skill | `undershell` |
+| Display name | Undershell |
+| Rail label and page header | Undershell (with the services count) |
 
-The rail label, plugin id, CLI command and skill keep their Terminal Hub names
-until the rename to Undershell (ADR 202612110819).
+The plugin started as Terminal Hub; [PIVOT.md](PIVOT.md) says why it changed
+(ADR 202612110819).
 
 ## Glossary
 

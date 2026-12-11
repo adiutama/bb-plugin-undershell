@@ -114,7 +114,7 @@ async function advance(ms: number) {
 describe("services page", () => {
   it("SVC-1: the plugin's page shows the Services view, its only view", async () => {
     const app = await loadApp();
-    expect(app.navPanels.map((p) => p.id)).toEqual(["terminals"]);
+    expect(app.navPanels.map((p) => p.id)).toEqual(["services"]);
     await mountServices();
     expect(await screen.findByRole("table", { name: "Services" })).toBeInTheDocument();
     expect(screen.queryByRole("navigation", { name: "Environments" })).toBeNull();
@@ -177,7 +177,7 @@ describe("services page", () => {
     expect(headers).toEqual([
       "Kkai-platformbb/map-all-page-urls",
       "Kkai-platformremote-box",
-      "Tterminal-hubmain",
+      "Uundershellmain",
     ]);
     const groups = table().querySelectorAll("tbody");
     expect(within(groups[0] as HTMLElement).getAllByRole("row")).toHaveLength(3);

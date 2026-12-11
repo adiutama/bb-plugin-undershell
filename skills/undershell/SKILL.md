@@ -1,11 +1,11 @@
 ---
-name: terminal-hub
+name: undershell
 description: Check for and reuse servers already running (dev servers, databases, workers) before starting one, and label the detached servers you start so they show up in Services. Use before starting any server that keeps running after the command returns, or when the user asks what is running in this checkout or worktree.
 ---
 
-# Terminal Hub
+# Undershell
 
-Terminal Hub's Services view lists the servers running in a checkout or
+Undershell's Services view lists the servers running in a checkout or
 worktree (an environment) outside bb terminals, such as ones started detached
 with `nohup` or a database's own daemon, and lets the user stop them.
 
@@ -14,8 +14,8 @@ with `nohup` or a database's own daemon, and lets the user stop them.
 1. See which servers already run here:
 
    ```sh
-   bb terminal-hub services          # servers listening in this thread's environment
-   bb terminal-hub services --json   # pid, ports, command, startedAt, threadId, logPath, name, set
+   bb undershell services          # servers listening in this thread's environment
+   bb undershell services --json   # pid, ports, command, startedAt, threadId, logPath, name, set
    ```
 
 2. If `services` lists a server with the command or port you need, reuse it:
@@ -43,5 +43,5 @@ the Services view names it and shows it with the rest of its set:
   ```
 
 - Only put in credentials the set created, never the user's own, and no
-  commands. `bb terminal-hub services` then prints each process's `name` and
+  commands. `bb undershell services` then prints each process's `name` and
   set title; read the record itself for its URLs and credentials.

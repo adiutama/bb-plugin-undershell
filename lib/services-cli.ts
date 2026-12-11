@@ -1,4 +1,4 @@
-// `bb terminal-hub services`: what the Services view lists for one
+// `bb undershell services`: what the Services view lists for one
 // environment, for agents (AGENT-7, AGENT-8), with each process's service name
 // and set; agents read the record itself for URLs and credentials.
 import type { Service, ServicesList } from "./services-contract";

@@ -1,9 +1,9 @@
 {
-  "name": "bb-plugin-terminal-hub",
+  "name": "bb-plugin-undershell",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Terminal Hub for BB: see and stop the servers agents leave running in a checkout or worktree.",
+  "description": "Undershell for BB: see and stop the servers agents leave running in a checkout or worktree.",
   "license": "MIT",
   "engines": {
     "bb": ">=0.46",
@@ -52,7 +52,7 @@
     "vitest": "5.0.3"
   },
   "bb": {
-    "name": "Terminal Hub",
+    "name": "Undershell",
     "description": "See and stop the servers running in a checkout or worktree outside bb terminals, whichever thread or agent started them.",
     "branding": {
       "icon": "Terminal"

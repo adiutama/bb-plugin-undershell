@@ -7,9 +7,9 @@ How the code is laid out and how data moves through it. The behaviour lives in
 
 | File | Runs in | Does |
 | --- | --- | --- |
-| `server.ts` | bb server | Scans and signals processes for the Services view over plugin RPC; registers the `bb terminal-hub` CLI. |
+| `server.ts` | bb server | Scans and signals processes for the Services view over plugin RPC; registers the `bb undershell` CLI. |
 | `app.tsx` | bb app (browser) | Registers the `navPanel` whose page is the Services view, with the services count as its `headerContent` (ADR 202612110819). |
-| `skills/terminal-hub/SKILL.md` | agent threads | Tells agents to check `services` before starting a server and to label detached ones. |
+| `skills/undershell/SKILL.md` | agent threads | Tells agents to check `services` before starting a server and to label detached ones. |
 
 The Services view has to look at processes on the machine running bb, which
 only the server entry can do, so the page asks the server over plugin RPC.
@@ -18,7 +18,7 @@ only the server entry can do, so the page asks the server over plugin RPC.
 
 ```
 useRpc().call ──► server.ts (bb.rpc) ──► lib/services.ts ──► lib/processes.ts ──► ProcessHost
-                  bb terminal-hub services ─┘   (environments,      (lsof, ps output)   (lib/process-host.ts:
+                  bb undershell services ─┘   (environments,      (lsof, ps output)   (lib/process-host.ts:
                                                  threads, stops)                        execFile, fs, kill)
 ```
 
@@ -74,7 +74,7 @@ useRpc().call ──► server.ts (bb.rpc) ──► lib/services.ts ──► l
 | `lib/services.ts` | Which listeners are listed and under which environment (SVC-2, SVC-3), thread titles, sets and their order (SVC-25), stop planning and signalling (SVC-19), log tails, Connect (SVC-28). |
 | `lib/services-view.ts` | The find field's filter and the running count (SVC-15), set runs and labels (SVC-25), URL masking and local links (SVC-29). |
 | `lib/environments.ts` | Environment names as Services shows them, told apart within a project (SVC-14). |
-| `lib/services-cli.ts` | `bb terminal-hub services`: which environment to list, and text and JSON for it. |
+| `lib/services-cli.ts` | `bb undershell services`: which environment to list, and text and JSON for it. |
 | `lib/services-store.ts` | The latest list, shared by the title-bar count and the page. |
 | `lib/time.ts`, `lib/errors.ts` | Details: "2h", an error's message. |
 | `components/services-page.tsx` | The page, the title-bar count, the scan cadence, and the Services view: the port-led table with set rows and service names and its `⋯` menu, the stop confirmation, and the drawer with Open, Stop, Connect and the log (ADR 202610180433, 202610180513). |
