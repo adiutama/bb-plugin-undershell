@@ -16,7 +16,9 @@ import {
   useServicesPolling,
 } from "../components/services-page";
 import { ServicesStore } from "../lib/services-store";
+import { VIEW_STORAGE_KEY } from "../lib/view-store";
 import type { World } from "./fixtures/fake-bb";
+import { FakeCommands } from "./fixtures/fake-commands";
 import { type Machine, STARTED_AT } from "./fixtures/fake-host";
 import { loadApp, mountPage, openMenu } from "./fixtures/page";
 import {
@@ -43,6 +45,8 @@ const METHODS = [
 let visibility: DocumentVisibilityState = "visible";
 
 beforeEach(() => {
+  // CMD-1: these tests are about the Services view, the view last shown.
+  localStorage.setItem(VIEW_STORAGE_KEY, "services");
   visibility = "visible";
   vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
   vi.stubGlobal(
@@ -70,6 +74,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   cleanup();
+  localStorage.clear();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -131,26 +136,52 @@ async function advance(ms: number) {
 }
 
 describe("services page", () => {
-  it("SVC-1: the plugin's page shows the Services view, its only view", async () => {
+  it("SVC-1: the plugin's page shows Services as one of its two views", async () => {
     const app = await loadApp();
     expect(app.navPanels.map((p) => p.id)).toEqual(["services"]);
     await mountServices();
     expect(await screen.findByRole("table", { name: "Services" })).toBeInTheDocument();
-    expect(screen.queryByRole("navigation", { name: "Environments" })).toBeNull();
+    const views = within(titleBar()).getByRole("group", { name: "View" });
+    expect(
+      within(views)
+        .getAllByRole("button")
+        .map((b) => b.textContent),
+    ).toEqual(["Commands", expect.stringMatching(/^Services/)]);
   });
 
-  it("SVC-1: the title bar shows the number of listed services", async () => {
+  it("SVC-1: the number of listed services shows on the Services switch in the title bar", async () => {
     await mountServices();
-    await waitFor(() => expect(titleBar()).toHaveTextContent("4 running"));
+    const services = within(titleBar()).getByRole("button", { name: /^Services/ });
+    await waitFor(() => expect(services).toHaveTextContent(/^Services 4 running$/));
   });
 
-  it("SVC-1: with no listed service, the title bar shows no count", async () => {
+  it("SVC-1: with no listed service, the Services switch shows no count", async () => {
     const m = servicesMachine();
     m.processes = m.processes.filter((p) => ![48345, 33438, 51000, 51002].includes(p.pid));
     const { rpc } = await mountServices(localWorld(), m);
     await waitFor(() => expect(listCalls(rpc)).toBe(1));
     await act(async () => {});
-    expect(titleBar()).toBeEmptyDOMElement();
+    expect(within(titleBar()).getByRole("button", { name: /^Services/ })).toHaveTextContent(
+      /^Services$/,
+    );
+    expect(titleBar().querySelector("[data-services-count]")).toBeNull();
+  });
+
+  it("CMD-1, SVC-1: on Commands, the count sits on the Services switch and opens Services", async () => {
+    localStorage.setItem(VIEW_STORAGE_KEY, "commands");
+    const w = localWorld();
+    const server = await startServer(w, servicesMachine());
+    const fake = new FakeCommands();
+    await mountPage(w, {
+      "services.list": (input: unknown) => server.call("services.list", input),
+      ...fake.rpc,
+    });
+    expect(await screen.findByRole("region", { name: "Commands" })).toBeInTheDocument();
+    const services = within(titleBar()).getByRole("button", { name: /^Services/ });
+    await waitFor(() => expect(services).toHaveTextContent("4 running"));
+    fireEvent.click(services);
+    expect(await screen.findByRole("table", { name: "Services" })).toBeInTheDocument();
+    expect(services).toHaveAttribute("aria-pressed", "true");
   });
 
   it("SVC-4, SVC-24: one full-width table with Port, Program, Thread, Project, Up, and a ⋯ menu; a row per process, no PID column, no header rows", async () => {

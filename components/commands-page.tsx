@@ -1,0 +1,935 @@
+// Commands: a read-only audit log of the shell commands agents ran, across
+// every thread of every project, as one flat table newest first, with the
+// thread and the project as columns, and the selected command's output in a
+// drawer below it, like Services (ADR 202612110819, 202612111134). The server
+// entry keeps the index; the page syncs it over plugin RPC while the view
+// shows. Nothing here runs, re-runs or stops a command (CMD-14), masks
+// anything (CMD-21), or lives in the URL.
+import { Markdown, useRpc } from "@get-bb/plugin-sdk/app";
+import {
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { toast } from "sonner";
+import { CopyButton, copy } from "@/components/copy";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Icon } from "@/components/ui/icon";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { useNow } from "@/hooks/useNow";
+import { useTableKeyboard } from "@/hooks/useTableKeyboard";
+import {
+  COMMANDS_WINDOW_MS,
+  type CommandOutput,
+  type CommandRow,
+  type CommandsContract,
+  type CommandsProgress,
+  type CommandThread,
+} from "@/lib/commands-contract";
+import type { CommandsStore } from "@/lib/commands-store";
+import {
+  commandPlace,
+  EVERYWHERE,
+  emptyMessage,
+  exitLabel,
+  findWords,
+  formatDuration,
+  formatTime,
+  fullTime,
+  messageMention,
+  type Narrowing,
+  narrowRows,
+  outputParts,
+  rowKey,
+  scopeThreads,
+  type Where,
+  type WhereProject,
+  whereLabel,
+  whereProjects,
+} from "@/lib/commands-view";
+import { message } from "@/lib/errors";
+import { cn, formatHomePathForDisplay } from "@/lib/utils";
+
+/** CMD-17: how often the index is synced while the Commands view shows. */
+export const COMMANDS_SYNC_MS = 1_000;
+
+type Rpc = ReturnType<typeof useRpc<CommandsContract>>;
+
+const BAND_CLASS = "h-11 shrink-0 border-b border-foreground/8";
+const SUBTLE = "text-[var(--subtle-foreground)]";
+const DESTRUCTIVE_TEXT = "text-[var(--destructive-text)]";
+const ICON_BUTTON_CLASS = cn(
+  "size-7 shrink-0 rounded-md pointer-coarse:size-9 [&_[data-icon-root]]:size-3.5",
+  SUBTLE,
+);
+const DRAWER_BUTTON_CLASS =
+  "h-7 gap-1.5 border-foreground/12 px-2.5 text-[12.5px] font-normal pointer-coarse:h-9 [&_[data-icon-root]]:size-3.5";
+const TOOLBAR_BUTTON_CLASS =
+  "h-7 gap-1.5 px-2.5 text-[12.5px] font-normal pointer-coarse:h-9 [&_[data-icon-root]]:size-3.5";
+
+/**
+ * CMD-15, CMD-17: syncs the index about every second while `active` (the
+ * view shows and the page is visible), at once again while the server has
+ * more, and not at all otherwise, so the server reads nothing.
+ */
+export function useCommandsSync(rpc: Pick<Rpc, "call">, store: CommandsStore, active: boolean) {
+  const { since } = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const rpcRef = useRef(rpc);
+  rpcRef.current = rpc;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new window (Load older) syncs at once.
+  useEffect(() => {
+    if (!active) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const sync = async () => {
+      let more = false;
+      try {
+        const answer = await rpcRef.current.call("commands.sync", {
+          since: store.since(Date.now() - COMMANDS_WINDOW_MS),
+          cursor: store.getSnapshot().cursor,
+        });
+        if (cancelled) return;
+        store.synced(answer);
+        more = answer.more;
+      } catch (cause) {
+        if (cancelled) return;
+        store.failed(message(cause));
+      }
+      timer = setTimeout(sync, more ? 0 : COMMANDS_SYNC_MS);
+    };
+    timer = setTimeout(sync, 0);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [store, active, since]);
+}
+
+type OutputState = CommandOutput | { outcome: "loading" };
+
+/** CMD-13: the drawer's output, read once per command, and again once it completes. */
+function useCommandOutput(rpc: Rpc, row: CommandRow | null): OutputState {
+  const [state, setState] = useState<{ key: string; output: CommandOutput } | null>(null);
+  const rpcRef = useRef(rpc);
+  rpcRef.current = rpc;
+  const threadId = row?.threadId;
+  const itemId = row?.itemId;
+  const key = row ? `${rowKey(row)}:${row.outcome.kind}` : null;
+  useEffect(() => {
+    if (key === null || threadId === undefined || itemId === undefined) return;
+    let cancelled = false;
+    rpcRef.current.call("commands.output", { threadId, itemId }).then(
+      (output) => {
+        if (!cancelled) setState({ key, output });
+      },
+      (cause) => {
+        if (!cancelled) setState({ key, output: { outcome: "error", message: message(cause) } });
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [key, threadId, itemId]);
+  return state && state.key === key ? state.output : { outcome: "loading" };
+}
+
+/**
+ * CMD-17: keeps the selected row, else the first row in view once scrolled,
+ * where it was on screen when rows arrive above it.
+ */
+function useScrollAnchor(selectedKey: string | null, rows: readonly CommandRow[]) {
+  const scroller = useRef<HTMLDivElement>(null);
+  const anchor = useRef<{ key: string; top: number } | null>(null);
+  const rowElements = () =>
+    Array.from(scroller.current?.querySelectorAll<HTMLElement>("[data-row-key]") ?? []);
+  const pick = () => {
+    const element = scroller.current;
+    if (!element) return null;
+    const elements = rowElements();
+    const selected = elements.find((row) => row.dataset.rowKey === selectedKey);
+    const first =
+      element.scrollTop > 0
+        ? elements.find((row) => row.offsetTop + row.offsetHeight > element.scrollTop)
+        : undefined;
+    const chosen = selected ?? first;
+    return chosen?.dataset.rowKey ? { key: chosen.dataset.rowKey, top: chosen.offsetTop } : null;
+  };
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs after each new set of rows.
+  useLayoutEffect(() => {
+    const element = scroller.current;
+    const previous = anchor.current;
+    const now = previous && rowElements().find((row) => row.dataset.rowKey === previous.key);
+    if (element && previous && now && now.offsetTop !== previous.top) {
+      element.scrollTop += now.offsetTop - previous.top;
+    }
+    anchor.current = pick();
+  }, [rows]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new selection is the anchor.
+  useLayoutEffect(() => {
+    anchor.current = pick();
+  }, [selectedKey]);
+  return {
+    ref: scroller,
+    onScroll: () => {
+      anchor.current = pick();
+    },
+  };
+}
+
+/** The Commands view (CMD-1). Its selection and filters live here only. */
+export function CommandsView({ store, visible }: { store: CommandsStore; visible: boolean }) {
+  const rpc = useRpc<CommandsContract>();
+  useCommandsSync(rpc, store, visible);
+  const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const { rows, threads, progress } = snapshot;
+  const now = useNow(30_000);
+  const findRef = useRef<HTMLInputElement>(null);
+  const [find, setFind] = useState("");
+  const [where, setWhere] = useState<Where>(EVERYWHERE);
+  const [failed, setFailed] = useState(false);
+  const [running, setRunning] = useState(false);
+  const [threadId, setThreadId] = useState<string | null>(null);
+  const [selected, setSelected] = useState<CommandRow | null>(null);
+
+  const narrowing: Narrowing = { where, failed, running, threadId, words: findWords(find) };
+  const shownRows = narrowRows(rows, threads, narrowing);
+  const projects = whereProjects(threads.values());
+  const selectedKey = selected ? rowKey(selected) : null;
+  // A row changes in place (CMD-7, CMD-9); one no longer listed stays as last seen.
+  const current = rows.find((row) => rowKey(row) === selectedKey) ?? selected;
+  const output = useCommandOutput(rpc, current);
+  const anchor = useScrollAnchor(selectedKey, shownRows);
+  const keys = shownRows.map(rowKey);
+  const byKey = new Map(shownRows.map((row) => [rowKey(row), row]));
+  const keyboard = useTableKeyboard({
+    keys,
+    openKey: selectedKey,
+    onOpen: (key) => setSelected(byKey.get(key) ?? null),
+    onClose: () => setSelected(null),
+    findRef,
+    active: visible,
+  });
+
+  const retry = () => {
+    rpc.call("commands.retry", null).catch((cause) => {
+      toast.error(`Could not retry: ${message(cause)}`);
+    });
+  };
+  // CMD-15: the 7 days before the oldest shown.
+  const oldest = rows.at(-1)?.createdAt ?? snapshot.since;
+  const canLoadOlder =
+    snapshot.since !== null && snapshot.earliest !== null && snapshot.since > snapshot.earliest;
+  const loadOlder = canLoadOlder
+    ? () => store.loadOlder((oldest ?? Date.now()) - COMMANDS_WINDOW_MS)
+    : null;
+
+  const empty =
+    shownRows.length === 0 && progress !== null
+      ? emptyMessage(scopeThreads(threads.values(), narrowing), narrowing, find)
+      : null;
+
+  return (
+    <TooltipProvider delayDuration={300}>
+      <section
+        aria-label="Commands"
+        {...keyboard.rootProps}
+        className="flex min-h-0 min-w-0 flex-1 flex-col bg-background"
+      >
+        <header className={cn(BAND_CLASS, "flex items-center gap-1.5 pl-4 pr-3")}>
+          <WhereMenu where={where} projects={projects} onChange={setWhere} />
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-pressed={failed}
+            className={TOOLBAR_BUTTON_CLASS}
+            onClick={() => setFailed((on) => !on)}
+          >
+            Failed
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-pressed={running}
+            className={TOOLBAR_BUTTON_CLASS}
+            onClick={() => setRunning((on) => !on)}
+          >
+            Running
+          </Button>
+          {threadId !== null ? (
+            <ThreadChip thread={threads.get(threadId)} onRemove={() => setThreadId(null)} />
+          ) : null}
+          <StatusLine progress={progress} hasRows={rows.length > 0} onRetry={retry} />
+          <label
+            className={cn(
+              "ml-3 flex h-7 w-[240px] min-w-0 shrink items-center gap-2 rounded-md bg-foreground/[0.04] px-2 focus-within:ring-1 focus-within:ring-ring",
+              SUBTLE,
+            )}
+          >
+            <Icon name="Search" className="size-3.5 shrink-0" aria-hidden="true" />
+            <input
+              ref={findRef}
+              type="text"
+              value={find}
+              onChange={(event) => setFind(event.target.value)}
+              placeholder="Find"
+              aria-label="Find command"
+              spellCheck={false}
+              autoComplete="off"
+              className="min-w-0 flex-1 bg-transparent text-[13px] text-foreground outline-none placeholder:text-[var(--subtle-foreground)]"
+            />
+          </label>
+        </header>
+        {snapshot.failure || snapshot.error ? (
+          <p
+            role="alert"
+            className="shrink-0 border-b border-foreground/8 px-4 py-1.5 text-[12px] text-destructive"
+          >
+            {snapshot.failure
+              ? `Could not read commands: ${snapshot.failure}`
+              : `Could not list threads: ${snapshot.error}. The commands are as last read.`}
+          </p>
+        ) : null}
+        <div
+          ref={anchor.ref}
+          onScroll={anchor.onScroll}
+          className="flex min-h-0 flex-1 flex-col overflow-auto [overflow-anchor:none]"
+        >
+          {shownRows.length > 0 ? (
+            <CommandsTable
+              rows={shownRows}
+              threads={threads}
+              selectedKey={current ? selectedKey : null}
+              now={now}
+              rowProps={keyboard.rowProps}
+              onSelect={setSelected}
+              onShowThread={setThreadId}
+              loadOlder={loadOlder}
+              loading={progress?.reading ?? false}
+            />
+          ) : (
+            <EmptyBody message={empty} loadOlder={loadOlder} />
+          )}
+        </div>
+        {current ? (
+          <CommandDrawer
+            row={current}
+            thread={threads.get(current.threadId)}
+            output={output}
+            now={now}
+            onClose={() => setSelected(null)}
+          />
+        ) : null}
+      </section>
+    </TooltipProvider>
+  );
+}
+
+function EmptyBody({
+  message,
+  loadOlder,
+}: {
+  message: string | null;
+  loadOlder: (() => void) | null;
+}) {
+  if (message === null) return null;
+  return (
+    <div className="flex flex-col items-start gap-2 px-5 pt-4">
+      <p className="text-[12.5px] text-muted-foreground">{message}</p>
+      {loadOlder ? (
+        <Button variant="ghost" size="sm" className={TOOLBAR_BUTTON_CLASS} onClick={loadOlder}>
+          Load older
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+/** The Where menu's item for a choice. */
+function whereValue(where: Where): string {
+  if (where.kind === "project") return `p:${where.projectId}`;
+  if (where.kind === "environment") return `e:${where.environmentId}`;
+  return "everywhere";
+}
+
+/** CMD-10: one menu: everywhere, or a project, then its environments. */
+function WhereMenu({
+  where,
+  projects,
+  onChange,
+}: {
+  where: Where;
+  projects: readonly WhereProject[];
+  onChange: (where: Where) => void;
+}) {
+  const value = whereValue(where);
+  const choose = (next: string) => {
+    if (next === "everywhere") return onChange(EVERYWHERE);
+    const [kind, id = ""] = [next.slice(0, 1), next.slice(2)];
+    const project =
+      kind === "p"
+        ? projects.find((p) => p.id === id)
+        : projects.find((p) => p.environments.some((env) => env.id === id));
+    if (!project) return;
+    onChange(
+      kind === "p"
+        ? { kind: "project", projectId: project.id }
+        : { kind: "environment", projectId: project.id, environmentId: id },
+    );
+  };
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button variant="ghost" size="sm" className={cn(TOOLBAR_BUTTON_CLASS, "max-w-[280px]")}>
+          <span className={SUBTLE}>Where:</span>{" "}
+          <span className="truncate">{whereLabel(where, projects)}</span>
+          <Icon name="ChevronDown" className={SUBTLE} aria-hidden="true" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="max-h-[60vh] overflow-y-auto">
+        <DropdownMenuRadioGroup value={value} onValueChange={choose}>
+          <DropdownMenuRadioItem value="everywhere">Everywhere</DropdownMenuRadioItem>
+          {projects.map((project) => (
+            <div key={project.id}>
+              <DropdownMenuSeparator />
+              <DropdownMenuRadioItem value={`p:${project.id}`}>
+                {project.name}
+              </DropdownMenuRadioItem>
+              {project.environments.map((env) => (
+                <DropdownMenuRadioItem
+                  key={env.id}
+                  value={`e:${env.id}`}
+                  className={cn("pl-12", SUBTLE)}
+                >
+                  {env.name}
+                </DropdownMenuRadioItem>
+              ))}
+            </div>
+          ))}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/** CMD-11: the thread the rows are narrowed to, with × to remove it. */
+function ThreadChip({
+  thread,
+  onRemove,
+}: {
+  thread: CommandThread | undefined;
+  onRemove: () => void;
+}) {
+  const title = thread?.title ?? "This thread";
+  return (
+    <span
+      data-thread-chip=""
+      className="ml-1 inline-flex h-6 min-w-0 max-w-[240px] items-center gap-1 rounded-full bg-foreground/[0.06] pl-2.5 pr-0.5 text-[12px]"
+    >
+      <Icon name="MessageSquare" className={cn("size-3 shrink-0", SUBTLE)} aria-hidden="true" />
+      <span className="truncate">{title}</span>
+      <Button
+        variant="ghost"
+        size="icon"
+        className={cn(ICON_BUTTON_CLASS, "size-5 rounded-full [&_[data-icon-root]]:size-3")}
+        aria-label={`Show every thread, not only ${title}`}
+        onClick={onRemove}
+      >
+        <Icon name="X" aria-hidden="true" />
+      </Button>
+    </span>
+  );
+}
+
+/** CMD-19: how far reading has got, announced politely; Retry for threads that failed. */
+function StatusLine({
+  progress,
+  hasRows,
+  onRetry,
+}: {
+  progress: CommandsProgress | null;
+  hasRows: boolean;
+  onRetry: () => void;
+}) {
+  const reading = progress === null || progress.reading;
+  const missed = progress?.failed.length ?? 0;
+  const checking =
+    reading &&
+    (hasRows && progress !== null
+      ? `Checking more threads… (${progress.read.toLocaleString()}/${progress.total.toLocaleString()})`
+      : "Checking commands…");
+  return (
+    <p
+      role="status"
+      data-status-line=""
+      className={cn("ml-auto flex min-w-0 items-center gap-2 text-[12px]", SUBTLE)}
+    >
+      {checking ? (
+        <span className="flex min-w-0 items-center gap-1.5">
+          <span
+            className="size-1.5 shrink-0 animate-pulse rounded-full bg-current"
+            aria-hidden="true"
+          />
+          <span className="truncate">{checking}</span>
+        </span>
+      ) : null}
+      {missed > 0 ? (
+        <span className="flex shrink-0 items-center gap-1.5">
+          <span className="text-foreground/80">
+            Couldn't check every thread ({missed.toLocaleString()} missed)
+          </span>
+          <Button variant="ghost" size="sm" className={TOOLBAR_BUTTON_CLASS} onClick={onRetry}>
+            Retry
+          </Button>
+        </span>
+      ) : null}
+    </p>
+  );
+}
+
+type RowProps = ReturnType<ReturnType<typeof useTableKeyboard>["rowProps"]>;
+
+/** CMD-4: Time, Command, Thread, Project, Exit and `⋯`, newest first, no group headers. */
+function CommandsTable({
+  rows,
+  threads,
+  selectedKey,
+  now,
+  rowProps,
+  onSelect,
+  onShowThread,
+  loadOlder,
+  loading,
+}: {
+  rows: readonly CommandRow[];
+  threads: ReadonlyMap<string, CommandThread>;
+  selectedKey: string | null;
+  now: number;
+  rowProps: (key: string) => RowProps;
+  onSelect: (row: CommandRow) => void;
+  onShowThread: (threadId: string) => void;
+  loadOlder: (() => void) | null;
+  loading: boolean;
+}) {
+  const head = cn("px-[10px] pb-1.5 pt-3.5 text-left text-[12px] font-normal", SUBTLE);
+  const wideExit = rows.some((row) => !exitLabel(row.outcome).code);
+  return (
+    <table aria-label="Commands" className="w-full table-fixed border-collapse text-[13px]">
+      <colgroup>
+        <col className="w-[104px]" />
+        <col />
+        <col className="w-[28%]" />
+        <col className="w-[16%]" />
+        <col className={wideExit ? "w-[132px]" : "w-[56px]"} />
+        <col className="w-[44px]" />
+      </colgroup>
+      <thead className="sticky top-0 z-[1] bg-background">
+        <tr>
+          <th scope="col" className={cn(head, "pl-5")}>
+            Time
+          </th>
+          <th scope="col" className={head}>
+            Command
+          </th>
+          <th scope="col" className={head}>
+            Thread
+          </th>
+          <th scope="col" className={head}>
+            Project
+          </th>
+          <th scope="col" className={head}>
+            Exit
+          </th>
+          <th scope="col" className={head}>
+            <span className="sr-only">Actions</span>
+          </th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((row) => (
+          <CommandTableRow
+            key={rowKey(row)}
+            row={row}
+            thread={threads.get(row.threadId)}
+            selected={rowKey(row) === selectedKey}
+            now={now}
+            rowProps={rowProps(rowKey(row))}
+            onSelect={onSelect}
+            onShowThread={onShowThread}
+          />
+        ))}
+        {loadOlder ? (
+          <tr data-load-older="">
+            <td colSpan={6} className="px-4 py-2">
+              <Button
+                variant="ghost"
+                size="sm"
+                className={TOOLBAR_BUTTON_CLASS}
+                disabled={loading}
+                onClick={loadOlder}
+              >
+                Load older
+              </Button>
+            </td>
+          </tr>
+        ) : null}
+      </tbody>
+    </table>
+  );
+}
+
+/**
+ * CMD-6: bb's own link to the message that ran the command, showing the
+ * thread's title; a click opens the thread there and does not select the row.
+ */
+function ThreadLink({ row, place }: { row: CommandRow; place: string }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span data-thread-link="" className="block min-w-0 max-w-full overflow-hidden">
+          <Markdown
+            content={messageMention(row)}
+            className="min-w-0 truncate text-[13px] leading-[1.4] [&_a]:max-w-full [&_a]:align-middle [&_p]:m-0 [&_p]:truncate"
+          />
+        </span>
+      </TooltipTrigger>
+      {/* CMD-8: where it ran, whole. */}
+      <TooltipContent align="start" className="max-w-[440px] break-all text-[12px]">
+        {place}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+function CommandTableRow({
+  row,
+  thread,
+  selected,
+  now,
+  rowProps,
+  onSelect,
+  onShowThread,
+}: {
+  row: CommandRow;
+  thread: CommandThread | undefined;
+  selected: boolean;
+  now: number;
+  rowProps: RowProps;
+  onSelect: (row: CommandRow) => void;
+  onShowThread: (threadId: string) => void;
+}) {
+  const cell = "h-[38px] overflow-hidden text-ellipsis whitespace-nowrap px-[10px] align-middle";
+  const exit = exitLabel(row.outcome);
+  return (
+    <tr
+      {...rowProps}
+      data-row-key={rowKey(row)}
+      data-selected={selected ? "" : undefined}
+      onClick={(event) => {
+        // CMD-6: following the thread link does not select the row.
+        if (event.target instanceof Element && event.target.closest("a")) return;
+        onSelect(row);
+      }}
+      className={cn(
+        "group/row cursor-default outline-none focus-visible:shadow-[inset_0_0_0_1px_var(--ring)]",
+        selected ? "bg-foreground/[0.07]" : "hover:bg-foreground/[0.035]",
+      )}
+    >
+      <td
+        className={cn(
+          cell,
+          "border-l-2 pl-[18px] tabular-nums",
+          SUBTLE,
+          selected ? "border-l-foreground/60" : "border-l-transparent",
+        )}
+      >
+        {/* CMD-4 */}
+        <time dateTime={new Date(row.createdAt).toISOString()} title={fullTime(row.createdAt)}>
+          {formatTime(row.createdAt, now)}
+        </time>
+      </td>
+      <td className={cn(cell, "font-mono text-[12.5px]")}>
+        {/* CMD-5: one line, whole on hover. */}
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <span data-command="" className="block truncate">
+              {row.command}
+            </span>
+          </TooltipTrigger>
+          <TooltipContent
+            align="start"
+            className="max-w-[560px] whitespace-pre-wrap break-all font-mono text-[11.5px] leading-[1.5]"
+          >
+            {row.command}
+          </TooltipContent>
+        </Tooltip>
+      </td>
+      <td className={cn(cell, "text-foreground/80")}>
+        <ThreadLink row={row} place={commandPlace(thread)} />
+      </td>
+      <td className={cn(cell, "text-foreground/80")}>{thread?.projectName ?? ""}</td>
+      {/* CMD-7 */}
+      <td
+        aria-label={exit.label}
+        className={cn(
+          cell,
+          exit.code ? "font-mono tabular-nums" : cn("text-[12px]", SUBTLE),
+          exit.failed && DESTRUCTIVE_TEXT,
+        )}
+      >
+        {exit.text}
+      </td>
+      {/* biome-ignore lint/a11y/useKeyWithClickEvents: only keeps clicks on the menu from selecting the row. */}
+      <td className={cn(cell, "pr-3")} onClick={(event) => event.stopPropagation()}>
+        <span className="flex items-center justify-end">
+          <RowMenu row={row} onShowThread={onShowThread} />
+        </span>
+      </td>
+    </tr>
+  );
+}
+
+/** CMD-14: copy the command or its folder, or Show only this thread (CMD-11). */
+function RowMenu({
+  row,
+  onShowThread,
+}: {
+  row: CommandRow;
+  onShowThread: (threadId: string) => void;
+}) {
+  const { folder } = row;
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          variant="ghost"
+          size="icon"
+          tabIndex={-1}
+          className={cn(ICON_BUTTON_CLASS, "[&_[data-icon-root]]:size-4")}
+          aria-label={`More actions for ${row.command}`}
+        >
+          <Icon name="MoreHorizontal" aria-hidden="true" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuItem onSelect={() => void copy(row.command, "the command")}>
+          Copy command
+        </DropdownMenuItem>
+        {/* CMD-9: no Copy folder when the folder is unknown. */}
+        {folder !== null ? (
+          <DropdownMenuItem onSelect={() => void copy(folder, "the folder")}>
+            Copy folder
+          </DropdownMenuItem>
+        ) : null}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onSelect={() => onShowThread(row.threadId)}>
+          Show only this thread
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/** CMD-13: the drawer's exit, as "exit 1", or the outcome's words. */
+function drawerExit(row: CommandRow): ReactNode {
+  const exit = exitLabel(row.outcome);
+  return (
+    <span
+      data-exit=""
+      className={cn(
+        "shrink-0 font-mono text-[14px] font-semibold tabular-nums",
+        exit.failed && DESTRUCTIVE_TEXT,
+      )}
+    >
+      {exit.code ? `exit ${exit.text}` : exit.text}
+    </span>
+  );
+}
+
+/**
+ * CMD-6, CMD-13: Open in thread follows bb's own message link, rendered out
+ * of sight; nothing else opens the thread.
+ */
+function OpenInThread({ row }: { row: CommandRow }) {
+  const link = useRef<HTMLSpanElement>(null);
+  const open = () => {
+    const anchor = link.current?.querySelector("a");
+    if (anchor) anchor.click();
+    else toast.error("bb could not link to this thread.");
+  };
+  return (
+    <>
+      <span ref={link} hidden data-open-link="">
+        <Markdown content={messageMention(row)} />
+      </span>
+      <Button variant="outline" size="sm" className={DRAWER_BUTTON_CLASS} onClick={open}>
+        <Icon name="MessageSquare" aria-hidden="true" />
+        Open in thread
+      </Button>
+    </>
+  );
+}
+
+/**
+ * CMD-13: the drawer along the bottom: exit, time and duration, `project ›
+ * environment`, folder, Copy output, Open in thread and ×; the exact command
+ * to read and copy; and the recorded output, with where bb cut it.
+ */
+function CommandDrawer({
+  row,
+  thread,
+  output,
+  now,
+  onClose,
+}: {
+  row: CommandRow;
+  thread: CommandThread | undefined;
+  output: OutputState;
+  now: number;
+  onClose: () => void;
+}) {
+  const recorded = output.outcome === "output" ? output : null;
+  const when = [
+    formatTime(row.createdAt, now),
+    ...(row.durationMs === null ? [] : [formatDuration(row.durationMs)]),
+  ].join(", ");
+  return (
+    <section
+      aria-label="Output"
+      className="flex h-[42%] min-h-[180px] shrink-0 flex-col border-t border-foreground/8 bg-background"
+    >
+      <div
+        data-drawer-header=""
+        className="flex min-h-12 shrink-0 flex-wrap items-center gap-x-3.5 gap-y-1 py-2 pl-5 pr-2.5"
+      >
+        {drawerExit(row)}
+        <span
+          className={cn(
+            "flex min-w-0 flex-wrap items-center gap-x-3.5 gap-y-1 text-[12px]",
+            SUBTLE,
+          )}
+        >
+          <span data-when="" className="shrink-0 tabular-nums" title={fullTime(row.createdAt)}>
+            {when}
+          </span>
+          {/* CMD-8: whole, wrapping rather than cut. */}
+          <span data-place="" className="min-w-0 break-all">
+            {commandPlace(thread)}
+          </span>
+          {/* CMD-9: left out when unknown. */}
+          {row.folder !== null ? (
+            <span data-folder="" title={row.folder} className="min-w-0 break-all font-mono">
+              {formatHomePathForDisplay(row.folder)}
+            </span>
+          ) : null}
+        </span>
+        <span className="ml-auto flex shrink-0 items-center gap-3.5">
+          <Button
+            variant="outline"
+            size="sm"
+            className={DRAWER_BUTTON_CLASS}
+            disabled={recorded === null}
+            onClick={() => recorded && void copy(recorded.text, "the output")}
+          >
+            <Icon name="Copy" aria-hidden="true" />
+            {row.truncated ? "Copy recorded output" : "Copy output"}
+          </Button>
+          <OpenInThread row={row} />
+          <Button
+            variant="ghost"
+            size="icon"
+            className={cn(ICON_BUTTON_CLASS, "[&_[data-icon-root]]:size-4")}
+            aria-label="Close output"
+            onClick={onClose}
+          >
+            <Icon name="X" aria-hidden="true" />
+          </Button>
+        </span>
+      </div>
+      {/* CMD-13: the exact command, whole, wrapped, selectable, to copy. */}
+      <div className="flex shrink-0 items-start gap-2 pb-2 pl-5 pr-2.5">
+        <span
+          aria-hidden="true"
+          className={cn("select-none font-mono text-[12px] leading-[1.55]", SUBTLE)}
+        >
+          $
+        </span>
+        <code
+          data-command=""
+          className="max-h-[30vh] min-w-0 flex-1 cursor-text select-text overflow-y-auto whitespace-pre-wrap break-all font-mono text-[12px] leading-[1.55] text-foreground/[0.88]"
+        >
+          {row.command}
+        </code>
+        <CopyButton label="Copy command" onCopy={() => copy(row.command, "the command")} />
+      </div>
+      <OutputPanel output={output} />
+    </section>
+  );
+}
+
+/** What the output panel says when there is no text to show. */
+function outputNote(output: OutputState): string | null {
+  const notes: Record<string, string> = {
+    loading: "Reading the output…",
+    none: "No output recorded yet.",
+    gone: "This command is no longer in the log.",
+  };
+  if (output.outcome === "error") return `Could not read the output: ${output.message}`;
+  if (output.outcome === "output") return output.text === "" ? "No output recorded." : null;
+  return notes[output.outcome] ?? null;
+}
+
+/** CMD-13: the recorded output, read-only; where bb cut it, the cut says so. */
+function OutputPanel({ output }: { output: OutputState }) {
+  const note = outputNote(output);
+  if (note !== null || output.outcome !== "output") {
+    return (
+      <p
+        role={output.outcome === "error" ? "alert" : undefined}
+        className={cn(
+          "px-5 py-3 text-[12.5px]",
+          output.outcome === "error" ? "text-destructive" : SUBTLE,
+        )}
+      >
+        {note}
+      </p>
+    );
+  }
+  const parts = outputParts(output);
+  return (
+    <pre
+      data-output=""
+      className="mx-3 mb-3 min-h-0 flex-1 overflow-auto whitespace-pre rounded-lg bg-[var(--surface-recessed)] px-3 py-2.5 font-mono text-[12px] leading-[1.55] text-foreground/[0.88] outline-none"
+    >
+      {parts === null ? (
+        output.text
+      ) : (
+        <>
+          {parts.head}
+          <span
+            role="note"
+            data-cut=""
+            className={cn(
+              "my-1 block border-y border-dashed border-foreground/15 py-1 font-sans text-[12px]",
+              SUBTLE,
+            )}
+          >
+            bb cut the output here: {parts.left.toLocaleString()} characters not recorded.
+          </span>
+          {parts.tail}
+        </>
+      )}
+    </pre>
+  );
+}
