@@ -2,7 +2,7 @@
 // environments (SVC-2, SVC-3), who started them (SVC-18), which set they
 // belong to (SVC-25 to SVC-28), and stopping them (SVC-8, SVC-9, SVC-13,
 // SVC-19). Runs in the server entry, on the machine
-// running bb; the page and `bb terminal-hub services` both read it.
+// running bb; the page and `bb undershell services` both read it.
 import { type EnvironmentRecord, environmentInfos } from "./environments";
 import { message } from "./errors";
 import {

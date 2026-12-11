@@ -20,7 +20,7 @@ The plugin's page shows Services as a table, and its title bar shows how many ar
 │  :55400    postgres    ◌ Map all page URLs for the app               5h    ⋯     │
 │  [K] kai-platform  ⑂ bb/engineering-payments-cross-spc-batches-… ──────────────  │
 │  :3164     node        ◌ Worker: payments slice D (settlement batches) 2d  ⋯     │
-│  [T] terminal-hub  ⑂ remote-box ─────────────────────────────────────────────── │
+│  [U] undershell  ⑂ remote-box ───────────────────────────────────────────────── │
 │            Not checked: this environment is on another machine.                  │
 ├──────────────────────────────────────────────────────────────────────────────────┤
 │  :55401  node   PID 48345   Up 5h   ▤ app-kai.log         [↗ Open] [Stop]   ✕    │

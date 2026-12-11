@@ -1,9 +1,6 @@
-# Terminal Hub
+# Undershell
 
-> **Pivoting to Undershell.** This plugin is becoming an audit log of agent
-> shell commands plus the Services view, without the Terminals page. See
-> [docs/PIVOT.md](docs/PIVOT.md). The last Terminal Hub version is tagged
-> `terminal-hub-final`.
+It started as Terminal Hub ([docs/PIVOT.md](docs/PIVOT.md); last version tagged `terminal-hub-final`).
 
 A [BB](https://getbb.app) plugin that lists the servers running in your
 checkouts and worktrees outside bb terminals, such as ones agents started
@@ -21,7 +18,9 @@ npm install
 bb plugin install .
 ```
 
-bb builds the page on install. A **Terminals** entry appears in the rail; it
+Upgrading from Terminal Hub? Run `bb plugin uninstall terminal-hub` first.
+
+bb builds the page on install. An **Undershell** entry appears in the rail; it
 opens the Services view.
 
 ## Use
@@ -29,7 +28,7 @@ opens the Services view.
 ### Services
 
 Agents often start servers detached (`nohup … &`, a database's own daemon) so
-they outlive the session; those never show up as terminals. Open **Terminals**
+they outlive the session; those never show up as terminals. Open **Undershell**
 from the rail to see them (the title bar shows how many run): every process on
 this machine that listens on a TCP port and belongs to one of your
 environments, either because an agent of that
@@ -92,9 +91,9 @@ and to label the detached servers they start with an agent service record.
 Agents and you can list an environment's servers from the command line:
 
 ```sh
-bb terminal-hub services                      # the calling thread's environment
-bb terminal-hub services --environment env_…  # any environment
-bb terminal-hub services --json               # pid, ports, command, startedAt, threadId, logPath, name, set
+bb undershell services                      # the calling thread's environment
+bb undershell services --environment env_…  # any environment
+bb undershell services --json               # pid, ports, command, startedAt, threadId, logPath, name, set
 ```
 
 ## Contributing

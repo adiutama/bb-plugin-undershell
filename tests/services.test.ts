@@ -268,7 +268,7 @@ describe("services: what is listed", () => {
       list.groups.filter((g: any) => g.checked).map((g: any) => [g.projectName, g.environmentName]),
     ).toEqual([
       ["kai-platform", "bb/map-all-page-urls"],
-      ["terminal-hub", "main"],
+      ["undershell", "main"],
     ]);
   });
 

@@ -13,7 +13,7 @@ export function servicesWorld(overrides: Partial<World> = {}): World {
   return world({
     projects: [
       { id: "proj_1", name: "kai-platform" },
-      { id: "proj_2", name: "terminal-hub" },
+      { id: "proj_2", name: "undershell" },
     ],
     environments: [
       {
@@ -199,7 +199,7 @@ export async function startServer(w: World, m: Machine) {
   const bb = fakeSdk(w);
   const fake = fakeHost(m);
   const { bb: api, harness } = createFakePluginHost({
-    pluginId: "terminal-hub",
+    pluginId: "undershell",
     sdk: bb.sdk as any,
   });
   await createPlugin(api, fake.host);

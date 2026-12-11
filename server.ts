@@ -1,7 +1,7 @@
-// Terminal Hub backend entry.
+// Undershell backend entry.
 //
 // The server scans and signals processes for the Services view over plugin
-// RPC, and hosts the `bb terminal-hub` CLI command for agents.
+// RPC, and hosts the `bb undershell` CLI command for agents.
 import { type BbPluginApi, cliCommand, defineCli, PluginCliError } from "@get-bb/plugin-sdk";
 import { nodeProcessHost } from "./lib/process-host";
 import type { ProcessHost } from "./lib/processes";
@@ -39,7 +39,7 @@ export async function createPlugin(bb: BbPluginApi, host: ProcessHost) {
 
   bb.cli.register(
     defineCli({
-      name: "terminal-hub",
+      name: "undershell",
       summary: "List the servers running in an environment, as the Services view shows them",
       commands: {
         services: cliCommand({

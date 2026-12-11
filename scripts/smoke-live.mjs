@@ -3,7 +3,7 @@
 //
 //   npm run test:live -- --environment env_…   (defaults to $BB_ENVIRONMENT_ID)
 //
-// Checks that `bb terminal-hub services` lists the environment, as JSON and
+// Checks that `bb undershell services` lists the environment, as JSON and
 // as text.
 import { execFileSync } from "node:child_process";
 
@@ -27,10 +27,10 @@ function check(ok, label) {
 }
 
 const listing = JSON.parse(
-  bb(["terminal-hub", "services", "--environment", environmentId, "--json"]),
+  bb(["undershell", "services", "--environment", environmentId, "--json"]),
 );
 check(listing.environmentId === environmentId, `JSON lists ${listing.environmentId}`);
 check(Array.isArray(listing.services), `${listing.services?.length ?? "no"} services listed`);
 
-const text = bb(["terminal-hub", "services", "--environment", environmentId]);
+const text = bb(["undershell", "services", "--environment", environmentId]);
 check(text.startsWith(`Services in environment ${environmentId}`), "text output names it");

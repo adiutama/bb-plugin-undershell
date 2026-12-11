@@ -16,12 +16,12 @@ afterEach(async () => {
 
 describe("agent surface: services", () => {
   it("AGENT-9: the skill says to run services before starting a server, and reuse a listed one", async () => {
-    const skill = await readFile("skills/terminal-hub/SKILL.md", "utf8");
+    const skill = await readFile("skills/undershell/SKILL.md", "utf8");
     const section = skill.slice(
       skill.indexOf("## Before starting"),
       skill.indexOf("## Labelling a detached server"),
     );
-    expect(section).toContain("bb terminal-hub services");
+    expect(section).toContain("bb undershell services");
     expect(section).toMatch(
       /If `services` lists a server with the command or port you need, reuse it/,
     );
@@ -135,7 +135,7 @@ describe("agent surface: services", () => {
   });
 
   it("AGENT-10: the skill tells agents that start a detached server to label it with the agent service record", async () => {
-    const skill = await readFile("skills/terminal-hub/SKILL.md", "utf8");
+    const skill = await readFile("skills/undershell/SKILL.md", "utf8");
     const section = skill.slice(skill.indexOf("## Labelling a detached server"));
     expect(section).toContain("agent service record, version 1");
     expect(section).toContain("AGENT_SERVICE_RECORD=");

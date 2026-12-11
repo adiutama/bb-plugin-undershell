@@ -27,7 +27,7 @@ export interface RecordService {
   urls: RecordUrl[];
 }
 
-/** What Terminal Hub shows of a readable record. */
+/** What Undershell shows of a readable record. */
 export interface ServiceRecord {
   id: string | null;
   title: string | null;
