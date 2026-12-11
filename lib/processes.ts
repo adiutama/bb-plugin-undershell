@@ -53,7 +53,7 @@ export interface ProcessHost {
   readTail(
     path: string,
     bytes: number,
-    file: Pick<FileFacts, "dev" | "ino">,
+    file: FileId,
   ): Promise<{ text: string; truncated: boolean }>;
   /** A signal to a PID, or to a process group when `target` is negative. */
   kill(target: number, signal: "SIGTERM" | "SIGKILL"): void;
@@ -94,11 +94,25 @@ export interface BbVariables {
   serviceName: string | null;
 }
 
+/** SVC-5, SVC-33: a file a process has open, by device and inode, as `fstat` gives them. */
+export type FileId = Pick<FileFacts, "dev" | "ino">;
+
+/** `lsof -F ftnDi` output: each PID's working folder, and its log file with that file's id. */
+export interface ProcessFiles {
+  cwd: string | null;
+  /** Standard output, when it is a regular file. */
+  log: string | null;
+  /** SVC-33: the file standard output has open; null when lsof gave no device or inode. */
+  logFile: FileId | null;
+}
+
 export interface Listener extends ProcessInfo {
   ports: number[];
   cwd: string | null;
   /** Standard output, when it is a regular file. */
   logPath: string | null;
+  /** SVC-33: the file the process's standard output has open. */
+  logFile: FileId | null;
   variables: BbVariables | null;
 }
 
@@ -190,29 +204,47 @@ export function protectedPids(
   return pids;
 }
 
-/** `lsof -a -p … -d cwd,1 -F ftn` output: each PID's working folder and log file. */
-export function parseFiles(
-  output: string,
-): Map<number, { cwd: string | null; log: string | null }> {
-  const files = new Map<number, { cwd: string | null; log: string | null }>();
-  let entry: { cwd: string | null; log: string | null } | null = null;
+/** lsof's device number (`0x100000f`) as `fstat` gives it, in decimal; null when unreadable. */
+function deviceOf(value: string): string | null {
+  try {
+    return BigInt(value).toString();
+  } catch {
+    return null;
+  }
+}
+
+/** `lsof -a -p … -d cwd,1 -F ftnDi` output: each PID's working folder and log file. */
+export function parseFiles(output: string): Map<number, ProcessFiles> {
+  const files = new Map<number, ProcessFiles>();
+  let entry: ProcessFiles | null = null;
   let fd = "";
   let type = "";
+  let dev: string | null = null;
+  let ino: string | null = null;
   for (const line of output.split("\n")) {
     const field = line[0];
     const value = line.slice(1);
     if (field === "p") {
-      entry = { cwd: null, log: null };
+      entry = { cwd: null, log: null, logFile: null };
       files.set(Number(value), entry);
     } else if (field === "f") {
       fd = value;
       type = "";
+      dev = null;
+      ino = null;
     } else if (field === "t") {
       type = value;
+    } else if (field === "D") {
+      dev = deviceOf(value);
+    } else if (field === "i") {
+      ino = /^\d+$/.test(value) ? value : null;
     } else if (field === "n" && entry) {
       if (fd === "cwd") entry.cwd = value;
       // SVC-5: only a regular file is a log; a pipe, a TTY, or /dev/null is not.
-      else if (fd === "1" && type === "REG") entry.log = value;
+      else if (fd === "1" && type === "REG") {
+        entry.log = value;
+        entry.logFile = dev !== null && ino !== null ? { dev, ino } : null;
+      }
     }
   }
   return files;
@@ -305,10 +337,10 @@ export async function readVariables(
 export async function readFiles(
   host: ProcessHost,
   pids: readonly number[],
-): Promise<Map<number, { cwd: string | null; log: string | null }>> {
+): Promise<Map<number, ProcessFiles>> {
   if (pids.length === 0) return new Map();
   return parseFiles(
-    await host.exec("lsof", ["-a", "-p", pids.join(","), "-d", "cwd,1", "-F", "ftn"]),
+    await host.exec("lsof", ["-a", "-p", pids.join(","), "-d", "cwd,1", "-F", "ftnDi"]),
   );
 }
 
@@ -343,6 +375,7 @@ export async function scanListeners(host: ProcessHost): Promise<ListenerScan> {
       ports: [...(ports.get(process.pid) ?? [])].sort((a, b) => a - b),
       cwd: files.get(process.pid)?.cwd ?? null,
       logPath: files.get(process.pid)?.log ?? null,
+      logFile: files.get(process.pid)?.logFile ?? null,
       variables: variables.get(process.pid) ?? null,
     })),
   };

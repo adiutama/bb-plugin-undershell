@@ -7,7 +7,7 @@ import {
 import { bbExecutableOf } from "../lib/process-host";
 import { parseFiles, parseListeners, parseProcesses } from "../lib/processes";
 import { LOG_TAIL_BYTES } from "../lib/services";
-import { BB, STARTED_AT } from "./fixtures/fake-host";
+import { BB, machine, STARTED_AT } from "./fixtures/fake-host";
 import {
   disposeServers,
   remoteMachine,
@@ -685,6 +685,67 @@ describe("services: on other hosts", () => {
     ]);
   });
 
+  it("SVC-2, SVC-19: a list whose index arrives after a newer one's never asks the host about the older environments, so Stop's plan follows the newer ones", async () => {
+    const remote = (path: string) => ({
+      id: "env_remote",
+      projectId: "proj_1",
+      name: "remote-box",
+      branchName: null,
+      path,
+      hostId: "host_2",
+      status: "ready",
+    });
+    const w = servicesWorld();
+    w.environments = [remote("/home/me")];
+    const m = machine([
+      // The group's leader, only in the older environment's folder.
+      { pid: 4300, command: "sh run.sh", cwd: "/home/me/lead", env: { HOME: "/home/me" } },
+      {
+        pid: 4375,
+        pgid: 4300,
+        command: "node server.js",
+        cwd: "/home/me/repo",
+        env: { HOME: "/home/me" },
+        ports: [8080],
+      },
+    ]);
+    m.platform = "linux";
+    const server = await startServer(w, servicesMachine(), { hosts: { host_2: m } });
+    // The older list's index is read now and arrives last.
+    const read = server.sdk.environments.list.getMockImplementation()!;
+    let late: Promise<void> | null = null;
+    let release: (() => void) | undefined;
+    server.sdk.environments.list.mockImplementation(async (args) => {
+      const waits = late;
+      const answer = await read(args);
+      if (waits) await waits;
+      return answer;
+    });
+    late = new Promise<void>((resolve) => (release = resolve));
+    const older = server.call("services.list");
+    // Once per project.
+    await vi.waitFor(() => expect(server.sdk.environments.list).toHaveBeenCalledTimes(2));
+    late = null;
+    w.environments = [remote("/home/me/repo")];
+    await server.call("services.list");
+    release?.();
+    await older;
+    const scans = server.harness.experimental_hostRpcCalls.filter(
+      (c) => c.hostId === "host_2" && c.method === "scan",
+    );
+    // Each list scanned; the host was only ever asked about the newer environments.
+    expect(scans.map((c: any) => c.input.environments)).toEqual([
+      [{ id: "env_remote", path: "/home/me/repo" }],
+      [{ id: "env_remote", path: "/home/me/repo" }],
+    ]);
+    expect(await server.call("services.plan", server.id(4375, STARTED_AT, "host_2"))).toEqual({
+      outcome: "ready",
+      scope: "process",
+      target: 4375,
+      commands: ["node server.js"],
+    });
+  });
+
   it("SVC-2, SVC-13: a host that loses its environments while its first scan is on its way is not listed by that scan, nor stopped", async () => {
     const w = servicesWorld();
     let release: (() => void) | undefined;
@@ -1127,12 +1188,13 @@ describe("services: reading lsof and ps", () => {
     ]);
     expect(
       parseFiles(
-        "p33438\nfcwd\ntDIR\nn/pg\nf1\ntREG\nn/pg.log\np48345\nfcwd\ntDIR\nn/wt\nf1\ntCHR\nn/dev/null\n",
+        "p33438\nfcwd\ntDIR\nD0x100000f\ni7\nn/pg\nf1\ntREG\nD0x100000f\ni8\nn/pg.log\np48345\nfcwd\ntDIR\nn/wt\nf1\ntCHR\nD0x3000000\ni9\nn/dev/null\n",
       ),
     ).toEqual(
       new Map([
-        [33438, { cwd: "/pg", log: "/pg.log" }],
-        [48345, { cwd: "/wt", log: null }],
+        // The device as fstat gives it, in decimal.
+        [33438, { cwd: "/pg", log: "/pg.log", logFile: { dev: "16777231", ino: "8" } }],
+        [48345, { cwd: "/wt", log: null, logFile: null }],
       ]),
     );
   });

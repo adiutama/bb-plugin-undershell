@@ -133,11 +133,20 @@ export function orderServices(services: readonly Service[]): Service[] {
 
 type HostResult = { scan: "listed"; services: HostService[] } | { scan: "unavailable" | "failed" };
 
+/** A queued scan whose inputs were no longer the newest index's when its turn came: not sent. */
+type Dropped = { scan: "dropped" };
+
+/** SVC-2: a host's environments in the newest index, and the value scans compare them by. */
+interface HostInputs {
+  key: string;
+  environments: readonly HostEnvironment[];
+}
+
 /** A host's scan, numbered in the order scans start, with the inputs it was sent. */
 interface HostScanRun {
   run: number;
   inputs: string;
-  result: Promise<HostResult>;
+  result: Promise<HostResult | Dropped>;
 }
 
 /** SVC-2: a host's environments, as one value two scans' inputs compare by. */
@@ -168,7 +177,7 @@ export class Services {
    * SVC-2, SVC-13: each host's inputs in the newest index; only a scan sent
    * with them is kept.
    */
-  private inputs = new Map<string, string>();
+  private inputs = new Map<string, HostInputs>();
   /** The list whose index `inputs` comes from; an older index never replaces it. */
   private indexed = 0;
   private lists = 0;
@@ -207,33 +216,32 @@ export class Services {
   async list(only: { environmentId: string } | null = null): Promise<ServicesList> {
     this.lists += 1;
     const order = this.lists;
-    const [index, known] = await Promise.all([
+    const [loaded, known] = await Promise.all([
       this.loadIndex(),
       this.sdk.hosts.list().catch(() => []),
     ]);
-    const environments = environmentsByHost(index);
-    // Every list reads the whole index, the CLI's too.
+    // Every list reads the whole index, the CLI's too. One that arrives after
+    // a newer one answers from the newer one.
     if (order > this.indexed) {
       this.indexed = order;
-      this.index = index;
-      this.adoptInputs(environments);
+      this.index = loaded;
+      this.adoptInputs(environmentsByHost(loaded));
     }
+    const index = this.index ?? loaded;
     let hosts = hostsWithEnvironments(known, index);
     if (only) {
       const hostId = index.environments.find((env) => env.id === only.environmentId)?.hostId;
       hosts = hosts.filter((host) => host.id === hostId);
     }
-    const runs = hosts.map((host) => this.scanHost(host.id, environments.get(host.id) ?? []));
-    const results = await Promise.all(runs.map(({ result }) => result));
+    const scans = await Promise.all(hosts.map((host) => this.scanCurrent(host.id)));
     const byEnvironment = new Map<string, Service[]>();
     const listed: ServiceHost[] = [];
     for (const [at, host] of hosts.entries()) {
-      const result = results[at] ?? { scan: "failed" };
+      const { run, result } = scans[at] ?? { run: null, result: { scan: "failed" } };
       const services =
         result.scan === "listed"
           ? await Promise.all(result.services.map((found) => this.withTitle(host.id, found)))
           : [];
-      const run = runs[at];
       if (run) this.keep(host.id, run, services);
       for (const service of services) {
         const list = byEnvironment.get(service.environmentId) ?? [];
@@ -344,22 +352,39 @@ export class Services {
   }
 
   /**
-   * SVC-11, SVC-12, SVC-31: one host's scan, within its timeout, shared by
-   * the lists that overlap it. A host that failed is not asked again until
-   * its backoff ends.
+   * SVC-2, SVC-11: a scan of the host's environments in the newest index,
+   * asked again when the one waited for was dropped because a newer index
+   * changed them. A host with none left lists nothing.
    */
-  private scanHost(hostId: string, environments: HostEnvironment[]): HostScanRun {
-    const inputs = inputsOf(environments);
+  private async scanCurrent(
+    hostId: string,
+  ): Promise<{ run: HostScanRun | null; result: HostResult }> {
+    for (;;) {
+      const run = this.scanHost(hostId);
+      if (!run) return { run: null, result: { scan: "listed", services: [] } };
+      const result = await run.result;
+      if (result.scan !== "dropped") return { run, result };
+    }
+  }
+
+  /**
+   * SVC-11, SVC-12, SVC-31: one host's scan of its environments in the
+   * newest index, within its timeout, shared by the lists that overlap it.
+   * One for other environments waits for the scan before it, so a host that
+   * failed is not asked again until its backoff ends.
+   */
+  private scanHost(hostId: string): HostScanRun | null {
+    const inputs = this.inputs.get(hostId)?.key;
+    if (inputs === undefined) return null;
     const pending = this.scanning.get(hostId) ?? [];
     const last = pending.at(-1);
     if (last?.inputs === inputs) return last;
     this.runs += 1;
-    // After the one before it, so its backoff holds.
     const before = last?.result ?? Promise.resolve();
     const scan: HostScanRun = {
       run: this.runs,
       inputs,
-      result: before.then(() => this.scanOnce(hostId, environments)),
+      result: before.then(() => this.send(hostId, inputs)),
     };
     this.scanning.set(hostId, [...pending, scan]);
     void scan.result.finally(() => {
@@ -370,12 +395,31 @@ export class Services {
     return scan;
   }
 
-  private async scanOnce(hostId: string, environments: HostEnvironment[]): Promise<HostResult> {
+  /**
+   * SVC-2: the scan, sent only while `inputs` are still the host's in the
+   * newest index, with that index's environments; so the host entry is only
+   * ever asked about current ones.
+   */
+  private send(hostId: string, inputs: string): Promise<HostResult | Dropped> {
+    const current = this.inputs.get(hostId);
+    if (current?.key !== inputs) return Promise.resolve({ scan: "dropped" });
+    return this.scanOnce(hostId, current.environments);
+  }
+
+  private async scanOnce(
+    hostId: string,
+    environments: readonly HostEnvironment[],
+  ): Promise<HostResult> {
     const failure = this.failures.get(hostId);
     if (failure && this.now() < failure.retryAt) return { scan: "failed" };
     let scan: HostScan;
     try {
-      scan = await this.call(hostId, "scan", { environments }, this.scanTimeoutMs);
+      scan = await this.call(
+        hostId,
+        "scan",
+        { environments: [...environments] },
+        this.scanTimeoutMs,
+      );
     } catch {
       const attempts = Math.min((failure?.attempts ?? 0) + 1, 5);
       const wait = Math.min(BACKOFF_MS * 2 ** (attempts - 1), BACKOFF_CAP_MS);
@@ -460,7 +504,7 @@ export class Services {
    * and after the scan already kept; SVC-6: and what stays routed.
    */
   private keep(hostId: string, scan: HostScanRun, services: readonly Service[]): void {
-    if (this.inputs.get(hostId) !== scan.inputs) return;
+    if (this.inputs.get(hostId)?.key !== scan.inputs) return;
     if (scan.run < (this.kept.get(hostId) ?? 0)) return;
     this.kept.set(hostId, scan.run);
     this.latest.set(hostId, new Map(services.map((service) => [service.pid, service])));
@@ -474,10 +518,16 @@ export class Services {
    * nothing stays routed either.
    */
   private adoptInputs(environments: ReadonlyMap<string, readonly HostEnvironment[]>): void {
-    const next = new Map([...environments].map(([hostId, envs]) => [hostId, inputsOf(envs)]));
+    const next = new Map(
+      [...environments].map(([hostId, envs]): [string, HostInputs] => [
+        hostId,
+        { key: inputsOf(envs), environments: envs },
+      ]),
+    );
     const known = new Set([...this.inputs.keys(), ...this.latest.keys(), ...this.opened.keys()]);
     for (const hostId of known) {
-      if (next.has(hostId) && next.get(hostId) === this.inputs.get(hostId)) continue;
+      const key = next.get(hostId)?.key;
+      if (key !== undefined && key === this.inputs.get(hostId)?.key) continue;
       // A scan of it still on its way started before, so it is not kept.
       this.runs += 1;
       this.kept.set(hostId, this.runs);
