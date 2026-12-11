@@ -1,7 +1,8 @@
 // The Services view's server side (ADR 202612111332): which hosts have
 // environments, each scanned by the plugin's host entry there, in parallel
 // with a timeout and a backoff for a host that fails (SVC-11, SVC-31); who
-// started each process (SVC-18); and routing plan, stop, log, connect and
+// started each process (SVC-18) and which bb terminal shows its output
+// (SVC-5); and routing plan, stop, log, connect and
 // open to the host a process runs on. Every check that decides what is read
 // or signalled runs on that host. The page and `bb undershell services` both
 // read it.
@@ -31,7 +32,7 @@ import { portUrl } from "./services-view";
 
 export { LOG_TAIL_BYTES } from "./host-scanner";
 
-/** SVC-18: how long a thread's title is reused before it is fetched again. */
+/** SVC-5, SVC-18: how long a thread's or terminal's title is reused before it is fetched again. */
 const TITLE_TTL_MS = 60_000;
 /** SVC-11: how long a host's scan may take before it counts as failed. */
 export const SCAN_TIMEOUT_MS = 15_000;
@@ -54,6 +55,7 @@ export interface ServicesSdk {
       threadId: string;
     }): Promise<{ title: string | null; titleFallback?: string | null }>;
   };
+  terminals: { get(args: { terminalId: string }): Promise<{ title: string }> };
   system: { config(): Promise<{ primaryHostId: string | null }> };
   hosts: { list(): Promise<{ id: string; name: string }[]> };
 }
@@ -194,6 +196,7 @@ export class Services {
   private index: EnvironmentIndex | null = null;
   private localHostId: Promise<string | null> | null = null;
   private titles = new Map<string, { at: number; title: Promise<string | null> }>();
+  private terminalTitles = new Map<string, { at: number; title: Promise<string | null> }>();
   private readonly now: () => number;
   private readonly scanTimeoutMs: number;
   private readonly callTimeoutMs: number;
@@ -456,13 +459,17 @@ export class Services {
     }
   }
 
-  /** SVC-18: a host's listed process, with where it runs and its thread's title. */
+  /**
+   * SVC-5, SVC-18: a host's listed process, with where it runs, its thread's
+   * title, and its bb terminal's title.
+   */
   private async withTitle(hostId: string, found: HostService): Promise<Service> {
-    return {
-      ...found,
-      hostId,
-      threadTitle: found.threadId ? await this.threadTitle(found.threadId) : null,
-    };
+    const terminalId = found.terminal?.sessionId ?? null;
+    const [threadTitle, terminalTitle] = await Promise.all([
+      found.threadId ? this.threadTitle(found.threadId) : null,
+      terminalId ? this.terminalTitle(terminalId) : null,
+    ]);
+    return { ...found, hostId, threadTitle, terminalTitle };
   }
 
   /** SVC-6: how a host's ports open; another host's tunnel is only looked up while it lists some. */
@@ -607,6 +614,21 @@ export class Services {
       () => null,
     );
     this.titles.set(threadId, { at: this.now(), title });
+    return title;
+  }
+
+  /** SVC-5: the bb terminal's title, or null when bb does not know the terminal. */
+  private terminalTitle(terminalId: string): Promise<string | null> {
+    const cached = this.terminalTitles.get(terminalId);
+    if (cached && this.now() - cached.at < TITLE_TTL_MS) return cached.title;
+    // A lookup that throws at once falls back too.
+    const title = Promise.resolve()
+      .then(() => this.sdk.terminals.get({ terminalId }))
+      .then(
+        (terminal) => terminal.title.trim() || null,
+        () => null,
+      );
+    this.terminalTitles.set(terminalId, { at: this.now(), title });
     return title;
   }
 }

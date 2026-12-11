@@ -122,6 +122,8 @@ describe("agent surface: services", () => {
           name: null,
           set: null,
         },
+        // vite in a bb terminal (SVC-3).
+        expect.objectContaining({ pid: 51000, ports: [5174], logPath: null }),
       ],
     });
   });

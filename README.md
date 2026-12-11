@@ -3,8 +3,8 @@
 It started as Terminal Hub ([docs/PIVOT.md](docs/PIVOT.md); last version tagged `terminal-hub-final`).
 
 A [BB](https://getbb.app) plugin that lists the servers running in your
-checkouts and worktrees outside bb terminals, such as ones agents started
-detached, and lets you stop them. Live terminals stay in bb's own thread
+checkouts and worktrees, whether agents started them detached or they run in a
+terminal, and lets you stop them. Live terminals stay in bb's own thread
 sidebar.
 
 Requires bb 0.46 or later.
@@ -33,9 +33,9 @@ from the rail to see them (the title bar shows how many run): every process,
 on any machine that has environments, that listens on a TCP port and belongs
 to one of your environments, either because an agent of that
 environment started it (bb's `BB_ENVIRONMENT_ID` variable) or because it runs
-inside the environment's folder. Processes with a terminal (a bb terminal,
-Terminal.app, iTerm) are left out, and bb's own processes are never listed or
-stopped.
+inside the environment's folder. Servers running in a terminal (a bb terminal,
+Terminal.app, iTerm) are listed too, with rows like any other; bb's own
+processes are never listed or stopped.
 
 - One flat table, read like a log, newest first: each process's port (a link
   that opens `http://127.0.0.1:<port>`, or on another machine the port through
@@ -55,7 +55,9 @@ stopped.
   uptime, `project › environment`, set, and log file (copy the path from
   there), **Open** and **Stop** buttons, the exact command line (whole, to
   select or copy), and the log itself (the last 64 KB of the file its output goes
-  to), kept at the end as it grows. **×** closes it. For a labelled server,
+  to), kept at the end as it grows. For a server whose output goes to a
+  terminal, it says so instead, with the bb terminal's name when it has one.
+  **×** closes it. For a labelled server,
   a **Connect** section lists its URLs and its set's logins: passwords and
   secrets show as `••••` until you press **Show**, copying gives the full
   value, and only `http(s)` URLs on `127.0.0.1`, `localhost` or `::1` are
@@ -63,7 +65,8 @@ stopped.
 - Stop asks first and says how many processes it signals: a launch such as
   `npm run dev` started in its own process group is stopped as a whole, so a
   watcher cannot restart the server, when every process in it can be told
-  apart; otherwise only the listener. The row then says **Stopping…**; if the
+  apart; otherwise only the listener. A server in a terminal is always stopped
+  alone, so the terminal and its shell stay open. The row then says **Stopping…**; if the
   process is still running 5 seconds later, **Force stop** (on the row and in
   the drawer) sends SIGKILL. Before any signal, the process is checked to
   still be the one listed.

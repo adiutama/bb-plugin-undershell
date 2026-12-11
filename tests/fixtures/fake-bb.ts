@@ -29,6 +29,8 @@ export interface World {
   threads: FakeThread[];
   /** `system.config().primaryHostId`: the host bb runs on; host_1 unless set. */
   localHostId?: string | null;
+  /** bb's terminals, by `BB_TERMINAL_SESSION_ID`; none unless set. */
+  terminals?: { id: string; title: string }[];
   /** `hosts.list()`, in bb's order; host_1 "desk-mac" and host_2 "lima-strata" unless set. */
   hosts?: { id: string; name: string }[];
 }
@@ -71,6 +73,13 @@ export function fakeSdk(w: World) {
       get: vi.fn(async ({ threadId }: { threadId: string }) => {
         const found = w.threads.find((t) => t.id === threadId);
         if (!found) throw Object.assign(new Error("Thread not found"), { status: 404 });
+        return { ...found };
+      }),
+    },
+    terminals: {
+      get: vi.fn(async ({ terminalId }: { terminalId: string }) => {
+        const found = w.terminals?.find((t) => t.id === terminalId);
+        if (!found) throw Object.assign(new Error("Terminal not found"), { status: 404 });
         return { ...found };
       }),
     },
