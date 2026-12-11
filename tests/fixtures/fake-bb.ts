@@ -29,8 +29,8 @@ export interface World {
   threads: FakeThread[];
   /** `system.config().primaryHostId`: the host bb runs on; host_1 unless set. */
   localHostId?: string | null;
-  /** bb's terminals, by `BB_TERMINAL_SESSION_ID`; none unless set. */
-  terminals?: { id: string; title: string }[];
+  /** bb's terminals, by `BB_TERMINAL_SESSION_ID`, with the environment each is in; none unless set. */
+  terminals?: { id: string; title: string; environmentId?: string | null }[];
   /** `hosts.list()`, in bb's order; host_1 "desk-mac" and host_2 "lima-strata" unless set. */
   hosts?: { id: string; name: string }[];
 }
@@ -82,6 +82,9 @@ export function fakeSdk(w: World) {
         if (!found) throw Object.assign(new Error("Terminal not found"), { status: 404 });
         return { ...found };
       }),
+      list: vi.fn(async ({ scope }: { scope: { kind: "environment"; environmentId: string } }) => ({
+        sessions: (w.terminals ?? []).filter((t) => t.environmentId === scope.environmentId),
+      })),
     },
     environments: {
       list: vi.fn(async ({ projectId }: { projectId?: string } = {}) =>
