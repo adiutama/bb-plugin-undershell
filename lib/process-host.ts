@@ -1,7 +1,7 @@
 // The real ProcessHost: `lsof` and `ps` through execFile (argument arrays, no
-// shell), files through node:fs (records opened without following symlinks),
-// signals through process.kill. Only the host entry uses it, on the host it
-// runs on; tests use recorded output instead.
+// shell), files through node:fs (records and logs opened without following
+// symlinks), signals through process.kill. Only the host entry uses it, on the
+// host it runs on; tests use recorded output instead.
 import { execFile } from "node:child_process";
 import type { BigIntStats } from "node:fs";
 import { constants } from "node:fs";
@@ -129,9 +129,19 @@ export function nodeProcessHost(): ProcessHost {
       }
     },
     async readTail(path, bytes) {
-      const handle = await open(path, "r");
+      // SVC-5, SVC-33: the path the scan found may have been replaced since:
+      // never through a symlink, never blocking on a FIFO, only a regular file.
+      const handle = await open(
+        path,
+        constants.O_RDONLY |
+          (constants.O_NOFOLLOW ?? 0) |
+          (constants.O_NONBLOCK ?? 0) |
+          (constants.O_NOCTTY ?? 0),
+      );
       try {
-        const { size } = await handle.stat();
+        const stat = await handle.stat();
+        if (!stat.isFile()) throw new Error(`${path} is not a regular file`);
+        const { size } = stat;
         const start = Math.max(0, size - bytes);
         const buffer = Buffer.alloc(size - start);
         await handle.read(buffer, 0, buffer.length, start);

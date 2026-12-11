@@ -30,6 +30,13 @@ import type {
 /** SVC-5: how much of a log the drawer shows. */
 export const LOG_TAIL_BYTES = 64 * 1024;
 
+/** Whether two scans were asked about the same environments, in the same folders. */
+function sameEnvironments(a: readonly HostEnvironment[], b: readonly HostEnvironment[]): boolean {
+  return (
+    a.length === b.length && a.every((env, at) => env.id === b[at]?.id && env.path === b[at]?.path)
+  );
+}
+
 /** Whether `folder` is `path` or inside it. */
 function within(folder: string, path: string): boolean {
   if (path === "") return false;
@@ -130,9 +137,10 @@ export class HostScanner {
 
   /**
    * SVC-8, SVC-9, SVC-13, SVC-19: re-checks that `pid` was listed in this
-   * host's latest scan and still has the start time listed, then sends
-   * SIGTERM (or SIGKILL with `force`) to its group or to it alone: only when
-   * that is still what `expected` (the plan the user confirmed) says.
+   * host's latest scan (again right before the signal) and still has the
+   * start time listed, then sends SIGTERM (or SIGKILL with `force`) to its
+   * group or to it alone: only when that is still what `expected` (the plan
+   * the user confirmed) says.
    */
   async stop(
     pid: number,
@@ -140,6 +148,7 @@ export class HostScanner {
     force: boolean,
     expected: StopExpectation,
   ): Promise<StopResult> {
+    const asked = this.environments;
     const target = await this.target(pid, startedAt);
     if (target.kind === "changed") return { outcome: "changed" };
     const now = describe(target);
@@ -148,6 +157,12 @@ export class HostScanner {
       now.target !== expected.target ||
       now.count !== expected.count
     ) {
+      return { outcome: "changed" };
+    }
+    // SVC-13: a scan that finished while this was checked decides: the PID
+    // must still be listed, for the same environments, right before the signal.
+    const listed = this.latest.get(pid);
+    if (!listed || listed.startedAt !== startedAt || !sameEnvironments(asked, this.environments)) {
       return { outcome: "changed" };
     }
     const signal = force ? "SIGKILL" : "SIGTERM";

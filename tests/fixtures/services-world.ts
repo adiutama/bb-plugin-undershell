@@ -230,6 +230,10 @@ export interface ServerOptions {
   hosts?: Record<string, HostState>;
   /** `bb.hosts.ensureSharedPortTunnel` by host; host_2 has one unless set. */
   tunnels?: Record<string, { label: string; baseDomain: string }>;
+  /** Replaces `bb.hosts.ensureSharedPortTunnel`, for a lookup that throws or waits. */
+  ensureTunnel?: (hostId: string) => Promise<{ label: string; baseDomain: string }>;
+  /** Awaited before a host entry call is answered, for a call that is still on its way. */
+  beforeCall?: (call: { hostId: string; method: string }) => Promise<void> | undefined;
   now?: () => number;
   scanTimeoutMs?: number;
 }
@@ -264,8 +268,11 @@ export async function startServer(w: World, m: Machine, options: ServerOptions =
     sharedPortTunnelIdentities: options.tunnels ?? {
       host_2: { label: "lima-strata-gate", baseDomain: "getbb.app" },
     },
-    experimental_callHostRpc: (call) => {
+    experimental_callHostRpc: async (call) => {
+      // As the host was when the call was sent.
       const state = stateOf(call.hostId);
+      const entry = typeof state === "string" ? null : harnessFor(call.hostId);
+      await options.beforeCall?.(call);
       if (state === "offline") {
         throw Object.assign(new Error("Host is not connected"), {
           status: 502,
@@ -277,9 +284,10 @@ export async function startServer(w: World, m: Machine, options: ServerOptions =
           call.signal?.addEventListener("abort", () => reject(new Error("cancelled"))),
         );
       }
-      return harnessFor(call.hostId).experimental_call(call.method as any, call.input as any);
+      return entry?.experimental_call(call.method as any, call.input as any);
     },
   });
+  if (options.ensureTunnel) api.hosts.ensureSharedPortTunnel = options.ensureTunnel;
   await createPlugin(api, {
     now: options.now,
     scanTimeoutMs: options.scanTimeoutMs,
