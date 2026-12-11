@@ -32,6 +32,7 @@ import {
 import { Icon } from "@/components/ui/icon";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { useNow } from "@/hooks/useNow";
+import { type TableKeyboard, useTableKeyboard } from "@/hooks/useTableKeyboard";
 import { message } from "@/lib/errors";
 import type {
   Connect,
@@ -231,6 +232,7 @@ export function ServicesView({ store, visible }: { store: ServicesStore; visible
   const refresh = () => store.refresh();
   const now = useNow(30_000);
   const [find, setFind] = useState("");
+  const findRef = useRef<HTMLInputElement>(null);
 
   // SVC-5, SVC-16, SVC-21: the selected row, kept here only; once the process
   // is no longer listed, the drawer shows it as it was.
@@ -341,6 +343,16 @@ export function ServicesView({ store, visible }: { store: ServicesStore; visible
 
   const words = findWords(find);
   const shownRows = filterRows(rows, words);
+  // SVC-34: the same keyboard as Commands (CMD-20).
+  const byKey = new Map(shownRows.map((row) => [serviceKey(row.service), row]));
+  const keyboard = useTableKeyboard({
+    keys: [...byKey.keys()],
+    openKey: selectedKey,
+    onOpen: (key) => setSelected(byKey.get(key) ?? null),
+    onClose: () => setSelected(null),
+    findRef,
+    active: visible,
+  });
   const hosts = list?.hosts ?? [];
   // SVC-32: the one host with environments, named in the title.
   const onlyHost = titleHost(hosts);
@@ -365,6 +377,7 @@ export function ServicesView({ store, visible }: { store: ServicesStore; visible
         now={now}
         stopState={stopState}
         onSelect={setSelected}
+        rowProps={keyboard.rowProps}
         onOpenThread={(threadId) => navigate.toThread(threadId)}
         onStop={(service) => void askStop(service)}
         onForceStop={(service) => void stop(service, true)}
@@ -395,7 +408,11 @@ export function ServicesView({ store, visible }: { store: ServicesStore; visible
 
   return (
     <TooltipProvider delayDuration={300}>
-      <section aria-label="Services" className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+      <section
+        aria-label="Services"
+        {...keyboard.rootProps}
+        className="flex min-h-0 min-w-0 flex-1 flex-col bg-background"
+      >
         <header className={cn(BAND_CLASS, "flex items-center gap-3 pl-5 pr-3")}>
           <h2 className="min-w-0 truncate text-[13px] font-semibold">
             Services
@@ -418,6 +435,7 @@ export function ServicesView({ store, visible }: { store: ServicesStore; visible
             <input
               type="text"
               value={find}
+              ref={findRef}
               onChange={(event) => setFind(event.target.value)}
               placeholder="Find"
               aria-label="Find service"
@@ -520,6 +538,7 @@ function ServicesTable({
   now,
   stopState,
   onSelect,
+  rowProps,
   onOpenThread,
   onStop,
   onForceStop,
@@ -532,6 +551,7 @@ function ServicesTable({
   now: number;
   stopState: (service: Service) => StopState;
   onSelect: (row: ServiceRow) => void;
+  rowProps: TableKeyboard["rowProps"];
   onOpenThread: (threadId: string) => void;
   onStop: (service: Service) => void;
   onForceStop: (service: Service) => void;
@@ -587,6 +607,7 @@ function ServicesTable({
             now={now}
             stop={stopState(row.service)}
             onSelect={onSelect}
+            rowProps={rowProps(serviceKey(row.service))}
             onOpenThread={onOpenThread}
             onStop={onStop}
             onForceStop={onForceStop}
@@ -743,6 +764,7 @@ function ServiceTableRow({
   now,
   stop,
   onSelect,
+  rowProps,
   onOpenThread,
   onStop,
   onForceStop,
@@ -755,6 +777,7 @@ function ServiceTableRow({
   now: number;
   stop: StopState;
   onSelect: (row: ServiceRow) => void;
+  rowProps: ReturnType<TableKeyboard["rowProps"]>;
   onOpenThread: (threadId: string) => void;
   onStop: (service: Service) => void;
   onForceStop: (service: Service) => void;
@@ -763,11 +786,12 @@ function ServiceTableRow({
   const cell = "h-[38px] overflow-hidden text-ellipsis whitespace-nowrap px-[10px] align-middle";
   return (
     <tr
+      {...rowProps}
       data-service-pid={service.pid}
       data-selected={selected ? "" : undefined}
       onClick={() => onSelect(row)}
       className={cn(
-        "group/row cursor-default",
+        "group/row cursor-default outline-none focus-visible:shadow-[inset_0_0_0_1px_var(--ring)]",
         selected ? "bg-foreground/[0.07]" : "hover:bg-foreground/[0.035]",
       )}
     >
