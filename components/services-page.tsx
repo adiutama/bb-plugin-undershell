@@ -409,12 +409,14 @@ export function ServicesView({ store, visible }: { store: ServicesStore; visible
       <EmptyPane icon="Zap" message="Looking for services…" />
     );
   } else if (!list.available) {
-    // SVC-12
+    // SVC-12; SVC-11 too when bb's host is unknown.
     body = (
       <EmptyPane
         icon="Zap"
         message="Service detection is unavailable on this machine: lsof was not found."
-      />
+      >
+        {list.hostKnown ? null : <p>{UNKNOWN_HOST}</p>}
+      </EmptyPane>
     );
   } else if (!list.hostKnown) {
     // SVC-11: no environment was checked, so nothing else is shown.
