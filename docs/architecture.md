@@ -7,7 +7,7 @@ How the code is laid out and how data moves through it. The behaviour lives in
 
 | File | Runs in | Does |
 | --- | --- | --- |
-| `server.ts` | bb server | Scans and signals processes for the Services view over plugin RPC; registers the `bb undershell` CLI. |
+| `server.ts` | bb server | Scans and signals processes for the Services view and keeps the Commands view's index, both over plugin RPC; registers the `bb undershell` CLI. |
 | `app.tsx` | bb app (browser) | Registers the `navPanel` whose page is the Services view, with the services count as its `headerContent` (ADR 202612110819). |
 | `skills/undershell/SKILL.md` | agent threads | Tells agents to check `services` before starting a server and to label detached ones. |
 
@@ -81,3 +81,44 @@ useRpc().call ──► server.ts (bb.rpc) ──► lib/services.ts ──► l
 | `components/dialogs.tsx` | The Stop confirmation (SVC-8). |
 | `components/empty-pane.tsx` | The pane with nothing to show. |
 | `components/ui/tooltip.tsx` | The program's full command line on hover (SVC-24). |
+
+## Commands view
+
+```
+page (Commands view shown)
+  └─ every ~1 s: commands.sync({since, cursor}) ─► server.ts ─► lib/commands.ts
+                                                                 ├─ threads.list (archived + hidden), projects, environments
+                                                                 ├─ dirty threads ◄── realtime thread:changed
+                                                                 ├─ threads.events.list, 6 threads at a time
+                                                                 │    └─ lib/commands-item.ts (pure)
+                                                                 └─ data.db: command_threads, command_rows
+  └─ drawer: commands.output({threadId, itemId}) ─► threads.events.list at the completion's seq
+```
+
+- bb has no query across threads, so `lib/commands.ts` lists every thread
+  (CMD-3), then reads each one's `item/started`, `item/completed` and
+  `client/turn/requested` events. The first read of a thread goes newest first
+  until the turn request older than the window's start (CMD-15), so every
+  command read also has its message (CMD-6); later reads go after the newest
+  seq read (CMD-16). Threads not updated since the window's start are skipped:
+  a thread's `updatedAt` is never earlier than its last event.
+- The plugin's SQLite (`bb.storage.database()`) holds, per thread, the
+  cursors (newest seq, oldest seq and the time reached, whether read to its
+  first event, its last message and turn request) and, per command, what the
+  row needs, never its output: outputs reach 250 KB, so the drawer reads one
+  with `commands.output`. A thread bb no longer lists is deleted with its rows.
+- bb's `thread:changed` only marks a thread dirty (and the thread list stale
+  for status, title, archive and environment changes). Threads are read only
+  within 5 s of a `commands.sync`, so nothing is read while no page shows the
+  view (CMD-17).
+- Every row and thread view gets a rev when written or changed; the cursor
+  holds the last revs the page has, so each answer carries only changes. A
+  thread whose turn ends or whose environment path changes gets its rows'
+  revs bumped, since their Exit (CMD-7) or folder (CMD-9) reads differently.
+  A cursor from another window or another server run starts over (`reset`).
+
+| File | Role |
+| --- | --- |
+| `lib/commands-contract.ts` | The RPC methods (`commands.sync`, `.retry`, `.output`), their schemas, and the window length; the page imports only its types. |
+| `lib/commands-item.ts` | Pure: which events are commands and messages (CMD-2), folding events into command records with their message (CMD-6), unwrapping (CMD-5), outcome (CMD-7), folder (CMD-9), duration (CMD-13). |
+| `lib/commands.ts` | The index: thread list and scope, dirty set, reading queue and concurrency, SQLite cursors and rows, deltas, progress and retry (CMD-19), output. |

@@ -1,0 +1,573 @@
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  type CommandRecord,
+  commandDuration,
+  commandFolder,
+  commandOutcome,
+  unwrapCommand,
+} from "../lib/commands-item";
+import {
+  commandsWorld,
+  completed,
+  DAY,
+  disposeCommands,
+  NOW,
+  Page,
+  ran,
+  request,
+  SINCE,
+  said,
+  startCommands,
+  started,
+} from "./fixtures/commands-world";
+import { thread } from "./fixtures/fake-bb";
+
+afterEach(disposeCommands);
+
+const T = NOW - 60 * 60 * 1000;
+
+/** The `threads.events.list` calls made for a thread. */
+const readsOf = (sdk: any, threadId: string) =>
+  sdk.threads.events.list.mock.calls
+    .map(([args]: any[]) => args)
+    .filter((args: any) => args.threadId === threadId);
+
+const record = (overrides: Partial<CommandRecord>): CommandRecord => ({
+  itemId: "i1",
+  startedSeq: 10,
+  startedAt: T,
+  completedSeq: 11,
+  completedAt: T + 4200,
+  command: "npm test",
+  cwd: "",
+  status: "completed",
+  approvalStatus: null,
+  exitCode: 0,
+  durationMs: null,
+  messageSeq: 9,
+  truncated: false,
+  ...overrides,
+});
+
+describe("commands: what is listed", () => {
+  it("CMD-2: lists commandExecution items only, never file edits, tool or MCP calls, or messages", async () => {
+    const w = commandsWorld();
+    const item = (seq: number, type: string) => ({
+      seq,
+      createdAt: T + seq,
+      type: "item/completed",
+      data: { item: { type, id: `x-${seq}`, command: "not a command" } },
+    });
+    w.events = {
+      thr_1: [
+        request(1, T),
+        item(2, "fileChange"),
+        item(3, "toolCall"),
+        item(4, "mcpToolCall"),
+        said(5, T + 5),
+        ...ran(6, T + 6, { id: "c1", command: "ls", exitCode: 0 }),
+      ],
+    };
+    const { page } = await startCommands(w);
+    const view = page();
+    await view.settle();
+    expect(view.list().map((row) => row.itemId)).toEqual(["c1"]);
+  });
+
+  it("CMD-3: reads every thread bb lists, archived and hidden ones and those on another machine", async () => {
+    const w = commandsWorld({
+      threads: [
+        thread({ id: "thr_live", updatedAt: NOW - 1000 }),
+        thread({ id: "thr_archived", archivedAt: NOW - 500, updatedAt: NOW - 400 }),
+        thread({ id: "thr_side", visibility: "hidden", updatedAt: NOW - 300 }),
+        thread({
+          id: "thr_remote",
+          environmentId: "env_remote",
+          projectId: "proj_2",
+          updatedAt: NOW - 200,
+        }),
+      ],
+    });
+    w.events = Object.fromEntries(
+      w.threads.map((t) => [
+        t.id,
+        [request(1, T), ...ran(2, T + 1, { id: t.id, command: "ls", exitCode: 0 })],
+      ]),
+    );
+    const { page, sdk } = await startCommands(w);
+    const view = page();
+    await view.settle();
+    expect(
+      view
+        .list()
+        .map((row) => row.threadId)
+        .sort(),
+    ).toEqual(["thr_archived", "thr_live", "thr_remote", "thr_side"]);
+    expect(view.threads.get("thr_archived")).toMatchObject({ archived: true, hidden: false });
+    expect(view.threads.get("thr_side")).toMatchObject({ archived: false, hidden: true });
+    expect(view.threads.get("thr_remote")).toMatchObject({
+      projectName: "undershell",
+      environmentName: "bb/fold-rows",
+      hostId: "host_2",
+    });
+    const asked = sdk.threads.list.mock.calls.map(([args]: any[]) => args);
+    expect(asked).toContainEqual(expect.objectContaining({ includeHidden: true }));
+    expect(asked).toContainEqual(expect.objectContaining({ includeHidden: true, archived: true }));
+  });
+
+  it("CMD-3: pages through the thread list past its page size", async () => {
+    const threads = Array.from({ length: 501 }, (_, i) =>
+      thread({ id: `thr_${i}`, updatedAt: SINCE - DAY }),
+    );
+    threads[500] = thread({ id: "thr_500", updatedAt: NOW - 1000 });
+    const w = commandsWorld({ threads });
+    w.events = { thr_500: [request(1, T), ...ran(2, T, { id: "c", command: "ls", exitCode: 0 })] };
+    const { page } = await startCommands(w);
+    const view = page();
+    await view.settle();
+    expect(view.list().map((row) => row.threadId)).toEqual(["thr_500"]);
+  });
+});
+
+describe("commands: how a command reads", () => {
+  it("CMD-5: unwraps `<shell> -lc '<command>'`, quotes and all, and leaves anything else as recorded", () => {
+    expect(unwrapCommand("/bin/zsh -lc 'npm run check'")).toBe("npm run check");
+    expect(unwrapCommand("/bin/bash -lc 'echo '\\''hi there'\\'' | wc -c'")).toBe(
+      "echo 'hi there' | wc -c",
+    );
+    expect(unwrapCommand("/bin/zsh -lc 'line one\nline two'")).toBe("line one\nline two");
+    expect(unwrapCommand("bash -lc 'ls'")).toBe("ls");
+    // Not one single-quoted word: shown as recorded.
+    expect(unwrapCommand("/bin/zsh -lc 'ls' extra")).toBe("/bin/zsh -lc 'ls' extra");
+    expect(unwrapCommand("/bin/zsh -lc ls")).toBe("/bin/zsh -lc ls");
+    expect(unwrapCommand("npm test -- -lc 'x'")).toBe("npm test -- -lc 'x'");
+    expect(unwrapCommand("git status")).toBe("git status");
+  });
+
+  it("CMD-5, CMD-21: rows carry the unwrapped command, nothing masked", async () => {
+    const w = commandsWorld();
+    const secret = "curl -H 'Authorization: Bearer sk-live-123' https://api.example.com";
+    w.events = {
+      thr_1: [
+        request(1, T),
+        ...ran(2, T + 1, { id: "codex", command: "/bin/zsh -lc 'npm run check'", exitCode: 0 }),
+        ...ran(4, T + 2, { id: "token", command: secret, exitCode: 0 }),
+      ],
+    };
+    const { page } = await startCommands(w);
+    const view = page();
+    await view.settle();
+    expect(view.row("codex").command).toBe("npm run check");
+    expect(view.row("token").command).toBe(secret);
+  });
+
+  it("CMD-6: a command's message is the agent's last message before it, else the turn's request", async () => {
+    const w = commandsWorld();
+    w.events = {
+      thr_1: [
+        request(1, T),
+        ...ran(2, T + 1, { id: "first", command: "ls", exitCode: 0 }),
+        said(4, T + 2),
+        ...ran(5, T + 3, { id: "second", command: "pwd", exitCode: 0 }),
+      ],
+    };
+    const { page, emit } = await startCommands(w);
+    const view = page();
+    await view.settle();
+    expect(view.row("first").messageSeq).toBe(1);
+    expect(view.row("second").messageSeq).toBe(4);
+    // Read later, after the newest seq read: the message comes from what was read before.
+    w.events.thr_1?.push(...ran(7, T + 4, { id: "third", command: "date", exitCode: 0 }));
+    emit("thread:changed", { entity: "thread", id: "thr_1", changes: ["events-appended"] });
+    await view.settle();
+    expect(view.row("third").messageSeq).toBe(4);
+    expect(view.row("third").seq).toBe(7);
+  });
+
+  it("CMD-7: the outcome is the exit code, else running, no result recorded, denied, or the status", () => {
+    const idle = { turnActive: false, lastRequestSeq: 1 };
+    const active = { turnActive: true, lastRequestSeq: 1 };
+    const unfinished = record({ completedSeq: null, completedAt: null, exitCode: null });
+    expect(commandOutcome(record({ exitCode: 1 }), idle)).toEqual({ kind: "exit", code: 1 });
+    expect(commandOutcome(unfinished, active)).toEqual({ kind: "running" });
+    expect(commandOutcome(unfinished, idle)).toEqual({ kind: "no-result" });
+    // Its turn is over once a later turn started, even while that one runs.
+    expect(commandOutcome(unfinished, { turnActive: true, lastRequestSeq: 20 })).toEqual({
+      kind: "no-result",
+    });
+    const noExit = { exitCode: null, status: "interrupted" };
+    expect(commandOutcome(record({ ...noExit, approvalStatus: "denied" }), idle)).toEqual({
+      kind: "denied",
+    });
+    expect(commandOutcome(record(noExit), idle)).toEqual({
+      kind: "status",
+      status: "interrupted",
+    });
+  });
+
+  it("CMD-7: a running command shows no result recorded once its thread's turn ends", async () => {
+    const w = commandsWorld({
+      threads: [thread({ id: "thr_1", status: "active", updatedAt: NOW - 1000 })],
+    });
+    w.events = {
+      thr_1: [
+        request(1, T),
+        ...ran(2, T + 1, { id: "done", command: "ls", exitCode: 2 }),
+        started(4, T + 2, { id: "dev", command: "npm run dev" }),
+      ],
+    };
+    const { page, emit } = await startCommands(w);
+    const view = page();
+    await view.settle();
+    expect(view.row("done").outcome).toEqual({ kind: "exit", code: 2 });
+    expect(view.row("dev").outcome).toEqual({ kind: "running" });
+    expect(view.threads.get("thr_1").turnActive).toBe(true);
+    const [t] = w.threads;
+    if (t) t.status = "idle";
+    emit("thread:changed", { entity: "thread", id: "thr_1", changes: ["status-changed"] });
+    await view.settle();
+    await view.settle();
+    expect(view.row("dev").outcome).toEqual({ kind: "no-result" });
+  });
+
+  it("CMD-7: a denied command with no exit code shows denied", async () => {
+    const w = commandsWorld();
+    const denied = {
+      id: "rm",
+      command: "rm -rf /tmp/x",
+      status: "interrupted",
+      approvalStatus: "denied",
+    };
+    w.events = { thr_1: [request(1, T), started(2, T, denied), completed(3, T, denied)] };
+    const { page } = await startCommands(w);
+    const view = page();
+    await view.settle();
+    expect(view.row("rm").outcome).toEqual({ kind: "denied" });
+  });
+
+  it("CMD-9: the folder is the cwd, else the environment's path, else unknown", async () => {
+    expect(commandFolder("/repo/apps", "/repo")).toBe("/repo/apps");
+    expect(commandFolder("", "/repo")).toBe("/repo");
+    expect(commandFolder("", null)).toBeNull();
+    const w = commandsWorld({
+      threads: [
+        thread({ id: "thr_1", updatedAt: NOW - 1000 }),
+        thread({ id: "thr_gone", environmentId: "env_removed", updatedAt: NOW - 1000 }),
+      ],
+    });
+    w.events = {
+      thr_1: [
+        request(1, T),
+        ...ran(2, T, { id: "codex", command: "ls", cwd: "/Users/me/kai/apps", exitCode: 0 }),
+        ...ran(4, T, { id: "claude", command: "ls", exitCode: 0 }),
+      ],
+      thr_gone: [request(1, T), ...ran(2, T, { id: "lost", command: "ls", exitCode: 0 })],
+    };
+    const { page } = await startCommands(w);
+    const view = page();
+    await view.settle();
+    expect(view.row("codex").folder).toBe("/Users/me/kai/apps");
+    expect(view.row("claude").folder).toBe("/Users/me/kai");
+    expect(view.row("lost").folder).toBeNull();
+  });
+
+  it("CMD-13: the duration is durationMs when recorded, else from start to completion", () => {
+    expect(commandDuration(record({ durationMs: 0 }))).toBe(0);
+    expect(commandDuration(record({ durationMs: null }))).toBe(4200);
+    expect(commandDuration(record({ completedAt: null, completedSeq: null }))).toBeNull();
+  });
+
+  it("CMD-13: rows carry no output; the drawer reads one command's output, with where bb cut it", async () => {
+    const w = commandsWorld();
+    const truncation = {
+      aggregatedOutput: {
+        originalLength: 9000,
+        retainedHeadLength: 2048,
+        retainedTailLength: 2048,
+        truncatedAt: 2048,
+      },
+    };
+    w.events = {
+      thr_1: [
+        request(1, T),
+        ...ran(2, T, {
+          id: "big",
+          command: "npm test",
+          exitCode: 1,
+          durationMs: 3100,
+          aggregatedOutput: "FAIL cost-sheet.test.ts",
+          truncation,
+        }),
+        ...ran(4, T, { id: "small", command: "ls", exitCode: 0, aggregatedOutput: "a\nb" }),
+        started(6, T, { id: "dev", command: "npm run dev" }),
+      ],
+    };
+    const { page, call } = await startCommands(w);
+    const view = page();
+    await view.settle();
+    expect(view.row("big")).toMatchObject({ durationMs: 3100, truncated: true });
+    expect(view.row("small")).toMatchObject({ durationMs: 1000, truncated: false });
+    expect(JSON.stringify(view.last.rows)).not.toContain("FAIL cost-sheet");
+    expect(await call("commands.output", { threadId: "thr_1", itemId: "big" })).toEqual({
+      outcome: "output",
+      text: "FAIL cost-sheet.test.ts",
+      truncation: truncation.aggregatedOutput,
+    });
+    expect(await call("commands.output", { threadId: "thr_1", itemId: "small" })).toEqual({
+      outcome: "output",
+      text: "a\nb",
+      truncation: null,
+    });
+    expect(await call("commands.output", { threadId: "thr_1", itemId: "dev" })).toEqual({
+      outcome: "none",
+    });
+    expect(await call("commands.output", { threadId: "thr_9", itemId: "x" })).toEqual({
+      outcome: "gone",
+    });
+  });
+});
+
+describe("commands: reading threads", () => {
+  it("CMD-15: the first load reads the last 7 days, stopping at the turn before the window", async () => {
+    const w = commandsWorld();
+    const old = NOW - 9 * DAY;
+    w.events = {
+      thr_1: [
+        request(1, old - DAY),
+        ...ran(2, old - DAY, { id: "ancient", command: "ls", exitCode: 0 }),
+        request(4, old),
+        ...ran(5, old, { id: "old", command: "ls", exitCode: 0 }),
+        request(7, NOW - 2 * DAY),
+        ...ran(8, NOW - 2 * DAY, { id: "recent", command: "ls", exitCode: 0 }),
+      ],
+    };
+    const { page, sdk } = await startCommands(w, { pageSize: 2 });
+    const view = page();
+    const answer = await view.settle();
+    expect(view.list().map((row) => row.itemId)).toEqual(["recent"]);
+    // Newest first, and never further back than the turn that began before the window.
+    const reads = readsOf(sdk, "thr_1");
+    expect(reads.every((args: any) => args.order === "desc")).toBe(true);
+    expect(reads.map((args: any) => args.beforeSeq)).toEqual([undefined, "8", "6"]);
+    expect(answer.progress).toMatchObject({ total: 1, read: 1, failed: [], reading: false });
+    expect(answer.earliest).toBe(NOW - DAY);
+  });
+
+  it("CMD-15: skips threads not updated in the window, and reads the newest threads first", async () => {
+    const w = commandsWorld({
+      threads: [
+        thread({ id: "thr_stale", updatedAt: SINCE - 1 }),
+        thread({ id: "thr_older", updatedAt: NOW - 2 * DAY }),
+        thread({ id: "thr_newest", updatedAt: NOW - 1000 }),
+        thread({ id: "thr_middle", updatedAt: NOW - DAY }),
+      ],
+    });
+    const { page, sdk } = await startCommands(w, { concurrency: 1 });
+    const view = page();
+    const answer = await view.settle();
+    const order = sdk.threads.events.list.mock.calls.map(([args]: any[]) => args.threadId);
+    expect(order).toEqual(["thr_newest", "thr_middle", "thr_older"]);
+    expect(answer.progress.total).toBe(3);
+    expect([...view.threads.keys()].sort()).toEqual(["thr_middle", "thr_newest", "thr_older"]);
+  });
+
+  it("CMD-15: Load older reads the 7 days before the oldest shown", async () => {
+    const w = commandsWorld();
+    w.events = {
+      thr_1: [
+        request(1, NOW - 10 * DAY),
+        ...ran(2, NOW - 10 * DAY, { id: "older", command: "ls", exitCode: 0 }),
+        request(4, NOW - 2 * DAY),
+        ...ran(5, NOW - 2 * DAY, { id: "recent", command: "ls", exitCode: 0 }),
+      ],
+    };
+    const { call } = await startCommands(w);
+    const view = new Page(call);
+    await view.settle();
+    expect(view.list().map((row) => row.itemId)).toEqual(["recent"]);
+    view.since = (view.list().at(-1)?.createdAt ?? NOW) - 7 * DAY - 2 * DAY;
+    const answer = await view.settle();
+    expect(view.list().map((row) => row.itemId)).toEqual(["recent", "older"]);
+    expect(answer.progress).toMatchObject({ total: 1, read: 1 });
+  });
+
+  it("CMD-15: a large load arrives over several answers, the rows found so far first", async () => {
+    const w = commandsWorld();
+    w.events = {
+      thr_1: [
+        request(1, T),
+        ...[2, 4, 6, 8, 10].flatMap((seq) =>
+          ran(seq, T + seq, { id: `c${seq}`, command: "ls", exitCode: 0 }),
+        ),
+      ],
+    };
+    const { page } = await startCommands(w, { rowsPerSync: 2 });
+    const view = page();
+    const first = await view.sync();
+    expect(first).toMatchObject({ reset: true, more: true });
+    expect(first.rows).toHaveLength(2);
+    const second = await view.sync();
+    expect(second).toMatchObject({ reset: false, more: true });
+    await view.settle();
+    expect(view.list().map((row) => row.itemId)).toEqual(["c10", "c8", "c6", "c4", "c2"]);
+  });
+
+  it("CMD-16: later reads start after the newest seq read, across restarts", async () => {
+    const w = commandsWorld();
+    w.events = { thr_1: [request(1, T), ...ran(2, T, { id: "a", command: "ls", exitCode: 0 })] };
+    const server = await startCommands(w);
+    await server.page().settle();
+    w.events.thr_1?.push(...ran(4, T + 10, { id: "b", command: "pwd", exitCode: 0 }));
+    const [t] = w.threads;
+    if (t) t.updatedAt = NOW;
+    const call = await server.restart();
+    server.sdk.threads.events.list.mockClear();
+    const view = new Page(call);
+    await view.settle();
+    expect(view.list().map((row) => row.itemId)).toEqual(["b", "a"]);
+    const reads = readsOf(server.sdk, "thr_1");
+    expect(reads).toEqual([expect.objectContaining({ order: "asc", afterSeq: "3" })]);
+  });
+
+  it("CMD-16: a thread bb no longer lists is dropped with its rows", async () => {
+    const w = commandsWorld({
+      threads: [
+        thread({ id: "thr_1", updatedAt: NOW - 1000 }),
+        thread({ id: "thr_2", updatedAt: NOW - 1000 }),
+      ],
+    });
+    w.events = {
+      thr_1: [request(1, T), ...ran(2, T, { id: "a", command: "ls", exitCode: 0 })],
+      thr_2: [request(1, T), ...ran(2, T, { id: "b", command: "ls", exitCode: 0 })],
+    };
+    const { page, emit, call } = await startCommands(w);
+    const view = page();
+    await view.settle();
+    w.threads = w.threads.filter((t) => t.id !== "thr_2");
+    emit("thread:changed", { entity: "thread", id: "thr_2", changes: ["thread-deleted"] });
+    await view.settle();
+    await view.settle();
+    expect(view.last.removedThreadIds).toEqual(["thr_2"]);
+    expect(view.list().map((row) => row.itemId)).toEqual(["a"]);
+    expect([...view.threads.keys()]).toEqual(["thr_1"]);
+    // Gone from the index too: a new page gets only thr_1's rows.
+    const fresh = new Page(call);
+    await fresh.settle();
+    expect(fresh.list().map((row) => row.itemId)).toEqual(["a"]);
+    expect(await call("commands.output", { threadId: "thr_2", itemId: "b" })).toEqual({
+      outcome: "gone",
+    });
+  });
+
+  it("CMD-17: a thread bb reports changed is read again at the next sync, and only new rows are sent", async () => {
+    const w = commandsWorld();
+    w.events = { thr_1: [request(1, T), ...ran(2, T, { id: "a", command: "ls", exitCode: 0 })] };
+    const { page, emit, sdk } = await startCommands(w);
+    const view = page();
+    await view.settle();
+    w.events.thr_1?.push(...ran(4, T + 10, { id: "b", command: "pwd", exitCode: 0 }));
+    sdk.threads.events.list.mockClear();
+    emit("thread:changed", {
+      entity: "thread",
+      id: "thr_1",
+      changes: ["events-appended"],
+      metadata: { eventTypes: ["item/completed"] },
+    });
+    await view.sync();
+    await view.settle();
+    expect(readsOf(sdk, "thr_1")).toEqual([expect.objectContaining({ afterSeq: "3" })]);
+    expect(view.list().map((row) => row.itemId)).toEqual(["b", "a"]);
+    // Nothing changed since: an empty answer.
+    const quiet = await view.sync();
+    expect(quiet).toMatchObject({ reset: false, rows: [], threads: [], removedThreadIds: [] });
+  });
+
+  it("CMD-17: only events a command or message can come from mark a thread changed", async () => {
+    const w = commandsWorld();
+    const { page, emit, sdk } = await startCommands(w);
+    const view = page();
+    await view.settle();
+    sdk.threads.events.list.mockClear();
+    emit("thread:changed", {
+      entity: "thread",
+      id: "thr_1",
+      changes: ["events-appended"],
+      metadata: { eventTypes: ["item/agentMessage/delta"] },
+    });
+    await view.settle();
+    expect(readsOf(sdk, "thr_1")).toEqual([]);
+  });
+
+  it("CMD-17: nothing is read while no page calls", async () => {
+    const w = commandsWorld();
+    const { page, emit, sdk, clock } = await startCommands(w);
+    const view = page();
+    await view.settle();
+    sdk.threads.events.list.mockClear();
+    sdk.threads.list.mockClear();
+    clock.now += 60_000;
+    emit("thread:changed", { entity: "thread", id: "thr_1", changes: ["events-appended"] });
+    emit("thread:changed", { entity: "thread", id: "thr_1", changes: ["title-changed"] });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(sdk.threads.events.list).not.toHaveBeenCalled();
+    expect(sdk.threads.list).not.toHaveBeenCalled();
+  });
+
+  it("CMD-17: reads at most 6 threads at a time", async () => {
+    const threads = Array.from({ length: 20 }, (_, i) =>
+      thread({ id: `thr_${i}`, updatedAt: NOW - i }),
+    );
+    const w = commandsWorld({ threads });
+    const { page, sdk } = await startCommands(w);
+    let open = 0;
+    let most = 0;
+    const list = sdk.threads.events.list.getMockImplementation();
+    sdk.threads.events.list.mockImplementation(async (args: any) => {
+      open++;
+      most = Math.max(most, open);
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      open--;
+      return list?.(args) ?? [];
+    });
+    const view = page();
+    const answer = await view.settle();
+    expect(answer.progress).toMatchObject({ total: 20, read: 20 });
+    expect(most).toBe(6);
+  });
+
+  it("CMD-19: reports progress, keeps the rows found when a thread fails, and Retry reads it again", async () => {
+    const w = commandsWorld({
+      threads: [
+        thread({ id: "thr_ok", updatedAt: NOW - 1000 }),
+        thread({ id: "thr_bad", updatedAt: NOW - 2000 }),
+      ],
+    });
+    w.events = {
+      thr_ok: [request(1, T), ...ran(2, T, { id: "a", command: "ls", exitCode: 0 })],
+      thr_bad: [request(1, T), ...ran(2, T, { id: "b", command: "ls", exitCode: 0 })],
+    };
+    const { page, sdk, call } = await startCommands(w);
+    const list = sdk.threads.events.list.getMockImplementation();
+    let failing = true;
+    sdk.threads.events.list.mockImplementation(async (args: any) => {
+      if (failing && args.threadId === "thr_bad") throw new Error("bb is busy");
+      return list?.(args) ?? [];
+    });
+    const view = page();
+    const answer = await view.settle();
+    expect(answer.progress).toEqual({ total: 2, read: 1, failed: ["thr_bad"], reading: false });
+    expect(view.threads.get("thr_bad").read).toBe("failed");
+    expect(view.list().map((row) => row.itemId)).toEqual(["a"]);
+    failing = false;
+    expect(await call("commands.retry")).toBeNull();
+    const after = await view.settle();
+    expect(after.progress).toEqual({ total: 2, read: 2, failed: [], reading: false });
+    expect(
+      view
+        .list()
+        .map((row) => row.itemId)
+        .sort(),
+    ).toEqual(["a", "b"]);
+    expect(view.threads.get("thr_bad").read).toBe("read");
+  });
+});
