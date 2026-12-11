@@ -41,8 +41,8 @@ import {
 import type { CommandsStore } from "@/lib/commands-store";
 import {
   commandPlace,
+  commandsBody,
   EVERYWHERE,
-  emptyMessage,
   exitLabel,
   findWords,
   formatDuration,
@@ -50,10 +50,8 @@ import {
   fullTime,
   messageMention,
   type Narrowing,
-  narrowRows,
   outputParts,
   rowKey,
-  scopeThreads,
   type Where,
   type WhereProject,
   whereLabel,
@@ -213,7 +211,8 @@ export function CommandsView({ store, visible }: { store: CommandsStore; visible
   const selected = removed ? null : (selection?.row ?? null);
 
   const narrowing: Narrowing = { where, failed, running, threadId, words: findWords(find) };
-  const shownRows = narrowRows(rows, threads, narrowing);
+  const body = commandsBody(snapshot, narrowing, find);
+  const shownRows = body.rows;
   const projects = whereProjects(threads.values());
   const selectedKey = selected ? rowKey(selected) : null;
   // A row changes in place (CMD-7, CMD-9) and remains selected while a reset loads.
@@ -243,22 +242,6 @@ export function CommandsView({ store, visible }: { store: CommandsStore; visible
   const loadOlder = canLoadOlder
     ? () => store.loadOlder((oldest ?? Date.now()) - COMMANDS_WINDOW_MS)
     : null;
-
-  const emptyTable = shownRows.length === 0;
-  const scope = emptyTable ? scopeThreads(threads.values(), narrowing) : [];
-  const missingThreadInfo = emptyTable && rows.some((row) => !threads.has(row.threadId));
-  // A failed thread with no metadata may be in any scope (CMD-19).
-  const failedUnknown = progress?.failed.some((id) => !threads.has(id)) ?? false;
-  const pendingInScope = scope.some((thread) => thread.pending);
-  const completeAnswer =
-    progress !== null &&
-    snapshot.error === null &&
-    snapshot.failure === null &&
-    !snapshot.holdingReset &&
-    !missingThreadInfo &&
-    !failedUnknown;
-  const loadingWindow = snapshot.holdingReset || (progress?.reading ?? true);
-  const empty = emptyTable && completeAnswer ? emptyMessage(scope, narrowing, find) : null;
 
   return (
     <TooltipProvider delayDuration={300}>
@@ -293,7 +276,7 @@ export function CommandsView({ store, visible }: { store: CommandsStore; visible
           <StatusLine
             progress={progress}
             hasRows={rows.length > 0}
-            pending={snapshot.holdingReset || pendingInScope || missingThreadInfo}
+            pending={body.checking}
             onRetry={retry}
           />
           <label
@@ -341,17 +324,10 @@ export function CommandsView({ store, visible }: { store: CommandsStore; visible
               onSelect={setSelected}
               onShowThread={setThreadId}
               loadOlder={loadOlder}
-              loading={loadingWindow}
+              loading={body.loading}
             />
           ) : (
-            <EmptyBody
-              message={empty}
-              loadOlder={
-                !loadingWindow && (empty !== null || (completeAnswer && pendingInScope))
-                  ? loadOlder
-                  : null
-              }
-            />
+            <EmptyBody message={body.message} loadOlder={body.offerOlder ? loadOlder : null} />
           )}
         </div>
         {current ? (
