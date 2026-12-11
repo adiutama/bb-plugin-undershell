@@ -54,6 +54,22 @@ function applyAnswer(
   return { rows, threads };
 }
 
+/**
+ * A failed thread missing from a complete reset is not confirmed gone (CMD-16):
+ * it keeps the rows and thread shown before, marked failed (CMD-19).
+ */
+function keepFailed(shown: Index, next: Index, failed: readonly string[]): Index {
+  const kept = new Set(failed.filter((id) => !next.threads.has(id) && shown.threads.has(id)));
+  if (kept.size === 0) return next;
+  const threads = new Map(next.threads);
+  for (const [id, thread] of shown.threads) {
+    if (kept.has(id)) threads.set(id, { ...thread, read: "failed" });
+  }
+  const rows = new Map(next.rows);
+  for (const [key, row] of shown.rows) if (kept.has(row.threadId)) rows.set(key, row);
+  return { rows, threads };
+}
+
 export class CommandsStore {
   private shown: Index = EMPTY;
   /** A reset's answers, held until the replacement is complete. */
@@ -88,9 +104,11 @@ export class CommandsStore {
   /** Applies a `commands.sync` answer. */
   synced(answer: CommandsSync): void {
     const base = answer.reset ? EMPTY : (this.pending ?? this.shown);
-    const next = applyAnswer(base, answer);
+    const applied = applyAnswer(base, answer);
     const resetting = answer.reset || this.pending !== null;
     const holding = resetting && (answer.more || answer.error !== null);
+    const next =
+      resetting && !holding ? keepFailed(this.shown, applied, answer.progress.failed) : applied;
     this.pending = holding ? next : null;
     const removedIds = new Set(answer.removedThreadIds);
     if (resetting && !holding) {

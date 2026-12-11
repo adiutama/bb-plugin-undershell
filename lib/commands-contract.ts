@@ -80,7 +80,11 @@ export const progressSchema = z.object({
   total: z.number().int(),
   /** Of those, how many are read. */
   read: z.number().int(),
-  /** Of those, the ones that could not be read, until `commands.retry`. */
+  /**
+   * Of those, the ones that could not be read, until `commands.retry`. It also
+   * counts a thread bb did not list whose lookup failed after a restart: the page
+   * has no metadata for it from this run, and it is not confirmed gone.
+   */
   failed: z.array(z.string()),
   /** An unfailed thread has yet to be covered in this window. */
   reading: z.boolean(),

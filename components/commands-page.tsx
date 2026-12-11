@@ -247,13 +247,16 @@ export function CommandsView({ store, visible }: { store: CommandsStore; visible
   const emptyTable = shownRows.length === 0;
   const scope = emptyTable ? scopeThreads(threads.values(), narrowing) : [];
   const missingThreadInfo = emptyTable && rows.some((row) => !threads.has(row.threadId));
+  // A failed thread with no metadata may be in any scope (CMD-19).
+  const failedUnknown = progress?.failed.some((id) => !threads.has(id)) ?? false;
   const pendingInScope = scope.some((thread) => thread.pending);
   const completeAnswer =
     progress !== null &&
     snapshot.error === null &&
     snapshot.failure === null &&
     !snapshot.holdingReset &&
-    !missingThreadInfo;
+    !missingThreadInfo &&
+    !failedUnknown;
   const loadingWindow = snapshot.holdingReset || (progress?.reading ?? true);
   const empty = emptyTable && completeAnswer ? emptyMessage(scope, narrowing, find) : null;
 
