@@ -1,10 +1,10 @@
 # Services is one flat table, read like a log, with no rows about other machines
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-11
 - Supersedes: 202612110957, 202610180513
 - Superseded by: none
-- Applies to: docs/specs/services.md (SVC-4, SVC-14, SVC-15, SVC-18, SVC-25, SVC-31, SVC-32, mockup), docs/specs/commands.md (CMD-1), components/services-page.tsx, lib/services-view.ts
+- Applies to: docs/specs/services.md (SVC-4, SVC-5, SVC-14, SVC-15, SVC-18, SVC-25, SVC-31, SVC-32, mockup), docs/specs/commands.md (CMD-1, CMD-4, CMD-8, CMD-13, mockup), docs/specs/agent-surface.md (Decisions), components/services-page.tsx, lib/services-view.ts
 
 ## Context
 
@@ -21,23 +21,27 @@ user did not like it:
   a column, not a grouping.
 
 The Commands view (spec `commands.md`) is already a flat, time-ordered table
-with a Where column (CMD-8). Services should read the same way, so the two
+with the thread and the place as columns. Services should read the same way, so the two
 views look like one product.
 
 ## Decision
 
 - **Flat.** Services is one table with no header rows: no environment
-  groups and no set rows. Columns: Port, Program, Thread, Where, Up. Rows are
-  ordered newest first, by when the process started, like a log.
-- **Thread and Where are columns.** Thread shows the starting thread's title
-  as a link ("Started by" is renamed Thread). Where shows
-  `project › environment` as text, as CMD-8 does in Commands: the project's
-  name in full, the environment cut from the left.
+  groups and no set rows. Columns: Port, Program, Thread, Project, Up. Rows
+  are ordered newest first, by when the process started, like a log.
+- **Thread and Project are columns.** Thread shows the starting thread's
+  name as a link ("Started by" is renamed Thread); a process no thread
+  started shows its environment's name instead, muted. Project shows the
+  project's name. The environment is not a column; hovering the thread and
+  the drawer show `project › environment`. Commands uses the same columns.
+- **The exact command is inspectable.** The drawer shows the full command
+  line, whole, wrapped and selectable, with a copy button, in Services and
+  in Commands.
 - **Nothing about other machines' environments.** There is no line, list or
-  count for environments on another machine. The one sentence "Only
-  <this machine> is checked" beside Find stays, so an empty page or an empty
-  search still cannot read as "nothing runs anywhere" (the design council's
-  finding of 2026-12-11). The empty messages stay scoped to this machine.
+  count for environments on another machine. The title says which machine
+  is shown, "Services on studio-mac", so an empty page or an empty search
+  cannot read as "nothing runs anywhere" (the design council's finding of
+  2026-12-11). The empty messages stay scoped to this machine.
 - **Agent service labels, without set rows.** This restates ADR
   202610180513, changing only how sets are shown:
   1. A labelled row is named by its `AGENT_SERVICE_NAME` (`api`), with the
@@ -66,11 +70,14 @@ views look like one product.
 
 - The local servers are the whole page; nothing about lima-strata takes
   space. A worktree on another machine is not findable in Services any more;
-  the note beside Find is the only trace that other machines exist.
-- Rows of one environment, or of one set, are no longer adjacent; the Where
-  column and Find (which matches project and environment names) replace
+  the title naming this machine is the only trace that other machines exist.
+- Rows of one environment, or of one set, are no longer adjacent; the
+  Thread and Project columns and Find (which matches project and environment names) replace
   that. Sorting by time means a newly started server appears at the top.
 - The code built for ADR 202612110957 (machine lines, disclosure state, the
   host list in the RPC contract) mostly goes; the host names stay, since the
-  note and the empty messages name this machine.
+  title and the empty messages name this machine.
 - The CLI is unchanged.
+- The user approved this on 2026-12-11 after seeing the fold built, with
+  four changes: plain wording for the machine, the thread's name as a link,
+  the project as its own column, and the exact command in the drawer.

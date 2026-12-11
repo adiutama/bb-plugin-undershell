@@ -1,9 +1,9 @@
 # Label services from an agent service record
 
-- Status: accepted
+- Status: superseded
 - Date: 2026-10-18
 - Supersedes: none
-- Superseded by: none
+- Superseded by: 202612111134
 - Applies to: docs/specs/services.md, docs/specs/agent-surface.md, lib/processes.ts, lib/services.ts, lib/services-contract.ts, lib/services-cli.ts, components/services-page.tsx, skills/terminal-hub/SKILL.md, README.md
 
 ## Context

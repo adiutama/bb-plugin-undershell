@@ -1,9 +1,9 @@
 # Fold the environments on another machine into one line per machine
 
-- Status: accepted
+- Status: superseded
 - Date: 2026-12-11
 - Supersedes: none
-- Superseded by: none
+- Superseded by: 202612111134
 - Applies to: docs/specs/services.md (SVC-11, SVC-14, SVC-15, SVC-17, SVC-31, SVC-32, mockup), components/services-page.tsx, lib/services.ts, lib/services-contract.ts
 
 ## Context
