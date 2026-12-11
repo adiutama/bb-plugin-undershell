@@ -1,5 +1,10 @@
 # Terminal Hub
 
+> **Pivoting to Undershell.** This plugin is becoming an audit log of agent
+> shell commands plus the Services view, without the Terminals page. See
+> [docs/PIVOT.md](docs/PIVOT.md). The last Terminal Hub version is tagged
+> `terminal-hub-final`.
+
 A [BB](https://getbb.app) plugin that adds a **Terminals** page: one place to
 see and control every terminal running in a checkout or worktree, whichever
 thread or agent started it. It sits alongside BB's per-thread terminals and
