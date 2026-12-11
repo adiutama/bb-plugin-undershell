@@ -105,6 +105,8 @@ export const syncSchema = z.object({
   reset: z.boolean(),
   /** More changed rows are waiting: call again right away. */
   more: z.boolean(),
+  /** Thread reads are queued or in flight: sync sooner while visible. */
+  busy: z.boolean(),
   /** Rows new or changed since the cursor, started at or after `since`; replace by identity. */
   rows: z.array(commandRowSchema),
   /** Threads in the window, new or changed since the cursor; replace by id. */
@@ -146,10 +148,9 @@ export const outputSchema = z.discriminatedUnion("outcome", [
 
 export const commandsContract = defineRpcContract({
   /**
-   * CMD-15, CMD-17, CMD-19: call about every second while the Commands view
-   * shows. Answers at once with what changed; each call also lets the server
-   * read changed and unread threads for a few seconds (nothing is read when
-   * no page calls).
+   * CMD-15, CMD-17, CMD-19: call while the Commands view shows. Each call
+   * starts a batch of changed and unread threads and returns what changed.
+   * Call again right away for `more`, after 100 ms for `busy`, or after 1 s.
    */
   "commands.sync": { input: syncInputSchema, output: syncSchema },
   /** CMD-19: read the failed threads again. */

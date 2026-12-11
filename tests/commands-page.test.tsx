@@ -679,6 +679,54 @@ async function mountRealCommands(
 const recent = NOW - MIN;
 
 describe("commands page: sync regressions", () => {
+  it("CMD-17: the visible page reads 13 changed threads within two seconds of an idle sync", async () => {
+    const threads = Array.from({ length: 13 }, (_, index) =>
+      thread({ id: `thr_${index}`, updatedAt: NOW - 1000 }),
+    );
+    const w = commandsWorld({ threads });
+    const server = await startCommands(w);
+    const sync = vi.fn(server.call.bind(null, "commands.sync"));
+    await mountRealCommands(server, sync);
+    await advance(3 * COMMANDS_SYNC_MS);
+    const calls = sync.mock.calls.length;
+    await advance(COMMANDS_SYNC_MS);
+    expect(sync).toHaveBeenCalledTimes(calls + 1);
+    server.sdk.threads.events.list.mockClear();
+    w.events = Object.fromEntries(
+      threads.map(({ id }) => [id, ran(1, recent, { id: "new", command: id })]),
+    );
+    for (const { id } of threads) {
+      server.emit("thread:changed", { id, changes: ["events-appended"] });
+    }
+
+    await advance(2000);
+    expect(server.sdk.threads.events.list).toHaveBeenCalledTimes(13);
+    expect(shownCommands()).toHaveLength(13);
+  });
+
+  it("CMD-15, CMD-17: a 500-thread first load drains while visible and pauses while hidden", async () => {
+    const threads = Array.from({ length: 500 }, (_, index) =>
+      thread({ id: `thr_${index}`, updatedAt: NOW - index }),
+    );
+    const server = await startCommands(commandsWorld({ threads }));
+    await mountRealCommands(server);
+    const readThreads = () =>
+      new Set(server.sdk.threads.events.list.mock.calls.map(([input]) => input.threadId));
+    const beforeHide = readThreads().size;
+    expect(beforeHide).toBeGreaterThan(0);
+    expect(beforeHide).toBeLessThan(500);
+    visibility = "hidden";
+    act(() => document.dispatchEvent(new Event("visibilitychange")));
+    await advance(COMMANDS_SYNC_MS);
+    expect(readThreads().size).toBe(beforeHide);
+
+    visibility = "visible";
+    act(() => document.dispatchEvent(new Event("visibilitychange")));
+    await advance(9000);
+    expect(readThreads().size).toBe(500);
+    expect(screen.getByText("No agent commands in the last 7 days.")).toBeInTheDocument();
+  });
+
   it("CMD-18: a real listing failure cannot claim there are no commands", async () => {
     const server = await startCommands(commandsWorld({ threads: [] }));
     const list = server.sdk.threads.list.getMockImplementation()!;

@@ -349,7 +349,7 @@ export class Commands {
     const db = this.db();
     this.recentWindows.set(since, this.now());
     await this.refreshListIfDue();
-    this.pump(this.oldestRequestedWindow(since));
+    const busy = this.pump(this.oldestRequestedWindow(since));
     this.updateThreads(since);
     const position = this.parseCursor(cursor, since);
     const rows = this.listing
@@ -366,6 +366,7 @@ export class Commands {
       cursor: `${this.epoch}:${since}:${rowRev}:${this.rev}`,
       reset: position.reset,
       more,
+      busy,
       rows: sentRows
         .filter((row) => !this.listing?.unconfirmed.has(row.thread_id))
         .map((row) => this.rowView(row)),
@@ -681,11 +682,14 @@ export class Commands {
   }
 
   /** Starts reads up to `concurrency`; only a sync can start a new thread read. */
-  private pump(since: number): void {
-    if (this.disposed || !this.listing) return;
+  private pump(since: number): boolean {
+    if (this.disposed || !this.listing) return false;
     const free = this.concurrency - this.inFlight.size;
-    if (free <= 0) return;
-    for (const thread of this.queue(since).slice(0, free)) void this.readThread(thread, since);
+    if (free > 0) {
+      for (const thread of this.queue(since).slice(0, free)) void this.readThread(thread, since);
+    }
+    // Work can remain queued only while the read slots are occupied.
+    return this.inFlight.size > 0;
   }
 
   private async readThread(thread: ListedThread, since: number): Promise<void> {
