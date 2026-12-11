@@ -15,8 +15,11 @@ export interface FakeProcess {
   start?: string;
   command: string;
   cwd?: string;
-  /** Standard output: a regular file, or something else (a TTY, /dev/null). */
-  stdout?: { type: "REG" | "CHR" | "FIFO"; path: string };
+  /**
+   * Standard output: a regular file, or something else (a TTY, /dev/null);
+   * the file it has open by lsof's device (hex) and inode, `0x1` and 100 unless set.
+   */
+  stdout?: { type: "REG" | "CHR" | "FIFO"; path: string; dev?: string; ino?: string };
   /** Environment variables; null when the process's environment cannot be read. */
   env?: Record<string, string> | null;
   /** TCP ports it listens on. */
@@ -80,9 +83,6 @@ export function fakeHost(m: Machine) {
   /** Paths `readOpened` opened. */
   const reads: string[] = [];
   const fakeFile = (path: string): FakeFile => {
-    // A log file is a regular file.
-    const log = m.files[path];
-    if (log !== undefined) return { text: log };
     const found = m.records?.[path];
     if (found === undefined) {
       throw Object.assign(new Error(`ENOENT: ${path}`), { code: "ENOENT" });
@@ -117,7 +117,10 @@ export function fakeHost(m: Machine) {
         for (const p of asked(args)) {
           lines.push(`p${p.pid}`);
           if (p.cwd) lines.push("fcwd", "tDIR", `n${p.cwd}`);
-          if (p.stdout) lines.push("f1", `t${p.stdout.type}`, `n${p.stdout.path}`);
+          if (p.stdout) {
+            const { type, path, dev = "0x1", ino = "100" } = p.stdout;
+            lines.push("f1", `t${type}`, `D${dev}`, `i${ino}`, `n${path}`);
+          }
         }
         return lines.length ? `${lines.join("\n")}\n` : "";
       }

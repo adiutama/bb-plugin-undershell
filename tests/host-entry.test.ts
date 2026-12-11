@@ -2,6 +2,7 @@
 // the checks it makes before it reads or signals anything (SVC-13, SVC-22,
 // SVC-33), over a pretend machine.
 import { execFileSync } from "node:child_process";
+import { renameSync, statSync, symlinkSync } from "node:fs";
 import { mkdir, mkdtemp, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,6 +20,12 @@ const harnesses: { experimental_dispose(): Promise<void> }[] = [];
 afterEach(async () => {
   for (const harness of harnesses.splice(0)) await harness.experimental_dispose();
 });
+
+/** A process's standard output, as lsof gives the real file it has open. */
+function stdoutOf(path: string) {
+  const { dev, ino } = statSync(path, { bigint: true });
+  return { type: "REG", path, dev: `0x${dev.toString(16)}`, ino: String(ino) } as const;
+}
 
 function hostEntry(m: Machine, host: (fake: ProcessHost) => ProcessHost = (fake) => fake) {
   const fake = fakeHost(m);
@@ -135,7 +142,7 @@ describe("host entry", () => {
       await writeFile(log, "remote api ready\n");
       await writeFile(other, "s3cr3t\n");
       const m = remoteMachine();
-      m.processes[0]!.stdout = { type: "REG", path: log };
+      m.processes[0]!.stdout = stdoutOf(log);
       const real = nodeProcessHost();
       const { harness } = hostEntry(m, (fake) => ({
         ...fake,
@@ -182,7 +189,7 @@ describe("host entry", () => {
       await writeFile(log, "remote api ready\n");
       await writeFile(join(elsewhere, "api.log"), "s3cr3t\n");
       const m = remoteMachine();
-      m.processes[0]!.stdout = { type: "REG", path: log };
+      m.processes[0]!.stdout = stdoutOf(log);
       const real = nodeProcessHost();
       const { harness } = hostEntry(m, (fake) => ({
         ...fake,
@@ -200,6 +207,45 @@ describe("host entry", () => {
         text: "",
         error: expect.any(String),
       });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("SVC-5, SVC-33: a log tail is read only from the file the process's standard output has open, even when a folder above its path is replaced during the scan", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "th-log-"));
+    try {
+      const logs = join(dir, "logs");
+      const elsewhere = join(dir, "elsewhere");
+      await mkdir(logs);
+      await mkdir(elsewhere);
+      const log = join(logs, "api.log");
+      await writeFile(log, "remote api ready\n");
+      await writeFile(join(elsewhere, "api.log"), "s3cr3t\n");
+      const m = remoteMachine();
+      m.processes[0]!.stdout = stdoutOf(log);
+      const real = nodeProcessHost();
+      let swapped = false;
+      const { harness } = hostEntry(m, (fake) => ({
+        ...fake,
+        // Right after lsof said which file standard output has open.
+        async exec(command, args) {
+          const output = await fake.exec(command, args);
+          if (command === "lsof" && args.includes("cwd,1") && !swapped) {
+            swapped = true;
+            renameSync(logs, join(dir, "logs-old"));
+            symlinkSync(elsewhere, logs);
+          }
+          return output;
+        },
+        lstat: real.lstat,
+        readTail: real.readTail,
+      }));
+      await harness.experimental_call("scan", { environments: ENVIRONMENTS });
+      expect(swapped).toBe(true);
+      expect(await harness.experimental_call("log", { pid: 33438, startedAt: STARTED_AT })).toEqual(
+        { outcome: "log", path: log, text: "", error: expect.any(String) },
+      );
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

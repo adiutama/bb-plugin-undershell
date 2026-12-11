@@ -8,7 +8,7 @@ import { message } from "./errors";
 import type { HostEnvironment, HostScan } from "./host-contract";
 import {
   type BbVariables,
-  type FileFacts,
+  type FileId,
   type Listener,
   listProcesses,
   type ProcessHost,
@@ -30,24 +30,6 @@ import type {
 
 /** SVC-5: how much of a log the drawer shows. */
 export const LOG_TAIL_BYTES = 64 * 1024;
-/** SVC-33: how long a log file's check may take in a scan (a hung mount). */
-const LOG_CHECK_TIMEOUT_MS = 1_000;
-
-/** SVC-33: a log file as the scan found it. */
-type LogFile = Pick<FileFacts, "dev" | "ino">;
-
-/** `work`'s answer, or null when it fails or takes longer than `ms`. */
-async function inTime<T>(work: Promise<T>, ms: number): Promise<T | null> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<null>((resolve) => {
-    timer = setTimeout(() => resolve(null), ms);
-  });
-  try {
-    return await Promise.race([work.catch(() => null), late]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
 
 /** Whether two scans were asked about the same environments, in the same folders. */
 function sameEnvironments(a: readonly HostEnvironment[], b: readonly HostEnvironment[]): boolean {
@@ -108,8 +90,8 @@ function describe(target: Exclude<Target, { kind: "changed" }>): StopExpectation
 export class HostScanner {
   /** SVC-13: what this host's latest scan listed, by PID. */
   private latest = new Map<number, HostService>();
-  /** SVC-33: the log file each listed PID's scan found, by device and inode. */
-  private logFiles = new Map<number, LogFile>();
+  /** SVC-33: the file each listed PID's standard output had open in the scan. */
+  private logFiles = new Map<number, FileId>();
   /** SVC-19: the environments the latest scan was asked about. */
   private environments: readonly HostEnvironment[] = [];
   /**
@@ -131,14 +113,16 @@ export class HostScanner {
       return { available: false };
     }
     const latest = new Map<number, HostService>();
+    const logFiles = new Map<number, FileId>();
     const records: RecordReads = { byPath: new Map(), pending: [] };
     for (const listener of scan.listeners) {
       const service = this.serviceFor(environments, listener, records);
-      if (service) latest.set(service.pid, service);
+      if (!service) continue;
+      latest.set(service.pid, service);
+      if (listener.logFile) logFiles.set(service.pid, listener.logFile);
     }
     // SVC-27: different sets' records are read at once, each within its timeout.
     await Promise.all(records.pending);
-    const logFiles = await this.logFilesOf([...latest.values()]);
     for (const service of await this.stillStopping(latest)) {
       latest.set(service.pid, service);
       const file = this.logFiles.get(service.pid);
@@ -217,7 +201,12 @@ export class HostScanner {
     if (path === null) return { outcome: "none" };
     const file = this.logFiles.get(pid);
     if (!file) {
-      return { outcome: "log", path, text: "", error: `${path} is not a regular file` };
+      return {
+        outcome: "log",
+        path,
+        text: "",
+        error: `${path}: lsof did not say which file this is`,
+      };
     }
     try {
       const tail = await this.host.readTail(path, LOG_TAIL_BYTES, file);
@@ -334,23 +323,6 @@ export class HostScanner {
     const leader = members.find((member) => member.pid === pgid);
     if (leader && !(await this.leaderBelongs(leader, listed, variables))) return alone;
     return { kind: "group", service: listed, pgid, members };
-  }
-
-  /**
-   * SVC-5, SVC-33: the regular file at each listed log path, as `lstat` finds
-   * it now (no symlink at the end), so a later read reaches only that file.
-   */
-  private async logFilesOf(services: readonly HostService[]): Promise<Map<number, LogFile>> {
-    const found = await Promise.all(
-      services.map(async (service) => {
-        if (service.logPath === null) return null;
-        const seen = await inTime(this.host.lstat(service.logPath), LOG_CHECK_TIMEOUT_MS);
-        return seen?.kind === "file"
-          ? ([service.pid, { dev: seen.dev, ino: seen.ino }] as const)
-          : null;
-      }),
-    );
-    return new Map(found.filter((entry) => entry !== null));
   }
 
   /**
