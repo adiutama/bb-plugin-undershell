@@ -1313,6 +1313,48 @@ describe("services: stopping what was confirmed", () => {
     expect(server.kills).toHaveLength(2);
   });
 
+  it("SVC-9, SVC-2: a process sent SIGTERM that still listens but is no longer placed is not kept, and Force stop signals nothing", async () => {
+    const m = servicesMachine();
+    const placedBy = (pid: number, terminalId: string) => ({
+      pid,
+      tty: "ttys009",
+      command: `node preview-${pid}.js`,
+      cwd: "/Users/me/.bb/thread-storage/thr_x/preview",
+      env: { BB_TERMINAL_SESSION_ID: terminalId },
+      ports: [pid],
+      ignoresTerm: true,
+    });
+    m.processes.push(placedBy(4600, "term_a"), placedBy(4601, "term_b"));
+    const w = servicesWorld({
+      terminals: [
+        { id: "term_a", title: "a", environmentId: "env_a" },
+        { id: "term_b", title: "b", environmentId: "env_a" },
+      ],
+    });
+    const server = await startServer(w, m);
+    await server.call("services.list");
+    for (const pid of [4600, 4601]) {
+      expect(await server.stop(pid, STARTED_AT, false)).toEqual({ outcome: "signalled", count: 1 });
+    }
+    // Its terminal is gone: still listening, but nothing places it.
+    w.terminals = w.terminals!.filter((t) => t.id !== "term_a");
+    const list = await server.call("services.list");
+    expect(pids(list)).not.toContain(4600);
+    expect(pids(list)).toContain(4601);
+    // The terminal list can't be read: as if no terminal matched.
+    server.sdk.terminals.list.mockImplementation(async () => {
+      throw new Error("bb is restarting");
+    });
+    expect(pids(await server.call("services.list"))).not.toContain(4601);
+    for (const pid of [4600, 4601]) {
+      expect(await server.stop(pid, STARTED_AT, true)).toEqual({ outcome: "changed" });
+    }
+    expect(server.kills).toEqual([
+      { target: 4600, signal: "SIGTERM" },
+      { target: 4601, signal: "SIGTERM" },
+    ]);
+  });
+
   it("SVC-9, SVC-13: a stopped process whose PID now runs something else is not kept nor signalled", async () => {
     const m = servicesMachine();
     m.processes.find((p) => p.pid === 33438)!.ignoresTerm = true;
