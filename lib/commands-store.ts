@@ -13,6 +13,10 @@ export interface CommandsSnapshot {
   /** Newest first (CMD-4). */
   rows: readonly CommandRow[];
   threads: ReadonlyMap<string, CommandThread>;
+  /** The cursor at which each removed thread was dropped from the log. */
+  removals: ReadonlyMap<string, string>;
+  /** The new window's reset is buffered until its final page arrives. */
+  holdingReset: boolean;
   /** The window's start the page asks for; null before the first sync. */
   since: number | null;
   cursor: string | null;
@@ -36,7 +40,10 @@ type Listener = () => void;
 const EMPTY: Index = { rows: new Map(), threads: new Map() };
 
 /** The index after one answer's rows, threads and removals. */
-function applyAnswer(index: Index, answer: CommandsSync): Index {
+function applyAnswer(
+  index: Index,
+  answer: Pick<CommandsSync, "rows" | "threads" | "removedThreadIds">,
+): Index {
   const rows = new Map(index.rows);
   const threads = new Map(index.threads);
   for (const row of answer.rows) rows.set(rowKey(row), row);
@@ -54,6 +61,8 @@ export class CommandsStore {
   private snapshot: CommandsSnapshot = {
     rows: [],
     threads: new Map(),
+    removals: new Map(),
+    holdingReset: false,
     since: null,
     cursor: null,
     progress: null,
@@ -82,9 +91,27 @@ export class CommandsStore {
     const next = applyAnswer(base, answer);
     const holding = (answer.reset || this.pending !== null) && answer.more;
     this.pending = holding ? next : null;
+    const dropping = answer.removedThreadIds.length > 0;
+    const removals = dropping
+      ? new Map([
+          ...this.snapshot.removals,
+          ...answer.removedThreadIds.map((id) => [id, answer.cursor] as const),
+        ])
+      : this.snapshot.removals;
     if (!holding) this.shown = next;
+    else if (dropping) {
+      this.shown = applyAnswer(this.shown, {
+        rows: [],
+        threads: [],
+        removedThreadIds: answer.removedThreadIds,
+      });
+    }
     this.update({
-      ...(holding ? {} : { rows: sortRows(next.rows.values()), threads: next.threads }),
+      ...(holding && !dropping
+        ? {}
+        : { rows: sortRows(this.shown.rows.values()), threads: this.shown.threads }),
+      removals,
+      holdingReset: holding,
       cursor: answer.cursor,
       progress: answer.progress,
       earliest: answer.earliest,

@@ -201,13 +201,21 @@ export function CommandsView({ store, visible }: { store: CommandsStore; visible
   const [failed, setFailed] = useState(false);
   const [running, setRunning] = useState(false);
   const [threadId, setThreadId] = useState<string | null>(null);
-  const [selected, setSelected] = useState<CommandRow | null>(null);
+  const [selection, setSelection] = useState<{
+    row: CommandRow;
+    removal: string | undefined;
+  } | null>(null);
+  const setSelected = (row: CommandRow | null) =>
+    setSelection(row ? { row, removal: snapshot.removals.get(row.threadId) } : null);
+  const removed = selection && selection.removal !== snapshot.removals.get(selection.row.threadId);
+  if (removed) setSelection(null);
+  const selected = removed ? null : (selection?.row ?? null);
 
   const narrowing: Narrowing = { where, failed, running, threadId, words: findWords(find) };
   const shownRows = narrowRows(rows, threads, narrowing);
   const projects = whereProjects(threads.values());
   const selectedKey = selected ? rowKey(selected) : null;
-  // A row changes in place (CMD-7, CMD-9); one no longer listed stays as last seen.
+  // A row changes in place (CMD-7, CMD-9) and remains selected while a reset loads.
   const current = rows.find((row) => rowKey(row) === selectedKey) ?? selected;
   const output = useCommandOutput(rpc, current);
   const anchor = useScrollAnchor(selectedKey, shownRows);
@@ -235,10 +243,18 @@ export function CommandsView({ store, visible }: { store: CommandsStore; visible
     ? () => store.loadOlder((oldest ?? Date.now()) - COMMANDS_WINDOW_MS)
     : null;
 
-  const empty =
-    shownRows.length === 0 && progress !== null
-      ? emptyMessage(scopeThreads(threads.values(), narrowing), narrowing, find)
-      : null;
+  const emptyTable = shownRows.length === 0;
+  const scope = emptyTable ? scopeThreads(threads.values(), narrowing) : [];
+  const missingThreadInfo = emptyTable && rows.some((row) => !threads.has(row.threadId));
+  const pendingInScope = scope.some((thread) => thread.pending);
+  const completeAnswer =
+    progress !== null &&
+    snapshot.error === null &&
+    snapshot.failure === null &&
+    !snapshot.holdingReset &&
+    !missingThreadInfo;
+  const loadingWindow = snapshot.holdingReset || (progress?.reading ?? true);
+  const empty = emptyTable && completeAnswer ? emptyMessage(scope, narrowing, find) : null;
 
   return (
     <TooltipProvider delayDuration={300}>
@@ -270,7 +286,12 @@ export function CommandsView({ store, visible }: { store: CommandsStore; visible
           {threadId !== null ? (
             <ThreadChip thread={threads.get(threadId)} onRemove={() => setThreadId(null)} />
           ) : null}
-          <StatusLine progress={progress} hasRows={rows.length > 0} onRetry={retry} />
+          <StatusLine
+            progress={progress}
+            hasRows={rows.length > 0}
+            pending={snapshot.holdingReset || pendingInScope || missingThreadInfo}
+            onRetry={retry}
+          />
           <label
             className={cn(
               "ml-3 flex h-7 w-[240px] min-w-0 shrink items-center gap-2 rounded-md bg-foreground/[0.04] px-2 focus-within:ring-1 focus-within:ring-ring",
@@ -316,10 +337,17 @@ export function CommandsView({ store, visible }: { store: CommandsStore; visible
               onSelect={setSelected}
               onShowThread={setThreadId}
               loadOlder={loadOlder}
-              loading={progress?.reading ?? false}
+              loading={loadingWindow}
             />
           ) : (
-            <EmptyBody message={empty} loadOlder={loadOlder} />
+            <EmptyBody
+              message={empty}
+              loadOlder={
+                !loadingWindow && (empty !== null || (completeAnswer && pendingInScope))
+                  ? loadOlder
+                  : null
+              }
+            />
           )}
         </div>
         {current ? (
@@ -343,10 +371,10 @@ function EmptyBody({
   message: string | null;
   loadOlder: (() => void) | null;
 }) {
-  if (message === null) return null;
+  if (message === null && !loadOlder) return null;
   return (
     <div className="flex flex-col items-start gap-2 px-5 pt-4">
-      <p className="text-[12.5px] text-muted-foreground">{message}</p>
+      {message === null ? null : <p className="text-[12.5px] text-muted-foreground">{message}</p>}
       {loadOlder ? (
         <Button variant="ghost" size="sm" className={TOOLBAR_BUTTON_CLASS} onClick={loadOlder}>
           Load older
@@ -456,17 +484,19 @@ function ThreadChip({
 function StatusLine({
   progress,
   hasRows,
+  pending,
   onRetry,
 }: {
   progress: CommandsProgress | null;
   hasRows: boolean;
+  pending: boolean;
   onRetry: () => void;
 }) {
   const reading = progress === null || progress.reading;
   const missed = progress?.failed.length ?? 0;
   const checking =
-    reading &&
-    (hasRows && progress !== null
+    (reading || pending) &&
+    (reading && hasRows && progress !== null
       ? `Checking more threads… (${progress.read.toLocaleString()}/${progress.total.toLocaleString()})`
       : "Checking commands…");
   return (

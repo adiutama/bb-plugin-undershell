@@ -152,14 +152,14 @@ export function filtered(narrowing: Narrowing): boolean {
 
 /**
  * CMD-18, CMD-19: what an empty table says, once every thread in the narrowed
- * scope is read; null while any is unread or failed.
+ * scope is read and up to date.
  */
 export function emptyMessage(
   scope: readonly CommandThread[],
   narrowing: Narrowing,
   find: string,
 ): string | null {
-  if (scope.some((thread) => thread.read !== "read")) return null;
+  if (scope.some((thread) => thread.read !== "read" || thread.pending)) return null;
   if (narrowing.words.length > 0) return `No command matches “${find.trim()}”.`;
   if (filtered(narrowing)) return "No commands in these filters.";
   return "No agent commands in the last 7 days.";

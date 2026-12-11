@@ -16,6 +16,7 @@ import type {
   CommandsSync,
   CommandThread,
 } from "./commands-contract";
+import { COMMANDS_WINDOW_MS } from "./commands-contract";
 import {
   COMMAND_EVENT_TYPES,
   type CommandRecord,
@@ -40,7 +41,7 @@ export interface CommandsOptions {
   now?: () => number;
   /** Threads read at a time. */
   concurrency?: number;
-  /** How long after a `commands.sync` threads are still read. */
+  /** How long a window request is included when planning reads at another sync. */
   leaseMs?: number;
   /** The thread list is listed again at least this often while a page calls. */
   listMaxAgeMs?: number;
@@ -256,9 +257,7 @@ export class Commands {
   private listError: string | null = null;
   private listingNow: Promise<void> | null = null;
 
-  /** The latest sync's window start; null until a page calls. */
-  private since: number | null = null;
-  private lastSyncAt = Number.NEGATIVE_INFINITY;
+  private readonly recentWindows = new Map<number, number>();
   private readonly dirty = new Set<string>();
   private readonly failed = new Map<string, string>();
   private readonly inFlight = new Set<string>();
@@ -313,7 +312,12 @@ export class Commands {
       return;
     }
     const readable = !eventTypes || eventTypes.some((type) => READ_EVENT_TYPES.has(type));
-    if (changes.includes("events-appended") && readable) this.dirty.add(threadId);
+    if (changes.includes("events-appended") && readable) {
+      this.dirty.add(threadId);
+      const cached = this.listing?.threads.get(threadId);
+      const newestSince = Math.max(this.now() - COMMANDS_WINDOW_MS, ...this.recentWindows.keys());
+      if (!cached || cached.updatedAt < newestSince) this.markListStale();
+    }
     if (changes.some((change) => LIST_CHANGES.has(change))) this.markListStale();
   }
 
@@ -338,21 +342,24 @@ export class Commands {
 
   // ── Sync ────────────────────────────────────────────────────────────────
 
-  /** CMD-15, CMD-17, CMD-19: what changed since `cursor`; reading goes on for `leaseMs`. */
+  /** CMD-15, CMD-17, CMD-19: starts needed reads and returns what changed since `cursor`. */
   async sync(since: number, cursor: string | null): Promise<CommandsSync> {
     const db = this.db();
-    this.lastSyncAt = this.now();
-    this.since = since;
+    this.recentWindows.set(since, this.now());
     await this.refreshListIfDue();
+    this.pump(this.oldestRequestedWindow(since));
     this.updateThreads(since);
-    this.pump();
     const position = this.parseCursor(cursor, since);
-    const rows = db
-      .prepare("SELECT * FROM command_rows WHERE rev > ? AND created_at >= ? ORDER BY rev LIMIT ?")
-      .all(position.rowRev, since, this.rowsPerSync + 1) as StoredRow[];
+    const rows = this.listing
+      ? (db
+          .prepare(
+            "SELECT * FROM command_rows WHERE rev > ? AND created_at >= ? ORDER BY rev LIMIT ?",
+          )
+          .all(position.rowRev, since, this.rowsPerSync + 1) as StoredRow[])
+      : [];
     const more = rows.length > this.rowsPerSync;
     const sentRows = rows.slice(0, this.rowsPerSync);
-    const rowRev = more ? (sentRows.at(-1)?.rev ?? position.rowRev) : this.rev;
+    const rowRev = this.listing && !more ? this.rev : (sentRows.at(-1)?.rev ?? position.rowRev);
     return {
       cursor: `${this.epoch}:${since}:${rowRev}:${this.rev}`,
       reset: position.reset,
@@ -361,9 +368,10 @@ export class Commands {
       threads: [...this.sent.values()]
         .filter((entry) => entry.rev > position.metaRev && entry.meta.updatedAt >= since)
         .map((entry) => entry.meta),
-      removedThreadIds: position.reset
-        ? []
-        : [...this.dropped].filter(([, rev]) => rev > position.metaRev).map(([id]) => id),
+      removedThreadIds:
+        cursor === null
+          ? []
+          : [...this.dropped].filter(([, rev]) => rev > position.removedAfter).map(([id]) => id),
       progress: this.progress(since),
       earliest: this.earliest(),
       error: this.listError,
@@ -373,13 +381,11 @@ export class Commands {
   /** A cursor from another window or another server run starts over. */
   private parseCursor(cursor: string | null, since: number) {
     const [epoch, cursorSince, rowRev, metaRev] = (cursor ?? "").split(":");
-    const valid =
-      epoch === this.epoch &&
-      Number(cursorSince) === since &&
-      Number.isInteger(Number(rowRev)) &&
-      Number.isInteger(Number(metaRev));
-    if (!valid) return { reset: true, rowRev: 0, metaRev: 0 };
-    return { reset: false, rowRev: Number(rowRev), metaRev: Number(metaRev) };
+    const currentEpoch = epoch === this.epoch && Number.isInteger(Number(metaRev));
+    const removedAfter = currentEpoch ? Number(metaRev) : 0;
+    const valid = currentEpoch && Number(cursorSince) === since && Number.isInteger(Number(rowRev));
+    if (!valid) return { reset: true, rowRev: 0, metaRev: 0, removedAfter };
+    return { reset: false, rowRev: Number(rowRev), metaRev: Number(metaRev), removedAfter };
   }
 
   private rowView(row: StoredRow): CommandRow {
@@ -420,7 +426,7 @@ export class Commands {
       total: scope.length,
       read: statuses.filter((s) => s.read === "read").length,
       failed: statuses.filter((s) => s.read === "failed").map((s) => s.id),
-      reading: this.inFlight.size > 0 || this.queue(since).length > 0,
+      reading: statuses.some((s) => s.read === "unread"),
     };
   }
 
@@ -431,6 +437,7 @@ export class Commands {
 
   private threadView(thread: ListedThread, since: number): CommandThread {
     const listing = this.listing;
+    const read = this.readStatus(thread.id, since);
     return {
       id: thread.id,
       title: thread.title,
@@ -443,7 +450,8 @@ export class Commands {
       archived: thread.archived,
       hidden: thread.hidden,
       turnActive: thread.turnActive,
-      read: this.readStatus(thread.id, since),
+      read,
+      pending: read === "read" && (this.inFlight.has(thread.id) || this.needsRead(thread, since)),
       updatedAt: thread.updatedAt,
     };
   }
@@ -503,21 +511,17 @@ export class Commands {
 
   /** CMD-19: read the failed threads again. */
   retry(): void {
+    for (const id of this.failed.keys()) this.dirty.add(id);
     this.failed.clear();
-    this.lastSyncAt = this.now();
-    this.pump();
   }
 
   // ── Thread list ─────────────────────────────────────────────────────────
 
-  /** The first sync waits for the list; later ones refresh it in the background when due. */
   private async refreshListIfDue(): Promise<void> {
-    if (!this.listing) {
+    if (this.listingNow) await this.listingNow;
+    else if (!this.listing || this.listStale || this.now() - this.listedAt >= this.listMaxAgeMs) {
       await this.refreshList();
-      return;
     }
-    const due = this.listStale || this.now() - this.listedAt >= this.listMaxAgeMs;
-    if (due) void this.refreshList();
   }
 
   private refreshList(): Promise<void> {
@@ -529,7 +533,6 @@ export class Commands {
           this.listedAt = this.now();
           this.listError = null;
           this.dropUnlisted(listing.threads);
-          this.pump();
         })
         .catch((error) => {
           this.listError = message(error);
@@ -548,18 +551,55 @@ export class Commands {
       this.listAll({ includeHidden: true, archived: true }),
       this.sdk.projects.list(),
     ]);
-    const environments = await Promise.all(
+    const byProject = await Promise.all(
       projects.map((project) => this.sdk.environments.list({ projectId: project.id })),
     );
-    const names = environments.flatMap((records) =>
+    const environments = new Map(byProject.flat().map((env) => [env.id, env]));
+    const names = byProject.flatMap((records) =>
       environmentInfos(records.filter((env) => env.status !== "destroyed")),
     );
-    const threads = [...current, ...archived].filter((t) => t.deletedAt === null);
+    const listed = [...current, ...archived].filter((t) => t.deletedAt === null);
+    const ids = new Set(listed.map((t) => t.id));
+    const known = new Set([
+      ...(this.listing?.threads.keys() ?? []),
+      ...this.states.keys(),
+      ...this.sent.keys(),
+    ]);
+    // Offset pages can shift. Confirm a missing thread by ID before dropping its history.
+    const missing = [...known].filter((id) => !ids.has(id));
+    const recovered = await Promise.all(
+      missing.map(async (id) => {
+        const thread = await this.getUnlisted(id);
+        if (!thread || thread.deletedAt !== null) return [];
+        const env = thread.environmentId ? environments.get(thread.environmentId) : undefined;
+        return [
+          listedThread({
+            ...thread,
+            environmentName: env?.name ?? null,
+            environmentBranchName: env?.branchName ?? null,
+            environmentHostId: env?.hostId ?? null,
+            environmentPath: env?.status === "destroyed" ? null : (env?.path ?? null),
+          }),
+        ];
+      }),
+    );
+    const threads = [...listed.map(listedThread), ...recovered.flat()];
     return {
-      threads: new Map(threads.map((t) => [t.id, listedThread(t)])),
+      threads: new Map(threads.map((t) => [t.id, t])),
       projectNames: new Map(projects.map((project) => [project.id, project.name])),
       environmentNames: new Map(names.map((info) => [info.id, info.name])),
     };
+  }
+
+  private async getUnlisted(threadId: string) {
+    try {
+      return await this.sdk.threads.get({ threadId });
+    } catch (error) {
+      if (error && typeof error === "object" && "status" in error && error.status === 404) {
+        return null;
+      }
+      throw error;
+    }
   }
 
   private async listAll(args: { includeHidden: true; archived?: true }) {
@@ -612,11 +652,17 @@ export class Commands {
     return waiting.sort((a, b) => rank(a) - rank(b) || b.updatedAt - a.updatedAt);
   }
 
-  /** Starts reads up to `concurrency`, only while a page has called within `leaseMs`. */
-  private pump(): void {
-    const since = this.since;
-    if (this.disposed || since === null || !this.listing) return;
-    if (this.now() - this.lastSyncAt > this.leaseMs) return;
+  private oldestRequestedWindow(since: number): number {
+    const cutoff = this.now() - this.leaseMs;
+    for (const [start, lastAsked] of this.recentWindows) {
+      if (lastAsked < cutoff) this.recentWindows.delete(start);
+    }
+    return Math.min(since, ...this.recentWindows.keys());
+  }
+
+  /** Starts reads up to `concurrency`; only a sync can start a new thread read. */
+  private pump(since: number): void {
+    if (this.disposed || !this.listing) return;
     const free = this.concurrency - this.inFlight.size;
     if (free <= 0) return;
     for (const thread of this.queue(since).slice(0, free)) void this.readThread(thread, since);
@@ -634,7 +680,6 @@ export class Commands {
       this.failed.set(thread.id, message(error));
     } finally {
       this.inFlight.delete(thread.id);
-      this.pump();
     }
   }
 
@@ -819,8 +864,13 @@ function outputOf(event: RawEvent | undefined, seq: number, itemId: string): Com
 }
 
 type ApiThread = Awaited<ReturnType<Sdk["threads"]["list"]>>[number];
+type ApiThreadDetails = Awaited<ReturnType<Sdk["threads"]["get"]>>;
+type ApiThreadEnvironment = Pick<
+  ApiThread,
+  "environmentName" | "environmentBranchName" | "environmentPath" | "environmentHostId"
+>;
 
-function listedThread(t: ApiThread): ListedThread {
+function listedThread(t: ApiThread | (ApiThreadDetails & ApiThreadEnvironment)): ListedThread {
   return {
     id: t.id,
     title: t.title ?? t.titleFallback ?? null,
