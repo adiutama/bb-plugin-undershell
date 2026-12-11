@@ -103,6 +103,7 @@ export class FakeCommands {
       cursor: String(this.rev),
       reset,
       more: false,
+      busy: this.progress.reading,
       rows: [...this.rows.values()]
         .filter(({ row, rev }) => rev > from && row.createdAt >= since)
         .map(({ row }) => row),

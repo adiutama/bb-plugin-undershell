@@ -62,8 +62,9 @@ import {
 import { message } from "@/lib/errors";
 import { cn, formatHomePathForDisplay } from "@/lib/utils";
 
-/** CMD-17: how often the index is synced while the Commands view shows. */
+/** CMD-17: the idle and busy sync intervals while the Commands view shows. */
 export const COMMANDS_SYNC_MS = 1_000;
+const COMMANDS_BUSY_SYNC_MS = 100;
 
 type Rpc = ReturnType<typeof useRpc<CommandsContract>>;
 
@@ -80,9 +81,8 @@ const TOOLBAR_BUTTON_CLASS =
   "h-7 gap-1.5 px-2.5 text-[12.5px] font-normal pointer-coarse:h-9 [&_[data-icon-root]]:size-3.5";
 
 /**
- * CMD-15, CMD-17: syncs the index about every second while `active` (the
- * view shows and the page is visible), at once again while the server has
- * more, and not at all otherwise, so the server reads nothing.
+ * CMD-15, CMD-17: syncs while `active` (the view shows and the page is
+ * visible), with a shorter interval while the server has work pending.
  */
 export function useCommandsSync(rpc: Pick<Rpc, "call">, store: CommandsStore, active: boolean) {
   const { since } = useSyncExternalStore(store.subscribe, store.getSnapshot);
@@ -94,7 +94,7 @@ export function useCommandsSync(rpc: Pick<Rpc, "call">, store: CommandsStore, ac
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const sync = async () => {
-      let more = false;
+      let delay = COMMANDS_SYNC_MS;
       try {
         const answer = await rpcRef.current.call("commands.sync", {
           since: store.since(Date.now() - COMMANDS_WINDOW_MS),
@@ -102,12 +102,13 @@ export function useCommandsSync(rpc: Pick<Rpc, "call">, store: CommandsStore, ac
         });
         if (cancelled) return;
         store.synced(answer);
-        more = answer.more;
+        if (answer.more) delay = 0;
+        else if (answer.busy) delay = COMMANDS_BUSY_SYNC_MS;
       } catch (cause) {
         if (cancelled) return;
         store.failed(message(cause));
       }
-      timer = setTimeout(sync, more ? 0 : COMMANDS_SYNC_MS);
+      timer = setTimeout(sync, delay);
     };
     timer = setTimeout(sync, 0);
     return () => {
