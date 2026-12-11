@@ -1,18 +1,33 @@
 // What the Services view shows of the server's list: one flat row per
 // process, newest first (SVC-4), the find field's rows (SVC-15), how a row is
 // told apart across refreshes (SVC-8), where a row runs (SVC-14), sets
-// (SVC-25), this host's name (SVC-32), and how a record's URLs are shown
-// (SVC-29).
-import type { Service, ServiceGroup, ServiceHost, ServiceSet } from "./services-contract";
+// (SVC-25), the hosts' names (SVC-31, SVC-32), and how a record's URLs are
+// shown (SVC-29).
+import type { PortLink, Service, ServiceGroup, ServiceHost, ServiceSet } from "./services-contract";
+
+/** SVC-6: the URL bb's shared-port tunnel serves a host's port at. */
+export function tunnelUrl(link: { label: string; baseDomain: string }, port: number): string {
+  const protocol = new URL(`https://${link.baseDomain}`).hostname.endsWith(".localhost")
+    ? "http:"
+    : "https:";
+  return `${protocol}//${link.label}--${port}.${link.baseDomain}`;
+}
+
+/** SVC-6: where a port opens, on a host whose ports open by `link`; null when it does not. */
+export function portUrl(link: PortLink, port: number): string | null {
+  if (link.kind === "loopback") return `http://127.0.0.1:${port}`;
+  if (link.kind === "tunnel") return tunnelUrl(link, port);
+  return null;
+}
 
 /** SVC-15: the find text's whitespace-separated words, lowercased. */
 export function findWords(text: string): string[] {
   return text.toLowerCase().split(/\s+/).filter(Boolean);
 }
 
-/** A process's identity: its PID with its start time. */
-export function serviceKey(service: Pick<Service, "pid" | "startedAt">): string {
-  return `${service.pid}:${service.startedAt}`;
+/** A process's identity: its host, PID and start time. */
+export function serviceKey(service: Pick<Service, "hostId" | "pid" | "startedAt">): string {
+  return `${service.hostId}:${service.pid}:${service.startedAt}`;
 }
 
 /** SVC-15: the listed processes, across every environment. */
@@ -20,11 +35,15 @@ export function serviceCount(groups: readonly ServiceGroup[]): number {
   return groups.reduce((sum, group) => sum + group.services.length, 0);
 }
 
-/** SVC-4: a table row: a process, with the project and environment it runs in. */
+/** SVC-4: a table row: a process, with the project, environment and host it runs in. */
 export interface ServiceRow {
   service: Service;
   projectName: string;
   environmentName: string;
+  /** SVC-32: the host, as `hostName` names it. */
+  hostName: string;
+  /** SVC-6: how its ports open. */
+  link: PortLink;
 }
 
 /** SVC-4: a process's lowest port; processes without one come after. */
@@ -33,23 +52,30 @@ function lowestPort(service: Service): number {
 }
 
 /**
- * SVC-4: one row per process of the checked environments, newest first by
- * start time, then by lowest port (then PID, so equal rows keep a place).
+ * SVC-4: one row per process, across every host, newest first by start time,
+ * then by lowest port (then host and PID, so equal rows keep a place).
  */
-export function serviceRows(groups: readonly ServiceGroup[]): ServiceRow[] {
+export function serviceRows(
+  groups: readonly ServiceGroup[],
+  hosts: readonly ServiceHost[],
+): ServiceRow[] {
+  const byId = new Map(hosts.map((host) => [host.id, host]));
   return groups
-    .filter((group) => group.checked)
-    .flatMap((group) =>
-      group.services.map((service) => ({
+    .flatMap((group) => {
+      const host = byId.get(group.hostId);
+      return group.services.map((service) => ({
         service,
         projectName: group.projectName,
         environmentName: group.environmentName,
-      })),
-    )
+        hostName: host ? hostName(host) : group.hostId,
+        link: host?.link ?? { kind: "loopback" as const },
+      }));
+    })
     .sort(
       (a, b) =>
         b.service.startedAt - a.service.startedAt ||
         lowestPort(a.service) - lowestPort(b.service) ||
+        a.service.hostId.localeCompare(b.service.hostId) ||
         a.service.pid - b.service.pid,
     );
 }
@@ -84,9 +110,18 @@ export function filterRows(rows: readonly ServiceRow[], words: readonly string[]
   });
 }
 
-/** SVC-32: the host bb runs on, as bb names it, else "this machine". */
-export function thisHostName(hosts: readonly ServiceHost[]): string {
-  return hosts.find((host) => host.local)?.name ?? "this machine";
+/** SVC-31, SVC-32: a host as bb names it; else "this machine" for bb's own, its id for another. */
+export function hostName(host: Pick<ServiceHost, "id" | "name" | "local">): string {
+  return host.name ?? (host.local ? "this machine" : host.id);
+}
+
+/**
+ * SVC-32: the one host with environments, which the title names; null when
+ * there are several (the table has a Machine column then) or none.
+ */
+export function titleHost(hosts: readonly ServiceHost[]): string | null {
+  const [only, ...others] = hosts;
+  return only && others.length === 0 ? hostName(only) : null;
 }
 
 /**

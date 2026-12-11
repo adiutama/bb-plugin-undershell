@@ -10,6 +10,7 @@ import { LOG_TAIL_BYTES } from "../lib/services";
 import { BB, STARTED_AT } from "./fixtures/fake-host";
 import {
   disposeServers,
+  remoteMachine,
   servicesMachine,
   servicesWorld,
   startServer,
@@ -25,6 +26,11 @@ async function listed() {
   const list = await server.call("services.list");
   return { server, list };
 }
+
+const byPid = (list: any, pid: number, hostId = "host_1") =>
+  list.groups
+    .flatMap((group: any) => group.services)
+    .find((service: any) => service.pid === pid && service.hostId === hostId);
 
 const pids = (list: any) =>
   list.groups.flatMap((group: any) => group.services.map((service: any) => service.pid));
@@ -231,6 +237,7 @@ describe("services: what is listed", () => {
         command: "node node_modules/.bin/vite",
         startedAt: Date.parse("Sat Oct 17 23:40:00 2026"),
         environmentId: "env_b",
+        hostId: "host_1",
         threadId: null,
         threadTitle: null,
         logPath: null,
@@ -264,47 +271,117 @@ describe("services: what is listed", () => {
 
   it("SVC-14: groups follow bb's project and environment order, named as bb names them, and only environments with a process", async () => {
     const { list } = await listed();
-    expect(
-      list.groups.filter((g: any) => g.checked).map((g: any) => [g.projectName, g.environmentName]),
-    ).toEqual([
-      ["kai-platform", "bb/map-all-page-urls"],
-      ["undershell", "main"],
+    expect(list.groups.map((g: any) => [g.projectName, g.environmentName, g.hostId])).toEqual([
+      ["kai-platform", "bb/map-all-page-urls", "host_1"],
+      ["undershell", "main", "host_1"],
     ]);
   });
 
-  it("SVC-11: environments on another host are listed as not checked, without looking at their processes", async () => {
-    const { list } = await listed();
-    expect(list.groups.find((g: any) => g.environmentId === "env_remote")).toEqual({
-      projectId: "proj_1",
-      projectName: "kai-platform",
-      environmentId: "env_remote",
-      environmentName: "remote-box",
-      checked: false,
-      services: [],
+  it("SVC-11, SVC-2: every host with environments is scanned by its host entry, this one included, for that host's environments", async () => {
+    const server = await startServer(servicesWorld(), servicesMachine(), {
+      hosts: { host_2: remoteMachine() },
     });
+    const list = await server.call("services.list");
+    const scans = server.harness.experimental_hostRpcCalls.filter((c) => c.method === "scan");
+    expect(scans.map((c) => [c.hostId, c.input])).toEqual([
+      [
+        "host_1",
+        {
+          environments: [
+            { id: "env_a", path: "/Users/me/repo" },
+            { id: "env_wt", path: WORKTREE },
+            { id: "env_b", path: "/Users/me/hub" },
+          ],
+        },
+      ],
+      ["host_2", { environments: [{ id: "env_remote", path: "/home/me/repo" }] }],
+    ]);
+    // The same PID on two hosts is two processes.
+    expect(list.groups.find((g: any) => g.environmentId === "env_remote")).toMatchObject({
+      hostId: "host_2",
+      services: [{ pid: 33438, hostId: "host_2", ports: [8080], threadTitle: "Map all page URLs" }],
+    });
+    expect(byPid(list, 33438)).toMatchObject({ hostId: "host_1" });
+    expect(list.hosts.map((h: any) => [h.id, h.scan])).toEqual([
+      ["host_1", "listed"],
+      ["host_2", "listed"],
+    ]);
   });
 
-  it("SVC-32: the list names bb's hosts in bb's order and marks the one bb runs on", async () => {
+  it("SVC-11, SVC-31: hosts are scanned in parallel, each with its own timeout; one that hangs fails alone", async () => {
+    const server = await startServer(servicesWorld(), servicesMachine(), {
+      hosts: { host_2: "hangs" },
+      scanTimeoutMs: 50,
+    });
+    const started = Date.now();
+    const list = await server.call("services.list");
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(list.hosts.map((h: any) => [h.id, h.scan])).toEqual([
+      ["host_1", "listed"],
+      ["host_2", "failed"],
+    ]);
+    expect(byPid(list, 55401)).toBeUndefined();
+    expect(byPid(list, 48345)).toMatchObject({ hostId: "host_1" });
+  });
+
+  it("SVC-31: a host that didn't answer is tried again only after a backoff, which doubles; the others keep their rows", async () => {
+    let now = 1_000_000;
+    const hosts: Record<string, any> = { host_2: "offline" };
+    const server = await startServer(servicesWorld(), servicesMachine(), {
+      hosts,
+      now: () => now,
+    });
+    const asked = () =>
+      server.harness.experimental_hostRpcCalls.filter((c) => c.hostId === "host_2").length;
+    const state = async () => {
+      const list = await server.call("services.list");
+      expect(byPid(list, 48345)).toMatchObject({ hostId: "host_1" });
+      return list.hosts.find((h: any) => h.id === "host_2").scan;
+    };
+    expect(await state()).toBe("failed");
+    expect(asked()).toBe(1);
+    now += 29_000;
+    expect(await state()).toBe("failed");
+    expect(asked()).toBe(1);
+    now += 2_000;
+    expect(await state()).toBe("failed");
+    expect(asked()).toBe(2);
+    // The second failure waits twice as long.
+    now += 31_000;
+    await state();
+    expect(asked()).toBe(2);
+    hosts.host_2 = remoteMachine();
+    now += 30_000;
+    expect(await state()).toBe("listed");
+    expect(asked()).toBe(3);
+    expect(await state()).toBe("listed");
+    expect(asked()).toBe(4);
+  });
+
+  it("SVC-32: the hosts with environments, in bb's order and named as bb names them, then any other; bb's own is marked", async () => {
     const w = servicesWorld({
       hosts: [
+        { id: "host_4", name: "spare" },
         { id: "host_3", name: "" },
         { id: "host_2", name: "lima-strata" },
         { id: "host_1", name: "desk-mac" },
       ],
     });
-    w.environments.push({
-      id: "env_far",
+    const env = (id: string, hostId: string) => ({
+      id,
       projectId: "proj_2",
-      name: "far",
+      name: id,
       branchName: null,
-      path: "/srv/far",
-      hostId: "host_9",
+      path: `/srv/${id}`,
+      hostId,
       status: "ready",
     });
+    w.environments.push(env("env_far", "host_9"), env("env_three", "host_3"));
     const server = await startServer(w, servicesMachine());
     const list = await server.call("services.list");
-    // A host bb gives no name has none; one only an environment names comes last.
-    expect(list.hosts).toEqual([
+    // A host bb gives no name has none; one only an environment names comes last;
+    // one without environments is not listed.
+    expect(list.hosts.map(({ id, name, local }: any) => ({ id, name, local }))).toEqual([
       { id: "host_3", name: null, local: false },
       { id: "host_2", name: "lima-strata", local: false },
       { id: "host_1", name: "desk-mac", local: true },
@@ -312,49 +389,144 @@ describe("services: what is listed", () => {
     ]);
   });
 
-  it("SVC-32: when bb's hosts cannot be listed, each host is still listed, without a name", async () => {
+  it("SVC-32: when bb's hosts cannot be listed, each host with environments is still listed, without a name", async () => {
     const server = await startServer(servicesWorld(), servicesMachine());
     server.sdk.hosts.list.mockRejectedValue(new Error("offline"));
     const list = await server.call("services.list");
-    expect(list.hosts).toEqual([
+    expect(list.hosts.map(({ id, name, local }: any) => ({ id, name, local }))).toEqual([
       { id: "host_1", name: null, local: true },
       { id: "host_2", name: null, local: false },
     ]);
   });
 
-  it("SVC-11: the machine running bb is bb's primary host; when bb does not say, no environment is checked", async () => {
+  it("SVC-11: when bb does not say which host it runs on, every host is still scanned, none marked as bb's", async () => {
     const server = await startServer(servicesWorld({ localHostId: null }), servicesMachine());
     const list = await server.call("services.list");
-    expect(list.hostKnown).toBe(false);
-    expect(list.groups).toHaveLength(4);
-    expect(list.groups.every((g: any) => !g.checked && g.services.length === 0)).toBe(true);
+    expect(list.hosts.map((h: any) => [h.id, h.local, h.scan])).toEqual([
+      ["host_1", false, "listed"],
+      ["host_2", false, "listed"],
+    ]);
+    expect(byPid(list, 48345)).toMatchObject({ hostId: "host_1" });
   });
 
-  it("SVC-11: when bb's config cannot be read, no environment is checked either", async () => {
-    const server = await startServer(servicesWorld(), servicesMachine());
-    server.sdk.system.config.mockRejectedValue(new Error("offline"));
-    const list = await server.call("services.list");
-    expect(list.hostKnown).toBe(false);
-    expect(list.groups.every((g: any) => !g.checked)).toBe(true);
-    // Asked again on the next scan.
-    server.sdk.system.config.mockResolvedValue({ primaryHostId: "host_1" });
-    expect((await server.call("services.list")).hostKnown).toBe(true);
-  });
-
-  it("SVC-12: where lsof is not installed, the list says detection is unavailable", async () => {
+  it("SVC-12: where lsof is not installed on a host, that host says detection is unavailable; the others list", async () => {
     const m = servicesMachine();
     m.lsof = false;
-    const server = await startServer(servicesWorld(), m);
-    expect(await server.call("services.list")).toEqual({
-      available: false,
-      hostKnown: true,
-      hosts: [
-        { id: "host_1", name: "desk-mac", local: true },
-        { id: "host_2", name: "lima-strata", local: false },
-      ],
-      groups: [],
+    const server = await startServer(servicesWorld(), m, { hosts: { host_2: remoteMachine() } });
+    const list = await server.call("services.list");
+    expect(list.hosts.map((h: any) => [h.id, h.name, h.scan])).toEqual([
+      ["host_1", "desk-mac", "unavailable"],
+      ["host_2", "lima-strata", "listed"],
+    ]);
+    expect(list.groups.map((g: any) => g.environmentId)).toEqual(["env_remote"]);
+  });
+});
+
+describe("services: on other hosts", () => {
+  async function withRemote(options: Parameters<typeof startServer>[2] = {}) {
+    const server = await startServer(servicesWorld(), servicesMachine(), {
+      hosts: { host_2: remoteMachine() },
+      ...options,
+    });
+    const list = await server.call("services.list");
+    return { server, list };
+  }
+
+  it("SVC-8, SVC-13: Stop goes to the process's own host, whose host entry checks and signals it there", async () => {
+    const { server } = await withRemote();
+    expect(await server.stop(33438, STARTED_AT, false, "host_2")).toEqual({
+      outcome: "signalled",
+      count: 1,
+    });
+    expect(server.host("host_2")?.kills).toEqual([{ target: -33438, signal: "SIGTERM" }]);
+    // desk-mac's Postgres, with the same PID, is untouched.
+    expect(server.kills).toEqual([]);
+    const stops = server.harness.experimental_hostRpcCalls.filter((c) => c.method === "stop");
+    expect(stops.map((c) => c.hostId)).toEqual(["host_2"]);
+  });
+
+  it("SVC-13: a stop names the host it was listed on; a PID that host did not list, or an unscanned host, is never asked to stop", async () => {
+    const { server } = await withRemote();
+    // host_1's PID 51002 was never listed on host_2.
+    expect(
+      await server.call("services.stop", {
+        hostId: "host_2",
+        pid: 51002,
+        startedAt: Date.parse("Sat Oct 17 23:40:00 2026"),
+        force: true,
+        expected: { scope: "process", target: 51002, count: 1 },
+      }),
+    ).toEqual({ outcome: "changed" });
+    // A host that is not scanned is never asked.
+    expect(
+      await server.call("services.stop", {
+        hostId: "host_7",
+        pid: 33438,
+        startedAt: STARTED_AT,
+        force: true,
+        expected: { scope: "process", target: 33438, count: 1 },
+      }),
+    ).toEqual({ outcome: "changed" });
+    expect(server.harness.experimental_hostRpcCalls.filter((c) => c.method === "stop")).toEqual([]);
+    expect(server.host("host_2")?.kills).toEqual([]);
+  });
+
+  it("SVC-5, SVC-33: the log tail is read on the process's host", async () => {
+    const { server } = await withRemote();
+    expect(await server.call("services.log", server.id(33438, STARTED_AT, "host_2"))).toEqual({
+      outcome: "log",
+      path: "/home/me/repo/.agents/api.log",
+      text: "remote api ready\n",
       error: null,
     });
+  });
+
+  it("SVC-33: of a process's environment, only bb's and the agent service variables reach the server", async () => {
+    const { server, list } = await withRemote();
+    const scans = server.harness.experimental_hostRpcCalls.filter((c) => c.method === "scan");
+    expect(scans.length).toBeGreaterThan(0);
+    expect(JSON.stringify(list)).not.toContain("s3cr3t-token");
+    expect(JSON.stringify(list)).not.toContain("API_TOKEN");
+  });
+
+  it("SVC-6: another host's ports open through bb's shared-port tunnel, routed only when opened, and only while listed", async () => {
+    const { server, list } = await withRemote();
+    expect(list.hosts.find((h: any) => h.id === "host_2").link).toEqual({
+      kind: "tunnel",
+      label: "lima-strata-gate",
+      baseDomain: "getbb.app",
+    });
+    expect(list.hosts.find((h: any) => h.id === "host_1").link).toEqual({ kind: "loopback" });
+    // Listing routes nothing.
+    expect(server.harness.sharedPortDeclarations).toEqual([]);
+    expect(
+      await server.call("services.open", { ...server.id(33438, STARTED_AT, "host_2"), port: 8080 }),
+    ).toEqual({ outcome: "url", url: "https://lima-strata-gate--8080.getbb.app" });
+    expect(server.harness.sharedPortDeclarations).toEqual([{ hostId: "host_2", ports: [8080] }]);
+    // A port the process does not list is not routed.
+    expect(
+      await server.call("services.open", { ...server.id(33438, STARTED_AT, "host_2"), port: 22 }),
+    ).toEqual({ outcome: "ended" });
+    // This host's ports open on 127.0.0.1, with nothing routed.
+    expect(
+      await server.call("services.open", { ...server.id(33438, STARTED_AT), port: 55400 }),
+    ).toEqual({ outcome: "url", url: "http://127.0.0.1:55400" });
+    expect(server.harness.sharedPortDeclarations).toHaveLength(1);
+    // Once the server is gone from the list, its port is no longer routed.
+    server.host("host_2")?.host.kill(33438, "SIGKILL");
+    await server.call("services.list");
+    expect(server.harness.sharedPortDeclarations.at(-1)).toEqual({ hostId: "host_2", ports: [] });
+  });
+
+  it("SVC-6: when bb cannot tunnel to a host, its ports do not open, and the list says why", async () => {
+    const { server, list } = await withRemote({ tunnels: {} });
+    const link = list.hosts.find((h: any) => h.id === "host_2").link;
+    expect(link.kind).toBe("none");
+    expect(link.reason).toMatch(/^bb can't open this host's ports here: /);
+    expect(
+      await server.call("services.open", { ...server.id(33438, STARTED_AT, "host_2"), port: 8080 }),
+    ).toEqual({ outcome: "none", reason: link.reason });
+    expect(server.harness.sharedPortDeclarations).toEqual([]);
   });
 });
 
@@ -372,7 +544,9 @@ describe("services: stopping", () => {
     const pg = server.machine.processes.find((p) => p.pid === 33438)!;
     pg.start = "Sun Oct 18 09:00:00 2026";
     expect(await server.stop(33438, STARTED_AT, false)).toEqual({ outcome: "changed" });
-    expect(await server.call("services.plan", { pid: 33438, startedAt: STARTED_AT })).toEqual({
+    expect(
+      await server.call("services.plan", { hostId: "host_1", pid: 33438, startedAt: STARTED_AT }),
+    ).toEqual({
       outcome: "changed",
     });
     expect(server.kills).toEqual([]);
@@ -384,6 +558,7 @@ describe("services: stopping", () => {
       expect(
         // Even with an expectation that matches what a signal would reach.
         await server.call("services.stop", {
+          hostId: "host_1",
           pid,
           startedAt: STARTED_AT,
           force: true,
@@ -407,7 +582,9 @@ describe("services: stopping", () => {
 
   it("SVC-19: a launch whose group leader is gone is stopped as a group, launcher and watcher included", async () => {
     const { server } = await listed();
-    expect(await server.call("services.plan", { pid: 48345, startedAt: API_STARTED })).toEqual({
+    expect(
+      await server.call("services.plan", { hostId: "host_1", pid: 48345, startedAt: API_STARTED }),
+    ).toEqual({
       outcome: "ready",
       scope: "group",
       target: 48263,
@@ -428,6 +605,7 @@ describe("services: stopping", () => {
   it("SVC-19: a listener leading its own group signals the group", async () => {
     const { server } = await listed();
     const plan = await server.call("services.plan", {
+      hostId: "host_1",
       pid: 51002,
       startedAt: Date.parse("Sat Oct 17 23:40:00 2026"),
     });
@@ -453,7 +631,9 @@ describe("services: stopping", () => {
     );
     const server = await startServer(servicesWorld(), m);
     await server.call("services.list");
-    expect(await server.call("services.plan", { pid: 961, startedAt: STARTED_AT })).toMatchObject({
+    expect(
+      await server.call("services.plan", { hostId: "host_1", pid: 961, startedAt: STARTED_AT }),
+    ).toMatchObject({
       scope: "group",
       commands: ["zsh -c pnpm dev", "node dev.js"],
     });
@@ -482,7 +662,9 @@ describe("services: stopping", () => {
     const server = await startServer(servicesWorld(), m);
     await server.call("services.list");
     for (const pid of [971, 981, 991]) {
-      expect(await server.call("services.plan", { pid, startedAt: STARTED_AT })).toEqual({
+      expect(
+        await server.call("services.plan", { hostId: "host_1", pid, startedAt: STARTED_AT }),
+      ).toEqual({
         outcome: "ready",
         scope: "process",
         target: pid,
@@ -520,14 +702,16 @@ describe("services: stopping", () => {
     const server = await startServer(servicesWorld(), m);
     await server.call("services.list");
     for (const pid of [1101, 1201]) {
-      expect(await server.call("services.plan", { pid, startedAt: STARTED_AT })).toMatchObject({
+      expect(
+        await server.call("services.plan", { hostId: "host_1", pid, startedAt: STARTED_AT }),
+      ).toMatchObject({
         scope: "process",
         target: pid,
       });
     }
     // The launch's own group, every member read: still the whole group.
     expect(
-      await server.call("services.plan", { pid: 48345, startedAt: API_STARTED }),
+      await server.call("services.plan", { hostId: "host_1", pid: 48345, startedAt: API_STARTED }),
     ).toMatchObject({ scope: "group", target: 48263 });
   });
 
@@ -556,7 +740,9 @@ describe("services: stopping", () => {
     );
     const server = await startServer(servicesWorld(), m);
     await server.call("services.list");
-    expect(await server.call("services.plan", { pid: 2002, startedAt: STARTED_AT })).toEqual({
+    expect(
+      await server.call("services.plan", { hostId: "host_1", pid: 2002, startedAt: STARTED_AT }),
+    ).toEqual({
       outcome: "ready",
       scope: "process",
       target: 2002,
@@ -583,13 +769,18 @@ describe("services: stopping", () => {
 describe("services: stopping what was confirmed", () => {
   it("SVC-19: when the group changed between the confirmation and Stop, nothing is signalled", async () => {
     const { server } = await listed();
-    const plan = await server.call("services.plan", { pid: 48345, startedAt: API_STARTED });
+    const plan = await server.call("services.plan", {
+      hostId: "host_1",
+      pid: 48345,
+      startedAt: API_STARTED,
+    });
     const expected = { scope: plan.scope, target: plan.target, count: plan.commands.length };
     expect(expected).toEqual({ scope: "group", target: 48263, count: 3 });
     // The watcher started another process in the group meanwhile.
     server.machine.processes.push({ pid: 48373, pgid: 48263, command: "esbuild --service" });
     expect(
       await server.call("services.stop", {
+        hostId: "host_1",
         pid: 48345,
         startedAt: API_STARTED,
         force: false,
@@ -603,6 +794,7 @@ describe("services: stopping what was confirmed", () => {
     };
     expect(
       await server.call("services.stop", {
+        hostId: "host_1",
         pid: 48345,
         startedAt: API_STARTED,
         force: false,
@@ -658,7 +850,11 @@ describe("services: logs", () => {
     m.files["/Users/me/.agents/pg.log"] = `${line.repeat(700)}last line\n`;
     const server = await startServer(servicesWorld(), m);
     await server.call("services.list");
-    const log = await server.call("services.log", { pid: 33438, startedAt: STARTED_AT });
+    const log = await server.call("services.log", {
+      hostId: "host_1",
+      pid: 33438,
+      startedAt: STARTED_AT,
+    });
     expect(log.outcome).toBe("log");
     expect(log.path).toBe("/Users/me/.agents/pg.log");
     expect(log.text.length).toBeLessThanOrEqual(LOG_TAIL_BYTES);
@@ -670,6 +866,7 @@ describe("services: logs", () => {
     const { server } = await listed();
     expect(
       await server.call("services.log", {
+        hostId: "host_1",
         pid: 51002,
         startedAt: Date.parse("Sat Oct 17 23:40:00 2026"),
       }),
@@ -680,7 +877,9 @@ describe("services: logs", () => {
     const { server } = await listed();
     server.machine.processes = server.machine.processes.filter((p) => p.pid !== 33438);
     await server.call("services.list");
-    expect(await server.call("services.log", { pid: 33438, startedAt: STARTED_AT })).toEqual({
+    expect(
+      await server.call("services.log", { hostId: "host_1", pid: 33438, startedAt: STARTED_AT }),
+    ).toEqual({
       outcome: "ended",
     });
   });

@@ -1,4 +1,4 @@
-// What `lsof` and `ps` say about the processes on the machine running bb:
+// What `lsof` and `ps` say about the processes on a host:
 // TCP listeners, their start time, working folder, standard output, and bb
 // environment variables (finding 2026-10-17-what-marks-a-process-as-bb-started).
 //
@@ -12,10 +12,13 @@ export class CommandMissing extends Error {
   }
 }
 
-/** The machine running bb, as far as the Services page needs it. */
+/** The host a host entry runs on, as far as the Services page needs it. */
 export interface ProcessHost {
   platform: string;
-  /** This server's own PID: it, its ancestors, and their groups are bb's (SVC-22). */
+  /**
+   * The host entry's own PID: it, its ancestors (bb's daemon there), and
+   * their groups are bb's (SVC-22).
+   */
   selfPid: number;
   /**
    * bb's executable (the server's `process.execPath`): processes running it
@@ -149,7 +152,7 @@ export function parseProcesses(output: string): ProcessInfo[] {
 }
 
 /**
- * SVC-22: bb's own processes: the server running this plugin, its ancestors
+ * SVC-22: bb's own processes: the host entry (or server) running this plugin, its ancestors
  * up to (not including) PID 1, every process in their process groups, and
  * every process running bb's executable. Never listed, never signalled.
  */

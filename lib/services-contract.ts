@@ -1,6 +1,7 @@
 // The Services page's plugin RPC: what the page asks the server entry, which
-// scans and signals processes on the machine running bb (ADR 202610171646).
-// The page imports only the types; the schemas run on the server.
+// has each host's host entry scan and signal processes there (ADR
+// 202610171646, 202612111332). The page imports only the types; the schemas
+// run on the server.
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
@@ -18,8 +19,12 @@ export const serviceSetSchema = z.object({
   case: z.string().nullable(),
 });
 
-/** A listed process. `pid` with `startedAt` is its identity (SVC-8). */
-export const serviceSchema = z.object({
+/**
+ * A process as a host entry lists it (SVC-2, SVC-33): only what bb's and the
+ * agent service record's variables say leaves the host, never the rest of
+ * its environment.
+ */
+export const hostServiceSchema = z.object({
   pid: z.number().int(),
   /** SVC-4: its TCP listening ports, ascending. */
   ports: z.array(z.number().int()),
@@ -29,8 +34,6 @@ export const serviceSchema = z.object({
   environmentId: z.string(),
   /** SVC-18: from `BB_THREAD_ID`. */
   threadId: z.string().nullable(),
-  /** SVC-18: the thread's title, when bb knows the thread. */
-  threadTitle: z.string().nullable(),
   /** SVC-5: standard output, when it is a regular file. */
   logPath: z.string().nullable(),
   /** SVC-26: from `AGENT_SERVICE_NAME`. */
@@ -39,35 +42,60 @@ export const serviceSchema = z.object({
   set: serviceSetSchema.nullable(),
 });
 
-/** SVC-14: one environment's processes, or SVC-11: an environment not checked. */
+/**
+ * A listed process. `hostId` with `pid` and `startedAt` is its identity
+ * (SVC-8): PIDs repeat across hosts.
+ */
+export const serviceSchema = hostServiceSchema.extend({
+  /** SVC-11: the host it runs on, where its host entry listed it. */
+  hostId: z.string(),
+  /** SVC-18: the thread's title, when bb knows the thread. */
+  threadTitle: z.string().nullable(),
+});
+
+/** SVC-14: one environment's processes; only environments with some are listed. */
 export const serviceGroupSchema = z.object({
   projectId: z.string(),
   projectName: z.string(),
   environmentId: z.string(),
   /** SVC-14: the name as Services shows it. */
   environmentName: z.string(),
-  /** SVC-11: false for an environment on another host. */
-  checked: z.boolean(),
+  /** SVC-11: the host the environment is on. */
+  hostId: z.string(),
   services: z.array(serviceSchema),
 });
 
-/** SVC-32: a host bb knows, or one an environment is on. */
+/**
+ * SVC-6: how a host's ports open: on this host at `127.0.0.1`; on another,
+ * through bb's shared-port tunnel for it, as `<label>--<port>.<baseDomain>`;
+ * or not at all, with why.
+ */
+export const portLinkSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("loopback") }),
+  z.object({ kind: z.literal("tunnel"), label: z.string(), baseDomain: z.string() }),
+  z.object({ kind: z.literal("none"), reason: z.string() }),
+]);
+
+/** SVC-11, SVC-32: a host that has environments, and how its scan went. */
 export const hostSchema = z.object({
   id: z.string(),
   /** As bb names it; null when bb gives no name. */
   name: z.string().nullable(),
-  /** SVC-11: the host bb runs on. */
+  /** The host bb runs on. */
   local: z.boolean(),
+  /**
+   * SVC-12: "unavailable" where `lsof` is not; SVC-31: "failed" when its
+   * scan failed or timed out, or it is waiting out a backoff.
+   */
+  scan: z.enum(["listed", "unavailable", "failed"]),
+  /** SVC-6: how its ports open. */
+  link: portLinkSchema,
 });
 
 export const servicesListSchema = z.object({
-  /** SVC-12: false where `lsof` is not available. */
-  available: z.boolean(),
-  /** SVC-11: bb said which host it runs on; when not, no environment is checked. */
-  hostKnown: z.boolean(),
   /**
-   * SVC-32: bb's hosts in bb's order, then any other host an environment is
-   * on, in the environments' order; the view names the local one.
+   * SVC-11, SVC-32: the hosts that have environments: bb's hosts in bb's
+   * order, then any other, in the environments' order.
    */
   hosts: z.array(hostSchema),
   /** SVC-14: in bb's order of projects and environments. */
@@ -76,7 +104,12 @@ export const servicesListSchema = z.object({
   error: z.string().nullable(),
 });
 
-const identitySchema = z.object({ pid: z.number().int(), startedAt: z.number() }).strict();
+/** A process on a host, as its host entry knows it (SVC-8, SVC-13). */
+export const hostIdentitySchema = z
+  .object({ pid: z.number().int(), startedAt: z.number() })
+  .strict();
+
+const identitySchema = hostIdentitySchema.extend({ hostId: z.string().min(1) }).strict();
 
 const changedSchema = z.object({ outcome: z.literal("changed") });
 
@@ -94,7 +127,7 @@ export const stopPlanSchema = z.discriminatedUnion("outcome", [
 ]);
 
 /** SVC-19: what the confirmation said; Stop signals nothing else. */
-const expectedSchema = z
+export const expectedSchema = z
   .object({
     scope: z.enum(["group", "process"]),
     target: z.number().int(),
@@ -120,6 +153,31 @@ export const connectSchema = z.discriminatedUnion("outcome", [
   }),
 ]);
 
+export const stopResultSchema = z.discriminatedUnion("outcome", [
+  changedSchema,
+  z.object({ outcome: z.literal("signalled"), count: z.number().int() }),
+]);
+
+/** SVC-5: the last 64 KB of the process's log file. */
+export const logSchema = z.discriminatedUnion("outcome", [
+  z.object({ outcome: z.literal("ended") }),
+  z.object({ outcome: z.literal("none") }),
+  z.object({
+    outcome: z.literal("log"),
+    path: z.string(),
+    text: z.string(),
+    /** The file could not be read. */
+    error: z.string().nullable(),
+  }),
+]);
+
+/** SVC-6: where a port of a listed process opens, once bb routes it. */
+export const openSchema = z.discriminatedUnion("outcome", [
+  z.object({ outcome: z.literal("ended") }),
+  z.object({ outcome: z.literal("url"), url: z.string() }),
+  z.object({ outcome: z.literal("none"), reason: z.string() }),
+]);
+
 export const servicesContract = defineRpcContract({
   "services.list": { input: z.null(), output: servicesListSchema },
   /** SVC-19: what Stop would signal, for its confirmation. */
@@ -127,31 +185,24 @@ export const servicesContract = defineRpcContract({
   /** SVC-8, SVC-9: SIGTERM, or SIGKILL with `force`, after the identity check. */
   "services.stop": {
     input: identitySchema.extend({ force: z.boolean(), expected: expectedSchema }).strict(),
-    output: z.discriminatedUnion("outcome", [
-      changedSchema,
-      z.object({ outcome: z.literal("signalled"), count: z.number().int() }),
-    ]),
+    output: stopResultSchema,
   },
   /** SVC-5: the last 64 KB of the process's log file. */
-  "services.log": {
-    input: identitySchema,
-    output: z.discriminatedUnion("outcome", [
-      z.object({ outcome: z.literal("ended") }),
-      z.object({ outcome: z.literal("none") }),
-      z.object({
-        outcome: z.literal("log"),
-        path: z.string(),
-        text: z.string(),
-        /** The file could not be read. */
-        error: z.string().nullable(),
-      }),
-    ]),
+  "services.log": { input: identitySchema, output: logSchema },
+  /** SVC-6: the URL a listed process's port opens at, routing it through bb's tunnel if needed. */
+  "services.open": {
+    input: identitySchema.extend({ port: z.number().int().min(1).max(65535) }).strict(),
+    output: openSchema,
   },
   /** SVC-28: the selected process's URLs and its set's credentials, read from its record now. */
   "services.connect": { input: identitySchema, output: connectSchema },
 });
 
+export type HostService = z.infer<typeof hostServiceSchema>;
 export type Service = z.infer<typeof serviceSchema>;
+export type PortLink = z.infer<typeof portLinkSchema>;
+export type ServiceLog = z.infer<typeof logSchema>;
+export type StopResult = z.infer<typeof stopResultSchema>;
 export type ServiceSet = z.infer<typeof serviceSetSchema>;
 export type Connect = z.infer<typeof connectSchema>;
 export type ServiceGroup = z.infer<typeof serviceGroupSchema>;

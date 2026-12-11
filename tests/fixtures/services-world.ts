@@ -3,6 +3,8 @@
 // whose folder is outside every environment, a vite in a bb terminal, one
 // started by hand, and processes that belong to no environment.
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
+import { experimental_createHostEntryHarness } from "@get-bb/plugin-sdk/testing/host";
+import { createHostEntry } from "../../lib/host-entry";
 import { createPlugin } from "../../server";
 import { fakeSdk, thread, type World, world } from "./fake-bb";
 import { agentEnv, type FakeFile, fakeHost, type Machine, machine } from "./fake-host";
@@ -130,6 +132,29 @@ export function servicesMachine(): Machine {
   );
 }
 
+/**
+ * lima-strata (host_2): a Linux host whose agent API server, in env_remote's
+ * folder, has the same PID as desk-mac's Postgres, and a secret in its
+ * environment.
+ */
+export function remoteMachine(): Machine {
+  const m = machine(
+    [
+      {
+        pid: 33438,
+        command: "node server.js",
+        cwd: "/home/me/repo",
+        stdout: { type: "REG", path: "/home/me/repo/.agents/api.log" },
+        env: { ...agentEnv("env_remote", "thr_map"), API_TOKEN: "s3cr3t-token" },
+        ports: [8080],
+      },
+    ],
+    { "/home/me/repo/.agents/api.log": "remote api ready\n" },
+  );
+  m.platform = "linux";
+  return m;
+}
+
 /** An agent service record's path, as a producer sets `AGENT_SERVICE_RECORD`. */
 export const RECORD = "/Users/me/.agents/throwaway-services/20261017-201623-d32d/services.json";
 
@@ -194,37 +219,104 @@ export async function disposeServers(): Promise<void> {
   for (const dispose of disposers.splice(0)) await dispose();
 }
 
-/** The plugin's server over `w` and `m`, as the page and the CLI reach it. */
-export async function startServer(w: World, m: Machine) {
+/** How another host answers its host entry's calls, when it is not a pretend machine. */
+export type HostState = Machine | "offline" | "hangs";
+
+export interface ServerOptions {
+  /**
+   * The other hosts, by id; each host an environment is on that is not here
+   * (nor host_1) answers with no servers.
+   */
+  hosts?: Record<string, HostState>;
+  /** `bb.hosts.ensureSharedPortTunnel` by host; host_2 has one unless set. */
+  tunnels?: Record<string, { label: string; baseDomain: string }>;
+  now?: () => number;
+  scanTimeoutMs?: number;
+}
+
+/**
+ * The plugin's server over `w`, with `m` as host_1 (where bb runs), as the
+ * page and the CLI reach it. Each host's calls go through the plugin's real
+ * host entry over that host's pretend machine, with the daemon's validation.
+ */
+export async function startServer(w: World, m: Machine, options: ServerOptions = {}) {
   const bb = fakeSdk(w);
-  const fake = fakeHost(m);
+  // Read at each call, so a test can bring a host back.
+  const stateOf = (hostId: string): HostState | undefined =>
+    hostId === "host_1" ? m : options.hosts?.[hostId];
+  const fakes = new Map<string, ReturnType<typeof fakeHost>>();
+  const entries = new Map<string, ReturnType<typeof experimental_createHostEntryHarness>>();
+  const harnessFor = (hostId: string) => {
+    let entry = entries.get(hostId);
+    if (!entry) {
+      const state = stateOf(hostId) ?? machine([]);
+      if (typeof state === "string") throw new Error(`unexpected state ${state}`);
+      const fake = fakeHost(state);
+      fakes.set(hostId, fake);
+      entry = experimental_createHostEntryHarness(createHostEntry(fake.host));
+      entries.set(hostId, entry);
+    }
+    return entry;
+  };
   const { bb: api, harness } = createFakePluginHost({
     pluginId: "undershell",
     sdk: bb.sdk as any,
+    sharedPortTunnelIdentities: options.tunnels ?? {
+      host_2: { label: "lima-strata-gate", baseDomain: "getbb.app" },
+    },
+    experimental_callHostRpc: (call) => {
+      const state = stateOf(call.hostId);
+      if (state === "offline") {
+        throw Object.assign(new Error("Host is not connected"), {
+          status: 502,
+          body: { code: "host_unavailable", retryable: false },
+        });
+      }
+      if (state === "hangs") {
+        return new Promise((_, reject) =>
+          call.signal?.addEventListener("abort", () => reject(new Error("cancelled"))),
+        );
+      }
+      return harnessFor(call.hostId).experimental_call(call.method as any, call.input as any);
+    },
   });
-  await createPlugin(api, fake.host);
-  disposers.push(() => harness.lifecycle.dispose());
+  await createPlugin(api, {
+    now: options.now,
+    scanTimeoutMs: options.scanTimeoutMs,
+  });
+  disposers.push(async () => {
+    await harness.lifecycle.dispose();
+    for (const entry of entries.values()) await entry.experimental_dispose();
+  });
+  harnessFor("host_1");
+  const local = fakes.get("host_1") as ReturnType<typeof fakeHost>;
   const call = (method: string, input: unknown = null) =>
     harness.behavior.callRpc(method, input) as Promise<any>;
+  /** The identity a call names a process by: host_1's unless `hostId` says. */
+  const id = (pid: number, startedAt: number, hostId = "host_1") => ({ hostId, pid, startedAt });
   return {
     sdk: bb.sdk,
     machine: m,
-    kills: fake.kills,
-    calls: fake.calls,
-    reads: fake.reads,
+    kills: local.kills,
+    calls: local.calls,
+    reads: local.reads,
+    /** Another host's pretend machine, once it was asked something. */
+    host: (hostId: string) => fakes.get(hostId),
+    harness,
     call,
+    id,
     runCli: harness.behavior.runCli.bind(harness.behavior),
     /**
      * Stop as the page does: plan, then stop expecting that plan. Without a
      * plan (the process changed), it expects the listener alone.
      */
-    async stop(pid: number, startedAt: number, force: boolean) {
-      const plan = await call("services.plan", { pid, startedAt });
+    async stop(pid: number, startedAt: number, force: boolean, hostId = "host_1") {
+      const plan = await call("services.plan", id(pid, startedAt, hostId));
       const expected =
         plan.outcome === "ready"
           ? { scope: plan.scope, target: plan.target, count: plan.commands.length }
           : { scope: "process", target: pid, count: 1 };
-      return call("services.stop", { pid, startedAt, force, expected });
+      return call("services.stop", { ...id(pid, startedAt, hostId), force, expected });
     },
   };
 }
