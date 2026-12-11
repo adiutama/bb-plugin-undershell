@@ -1,6 +1,6 @@
 # Commands
 
-- Status: agreed
+- Status: implemented
 - Prefix: CMD
 - Decisions: 202612110819, 202612111134
 

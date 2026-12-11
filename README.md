@@ -4,8 +4,9 @@ It started as Terminal Hub ([docs/PIVOT.md](docs/PIVOT.md); last version tagged 
 
 A [BB](https://getbb.app) plugin that lists the servers running in your
 checkouts and worktrees, whether agents started them detached or they run in a
-terminal, and lets you stop them. Live terminals stay in bb's own thread
-sidebar.
+terminal, and lets you stop them; and that keeps a read-only log of the shell
+commands agents ran, in every thread of every project. Live terminals stay in
+bb's own thread sidebar.
 
 Requires bb 0.46 or later.
 
@@ -21,15 +22,60 @@ bb plugin install .
 Upgrading from Terminal Hub? Run `bb plugin uninstall terminal-hub` first.
 
 bb builds the page on install. An **Undershell** entry appears in the rail; it
-opens the Services view.
+opens the Commands view the first time, and after that the view you last
+showed. Switch views from its title bar: **Commands · Services 3**.
 
 ## Use
+
+### Commands
+
+Open **Undershell** from the rail and pick **Commands** in its title bar to
+see the shell commands agents ran, newest first, across every thread bb lists:
+every project, archived threads, side and quick chats, and threads on other
+machines. Only commands count (bb's `commandExecution` items); file edits, tool
+and MCP calls are not listed.
+
+- One flat table: when it ran (the time of day today, else the date; point at
+  it for the full date), the command on one line (point at it to read it
+  whole; Codex's `bash -lc '…'` wrapper is taken off), the thread (bb's own
+  link, which opens the thread at the message that ran the command; point at
+  it for `project › environment`), the project, and the exit code, red when
+  not 0. A command still going shows **running**; one whose turn ended without
+  a result shows **no result recorded**; one you denied shows **denied**.
+- **Where** narrows to a project or one of its environments; **Failed** (exit
+  code not 0) and **Running** narrow further. A row's **⋯** menu copies the
+  command or its folder and offers **Show only this thread**, which shows a
+  chip with the thread's title; **×** on the chip removes it. **Find** (press
+  `/`) narrows by every word, in the command, its folder, the thread's title,
+  the environment or the project.
+- Click a row (or press Enter on it; ↑ and ↓ move between rows) to open a
+  drawer with the exit code, the time and how long it took, `project ›
+  environment`, the folder, the exact command to select or copy, and the output
+  bb recorded, read when you open it. Where bb cut a long output, the drawer
+  says so at the cut, and **Copy recorded output** copies what was kept.
+  **Open in thread** follows the same link as the thread cell. Esc or **×**
+  closes it.
+- The first load reads the last 7 days, newest threads first, and shows rows as
+  they come; the line above the table says how far it got ("Checking more
+  threads… (412/1,316)"). A thread that couldn't be read is counted there, with
+  **Retry**. **Load older** at the end reads the 7 days before the oldest row.
+  An empty result ("No agent commands in the last 7 days.") is only claimed
+  once every thread in scope has been read.
+- While the view shows, threads bb reports changed are read again within a
+  couple of seconds; new rows appear without moving the row you selected or
+  your scroll position. Nothing is read while the page is hidden.
+- It is an audit log: nothing in it runs, re-runs or stops a command.
+  Commands are shown, copied and searched exactly as bb recorded them, with
+  nothing masked, so a token typed on a command line shows here as it does in
+  the thread. The plugin keeps its index (commands, never their output) in its
+  own database on the machine running bb, and drops the rows of threads bb no
+  longer lists.
 
 ### Services
 
 Agents often start servers detached (`nohup … &`, a database's own daemon) so
 they outlive the session; those never show up as terminals. Open **Undershell**
-from the rail to see them (the title bar shows how many run): every process,
+from the rail and pick **Services** to see them (the switch shows how many run): every process,
 on any machine that has environments, that listens on a TCP port and belongs
 to one of your environments: an agent of that environment started it (bb's
 `BB_ENVIRONMENT_ID` variable), it runs inside the environment's folder, or,
@@ -73,8 +119,10 @@ processes are never listed or stopped.
   still be the one listed.
 - The selected row is not part of the URL, so a reload opens the view with
   nothing selected.
-- The list refreshes every 5 seconds while the page is shown, and not at all
-  while it is hidden. It needs `lsof` (macOS and Linux); without it the view
+- The list refreshes every 5 seconds while the Services view is shown (the
+  count every 30 seconds otherwise), and not at all while the page is hidden.
+  The keyboard works as in Commands: ↑ and ↓ move between rows, Enter opens
+  the drawer, Esc closes it, `/` jumps to **Find**. It needs `lsof` (macOS and Linux); without it the view
   says so.
 - Every machine with environments is checked at once, by the plugin's host
   entry running there; Stop, the log and the record are handled on the

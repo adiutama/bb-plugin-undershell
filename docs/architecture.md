@@ -8,7 +8,7 @@ How the code is laid out and how data moves through it. The behaviour lives in
 | File | Runs in | Does |
 | --- | --- | --- |
 | `server.ts` | bb server | Scans and signals processes for the Services view and keeps the Commands view's index, both over plugin RPC; registers the `bb undershell` CLI. |
-| `app.tsx` | bb app (browser) | Registers the `navPanel` whose page is the Services view, with the services count as its `headerContent` (ADR 202612110819). |
+| `app.tsx` | bb app (browser) | Registers the one `navPanel`: its page shows the Commands or the Services view, and its `headerContent` is the switch between them, with the services count on Services (CMD-1, ADR 202612110819). |
 | `skills/undershell/SKILL.md` | agent threads | Tells agents to check `services` before starting a server and to label detached ones. |
 
 The Services view has to look at processes on the machine running bb, which
@@ -59,11 +59,11 @@ useRpc().call ──► server.ts (bb.rpc) ──► lib/services.ts ──► l
   not, so Force stop can reach it (SVC-9). It
   names and orders environments with `lib/environments.ts` (SVC-14) and treats
   `system.config().primaryHostId` as this machine (SVC-11).
-- The title bar's count (`headerContent`) mounts apart from the page, so the
+- The title bar's switch (`headerContent`) mounts apart from the page, so the
   two share the latest list through `lib/services-store.ts`, never the URL.
-  The page runs the scans: every 5 s while the Services view shows, none while
-  hidden (SVC-10). The view reads the selected log every 2 s while the drawer
-  shows it.
+  The page runs the scans whichever view shows: every 5 s while the Services
+  view shows, every 30 s for the count otherwise, none while hidden (SVC-10).
+  The view reads the selected log every 2 s while the drawer shows it.
 
 | File | Role |
 | --- | --- |
@@ -77,7 +77,7 @@ useRpc().call ──► server.ts (bb.rpc) ──► lib/services.ts ──► l
 | `lib/services-cli.ts` | `bb undershell services`: which environment to list, and text and JSON for it. |
 | `lib/services-store.ts` | The latest list, shared by the title-bar count and the page. |
 | `lib/time.ts`, `lib/errors.ts` | Details: "2h", an error's message. |
-| `components/services-page.tsx` | The page, the title-bar count, the scan cadence, and the Services view: the port-led table with set rows and service names and its `⋯` menu, the stop confirmation, and the drawer with Open, Stop, Connect and the log (ADR 202610180433, 202610180513). |
+| `components/services-page.tsx` | The scan cadence and the Services view: the port-led table with set rows and service names and its `⋯` menu, the stop confirmation, and the drawer with Open, Stop, Connect and the log (ADR 202610180433, 202610180513). |
 | `components/dialogs.tsx` | The Stop confirmation (SVC-8). |
 | `components/empty-pane.tsx` | The pane with nothing to show. |
 | `components/ui/tooltip.tsx` | The program's full command line on hover (SVC-24). |
@@ -122,3 +122,50 @@ page (Commands view shown)
 | `lib/commands-contract.ts` | The RPC methods (`commands.sync`, `.retry`, `.output`), their schemas, and the window length; the page imports only its types. |
 | `lib/commands-item.ts` | Pure: which events are commands and messages (CMD-2), folding events into command records with their message (CMD-6), unwrapping (CMD-5), outcome (CMD-7), folder (CMD-9), duration (CMD-13). |
 | `lib/commands.ts` | The index: thread list and scope, dirty set, reading queue and concurrency, SQLite cursors and rows, deltas, progress and retry (CMD-19), output. |
+
+### The page side
+
+```
+components/undershell-page.tsx ── view: lib/view-store.ts (localStorage, CMD-1)
+  ├─ ViewSwitch (headerContent): Commands · Services <n>
+  └─ UndershellPage
+       ├─ useServicesPolling ──► lib/services-store.ts ◄── ViewSwitch's count
+       └─ CommandsView (components/commands-page.tsx)
+            ├─ useCommandsSync: commands.sync every 1 s while shown and visible
+            │    └─► lib/commands-store.ts (rows, threads, cursor, window)
+            ├─ lib/commands-view.ts: order, Where, filters, find, labels (pure)
+            └─ drawer: commands.output once per command (again once it completes)
+```
+
+- The page asks `commands.sync` about every second, and at once again while
+  the answer says `more`, only while the Commands view shows and the page is
+  visible (CMD-17). The store keeps rows and threads across view switches and
+  applies each answer by identity; a `reset` (another window after Load older,
+  or a new server run) is buffered until its last page, so the table never
+  empties midway. Load older only moves the window's start (CMD-15).
+- Rows carry no output. The drawer reads it with `commands.output` when it
+  opens, and reads it again when the row's outcome changes, as when a running
+  command completes.
+- New rows arrive above the ones shown. Before the browser paints, the view
+  puts the selected row, else the first row in view once scrolled, back where
+  it was on screen by moving the scroll position by as much (CMD-17); the
+  browser's own scroll anchoring is off there so the two don't add up.
+- The thread cell and Open in thread are bb's own message link: the app SDK's
+  `Markdown` renders `@thread:<id>#msg=<seq>` as a link that shows the thread's
+  title and opens the thread at that message (CMD-6); the SDK has no other way
+  to open a thread at a message. Open in thread clicks a copy of that link kept
+  out of sight.
+- `hooks/useTableKeyboard.ts` gives both views the same keyboard (CMD-20,
+  SVC-34): one row is the table's tab stop, the arrows move focus, the drawer
+  follows it while open, Esc closes it from anywhere in the view, and `/`
+  focuses find unless a text field has focus.
+
+| File | Role |
+| --- | --- |
+| `components/undershell-page.tsx` | The page and the title bar's switch (CMD-1, SVC-1). |
+| `components/commands-page.tsx` | The Commands view: sync cadence, toolbar, status line, table, `⋯` menu, drawer, scroll anchoring. |
+| `components/copy.tsx` | Copy to the clipboard with a toast, and the drawers' copy button. |
+| `lib/view-store.ts` | The view last shown, a local preference. |
+| `lib/commands-store.ts` | The page's copy of the index, built from `commands.sync` answers. |
+| `lib/commands-view.ts` | Pure: row order (CMD-4), Where and filters (CMD-10, CMD-11), find (CMD-12), empty messages (CMD-18), Exit labels (CMD-7), times and durations, the message mention (CMD-6), where bb cut the output (CMD-13). |
+| `hooks/useTableKeyboard.ts` | Rows by keyboard, shared by both views (CMD-20, SVC-34). |
