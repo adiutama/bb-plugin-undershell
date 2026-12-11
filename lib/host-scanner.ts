@@ -152,7 +152,8 @@ export class HostScanner {
     }
     // SVC-27: different sets' records are read at once, each within its timeout.
     await Promise.all(records.pending);
-    for (const service of await this.stillStopping(latest)) {
+    const listening = new Set(scan.listeners.map((listener) => listener.pid));
+    for (const service of await this.stillStopping(latest, listening)) {
       latest.set(service.pid, service);
       const file = this.logFiles.get(service.pid);
       if (file) logFiles.set(service.pid, file);
@@ -357,14 +358,19 @@ export class HostScanner {
   }
 
   /**
-   * SVC-9: listeners stopped from here that the scan no longer found (a
-   * process can close its port before it exits) but that still run with the
-   * start time they were listed with. The others are forgotten.
+   * SVC-9: listeners stopped from here that the scan no longer found
+   * listening (a process can close its port before it exits) but that still
+   * run with the start time they were listed with. One the scan still found
+   * listening keeps only the placement the scan gave it (SVC-2, SVC-13): when
+   * it gave none, it is forgotten, as are the others.
    */
-  private async stillStopping(found: ReadonlyMap<number, HostService>): Promise<HostService[]> {
+  private async stillStopping(
+    found: ReadonlyMap<number, HostService>,
+    listening: ReadonlySet<number>,
+  ): Promise<HostService[]> {
     for (const [pid, service] of this.stopped) {
       const now = found.get(pid);
-      if (now && now.startedAt !== service.startedAt) this.stopped.delete(pid);
+      if (now ? now.startedAt !== service.startedAt : listening.has(pid)) this.stopped.delete(pid);
     }
     const missing = [...this.stopped.values()].filter((service) => !found.has(service.pid));
     if (missing.length === 0) return [];
