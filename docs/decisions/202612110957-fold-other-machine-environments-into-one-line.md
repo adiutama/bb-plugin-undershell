@@ -14,9 +14,11 @@ followed by "Not checked: this environment is on another machine." Groups
 follow bb's order of projects and environments, so those rows sit between the
 local ones.
 
-In the user's bb, every kai-platform worktree lives on `lima-strata`, so with
-no filter the page is mostly not-checked rows, and the servers actually running
-on this machine are pushed below the fold. Each of those rows says the same
+Checked on the installed plugin (2026-12-11): bb knows 128 environments, 73 of
+them on `lima-strata`, all kai-platform worktrees. kai-platform comes first in
+bb's project order, so the page opens on 73 not-checked groups, about 5,300 px
+tall. A server started in this repo's worktree was the 74th group, at the very
+bottom; only the title bar's "1 running" said it was there. Each of those rows says the same
 thing; the only information in them is which environments live elsewhere.
 
 The pivot (ADR 202612110819) kept the Services table "as it is". This decision
@@ -31,7 +33,7 @@ can say which machine.
 
 - Environments on another machine no longer get a group header or a row of
   their own. After the last local group, the table ends with **one line per
-  other machine**: "Not checked: 14 environments on lima-strata". Hovering it
+  other machine**: "Not checked: 73 environments on lima-strata". Hovering it
   lists those environments as `project › environment`, in bb's order.
 - Machines are named as bb names them; when bb gives no name, the line says
   "another machine". Machines follow bb's order of hosts.
