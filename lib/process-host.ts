@@ -128,9 +128,10 @@ export function nodeProcessHost(): ProcessHost {
         await handle.close();
       }
     },
-    async readTail(path, bytes) {
-      // SVC-5, SVC-33: the path the scan found may have been replaced since:
-      // never through a symlink, never blocking on a FIFO, only a regular file.
+    async readTail(path, bytes, file) {
+      // SVC-5, SVC-33: the path the scan found may have been replaced since
+      // (the file, or a folder above it): never through a symlink, never
+      // blocking on a FIFO, only the file the scan found.
       const handle = await open(
         path,
         constants.O_RDONLY |
@@ -139,9 +140,11 @@ export function nodeProcessHost(): ProcessHost {
           (constants.O_NOCTTY ?? 0),
       );
       try {
-        const stat = await handle.stat();
-        if (!stat.isFile()) throw new Error(`${path} is not a regular file`);
-        const { size } = stat;
+        const opened = facts(await handle.stat({ bigint: true }));
+        if (opened.kind !== "file" || opened.dev !== file.dev || opened.ino !== file.ino) {
+          throw new Error(`${path} is no longer the file the process writes to`);
+        }
+        const { size } = opened;
         const start = Math.max(0, size - bytes);
         const buffer = Buffer.alloc(size - start);
         await handle.read(buffer, 0, buffer.length, start);

@@ -639,6 +639,83 @@ describe("services: on other hosts", () => {
     expect(asked()).toBe(2);
   });
 
+  it("SVC-2: a list made after a host's environments changed scans with them, even while a scan for the old ones is on its way", async () => {
+    const w = servicesWorld();
+    const remote = remoteMachine();
+    remote.processes.push({
+      pid: 4200,
+      command: "node new.js",
+      cwd: "/home/me/new",
+      env: {},
+      ports: [9090],
+    });
+    let release: (() => void) | undefined;
+    const server = await startServer(w, servicesMachine(), {
+      hosts: { host_2: remote },
+      // host_2's first scan is still on its way.
+      beforeCall: (call) =>
+        call.hostId === "host_2" && !release
+          ? new Promise<void>((resolve) => (release = resolve))
+          : undefined,
+    });
+    const first = server.call("services.list");
+    await vi.waitFor(() => expect(release).toBeDefined());
+    w.environments.push({
+      id: "env_new",
+      projectId: "proj_1",
+      name: "new-box",
+      branchName: null,
+      path: "/home/me/new",
+      hostId: "host_2",
+      status: "ready",
+    });
+    const cli = server.runCli(["services", "--environment", "env_new"]);
+    // The CLI has asked for its scan (its index and host reads are immediate).
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    release?.();
+    await first;
+    const listed = await cli;
+    expect(listed.stdout).toContain("  :9090  pid 4200");
+    const scans = server.harness.experimental_hostRpcCalls.filter(
+      (c) => c.hostId === "host_2" && c.method === "scan",
+    );
+    expect(scans.map((c: any) => c.input.environments.map((env: any) => env.id))).toEqual([
+      ["env_remote"],
+      ["env_remote", "env_new"],
+    ]);
+  });
+
+  it("SVC-2, SVC-13: a host that loses its environments while its first scan is on its way is not listed by that scan, nor stopped", async () => {
+    const w = servicesWorld();
+    let release: (() => void) | undefined;
+    const server = await startServer(w, servicesMachine(), {
+      hosts: { host_2: remoteMachine() },
+      beforeCall: (call) =>
+        call.hostId === "host_2" && !release
+          ? new Promise<void>((resolve) => (release = resolve))
+          : undefined,
+    });
+    const older = server.call("services.list");
+    await vi.waitFor(() => expect(release).toBeDefined());
+    w.environments = w.environments.filter((env) => env.hostId !== "host_2");
+    const newer = await server.call("services.list");
+    expect(newer.hosts.map((h: any) => h.id)).toEqual(["host_1"]);
+    release?.();
+    await older;
+    expect(await server.call("services.plan", server.id(33438, STARTED_AT, "host_2"))).toEqual({
+      outcome: "changed",
+    });
+    expect(
+      await server.call("services.stop", {
+        ...server.id(33438, STARTED_AT, "host_2"),
+        force: false,
+        expected: { scope: "group", target: 33438, count: 1 },
+      }),
+    ).toEqual({ outcome: "changed" });
+    expect(server.harness.experimental_hostRpcCalls.filter((c) => c.method !== "scan")).toEqual([]);
+    expect(server.host("host_2")?.kills).toEqual([]);
+  });
+
   it("SVC-13: a list that finishes after a newer one never brings back a process the newer one dropped", async () => {
     const w = servicesWorld();
     w.environments = w.environments.filter((env) => env.id === "env_remote");

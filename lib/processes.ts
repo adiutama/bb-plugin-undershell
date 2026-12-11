@@ -45,8 +45,16 @@ export interface ProcessHost {
    * `maxBytes` bytes (null otherwise). Rejects when it cannot be opened.
    */
   readOpened(path: string, maxBytes: number): Promise<FileFacts & { text: string | null }>;
-  /** Up to the last `bytes` bytes of a file, and whether it holds more. */
-  readTail(path: string, bytes: number): Promise<{ text: string; truncated: boolean }>;
+  /**
+   * SVC-5, SVC-33: up to the last `bytes` bytes of the regular file at `path`,
+   * and whether it holds more. Rejects unless the file opened is `file` (by
+   * device and inode), reached without a symlink at the end.
+   */
+  readTail(
+    path: string,
+    bytes: number,
+    file: Pick<FileFacts, "dev" | "ino">,
+  ): Promise<{ text: string; truncated: boolean }>;
   /** A signal to a PID, or to a process group when `target` is negative. */
   kill(target: number, signal: "SIGTERM" | "SIGKILL"): void;
 }

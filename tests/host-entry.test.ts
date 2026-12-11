@@ -2,7 +2,7 @@
 // the checks it makes before it reads or signals anything (SVC-13, SVC-22,
 // SVC-33), over a pretend machine.
 import { execFileSync } from "node:child_process";
-import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { experimental_createHostEntryHarness } from "@get-bb/plugin-sdk/testing/host";
@@ -136,9 +136,11 @@ describe("host entry", () => {
       await writeFile(other, "s3cr3t\n");
       const m = remoteMachine();
       m.processes[0]!.stdout = { type: "REG", path: log };
+      const real = nodeProcessHost();
       const { harness } = hostEntry(m, (fake) => ({
         ...fake,
-        readTail: nodeProcessHost().readTail,
+        lstat: real.lstat,
+        readTail: real.readTail,
       }));
       await harness.experimental_call("scan", { environments: ENVIRONMENTS });
       const read = () => harness.experimental_call("log", { pid: 33438, startedAt: STARTED_AT });
@@ -158,6 +160,40 @@ describe("host entry", () => {
       });
       await rm(log);
       execFileSync("mkfifo", [log]);
+      expect(await read()).toEqual({
+        outcome: "log",
+        path: log,
+        text: "",
+        error: expect.any(String),
+      });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("SVC-33: a log tail is read only from the file the scan found, not from another one its path reaches through a folder replaced since", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "th-log-"));
+    try {
+      const logs = join(dir, "logs");
+      const elsewhere = join(dir, "elsewhere");
+      await mkdir(logs);
+      await mkdir(elsewhere);
+      const log = join(logs, "api.log");
+      await writeFile(log, "remote api ready\n");
+      await writeFile(join(elsewhere, "api.log"), "s3cr3t\n");
+      const m = remoteMachine();
+      m.processes[0]!.stdout = { type: "REG", path: log };
+      const real = nodeProcessHost();
+      const { harness } = hostEntry(m, (fake) => ({
+        ...fake,
+        lstat: real.lstat,
+        readTail: real.readTail,
+      }));
+      await harness.experimental_call("scan", { environments: ENVIRONMENTS });
+      const read = () => harness.experimental_call("log", { pid: 33438, startedAt: STARTED_AT });
+      expect(await read()).toMatchObject({ text: "remote api ready\n", error: null });
+      await rename(logs, join(dir, "logs-old"));
+      await symlink(elsewhere, logs);
       expect(await read()).toEqual({
         outcome: "log",
         path: log,

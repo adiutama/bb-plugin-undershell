@@ -80,6 +80,9 @@ export function fakeHost(m: Machine) {
   /** Paths `readOpened` opened. */
   const reads: string[] = [];
   const fakeFile = (path: string): FakeFile => {
+    // A log file is a regular file.
+    const log = m.files[path];
+    if (log !== undefined) return { text: log };
     const found = m.records?.[path];
     if (found === undefined) {
       throw Object.assign(new Error(`ENOENT: ${path}`), { code: "ENOENT" });
