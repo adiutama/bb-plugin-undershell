@@ -10,6 +10,7 @@ import {
   commandsWorld,
   completed,
   DAY,
+  deferred,
   disposeCommands,
   NOW,
   Page,
@@ -402,6 +403,7 @@ describe("commands: reading threads", () => {
       ],
     };
     const { page } = await startCommands(w, { rowsPerSync: 2 });
+    await page().settle();
     const view = page();
     const first = await view.sync();
     expect(first).toMatchObject({ reset: true, more: true });
@@ -445,9 +447,7 @@ describe("commands: reading threads", () => {
     await view.settle();
     w.threads = w.threads.filter((t) => t.id !== "thr_2");
     emit("thread:changed", { entity: "thread", id: "thr_2", changes: ["thread-deleted"] });
-    await view.settle();
-    await view.settle();
-    expect(view.last.removedThreadIds).toEqual(["thr_2"]);
+    expect((await view.sync()).removedThreadIds).toEqual(["thr_2"]);
     expect(view.list().map((row) => row.itemId)).toEqual(["a"]);
     expect([...view.threads.keys()]).toEqual(["thr_1"]);
     // Gone from the index too: a new page gets only thr_1's rows.
@@ -569,5 +569,135 @@ describe("commands: reading threads", () => {
         .sort(),
     ).toEqual(["a", "b"]);
     expect(view.threads.get("thr_bad").read).toBe("read");
+  });
+});
+
+describe("commands: sync regressions", () => {
+  it("CMD-19: Retry reads a failed forward update with unchanged listing metadata", async () => {
+    const w = commandsWorld({
+      events: { thr_1: [request(1, T), ...ran(2, T, { id: "first", command: "pwd" })] },
+    });
+    const server = await startCommands(w);
+    const view = server.page();
+    await view.settle();
+    w.events?.thr_1.push(...ran(4, T + 2000, { id: "second", command: "ls" }));
+    server.sdk.threads.events.list.mockRejectedValueOnce(new Error("bb is busy"));
+    server.emit("thread:changed", { id: "thr_1", changes: ["events-appended"] });
+    await view.sync();
+    expect((await view.settle()).progress.failed).toEqual(["thr_1"]);
+
+    await server.call("commands.retry");
+    await view.settle();
+    expect(view.row("second")).toBeDefined();
+    expect(readsOf(server.sdk, "thr_1").at(-1)).toMatchObject({ afterSeq: "3" });
+  });
+
+  it("CMD-17: reads a previously out-of-window thread when an append is reported", async () => {
+    const old = SINCE - DAY;
+    const dormant = thread({ id: "thr_1", updatedAt: old, createdAt: old });
+    const w = commandsWorld({ threads: [dormant], events: { thr_1: [request(1, old)] } });
+    const server = await startCommands(w);
+    const view = server.page();
+    await view.settle();
+    expect(readsOf(server.sdk, "thr_1")).toEqual([]);
+
+    dormant.updatedAt = NOW;
+    w.events?.thr_1.push(request(2, T), ...ran(3, T, { id: "fresh", command: "pwd" }));
+    server.emit("thread:changed", {
+      id: dormant.id,
+      changes: ["events-appended"],
+      metadata: { eventTypes: ["item/completed"] },
+    });
+    server.clock.now += 1000;
+    await view.sync();
+    expect(readsOf(server.sdk, "thr_1")).toHaveLength(1);
+    await view.settle();
+    expect(view.row("fresh")).toMatchObject({ threadId: dormant.id });
+  });
+
+  it("CMD-17: a completed read cannot start another thread after the last sync", async () => {
+    const w = commandsWorld({
+      threads: [
+        thread({ id: "thr_1", updatedAt: NOW }),
+        thread({ id: "thr_2", updatedAt: NOW - 1000 }),
+      ],
+    });
+    const server = await startCommands(w, { concurrency: 1 });
+    const view = server.page();
+    const gate = deferred<[]>();
+    server.sdk.threads.events.list.mockReturnValueOnce(gate.promise);
+    await view.sync();
+    expect(readsOf(server.sdk, "thr_1")).toHaveLength(1);
+    server.clock.now += 1000;
+    gate.resolve([]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(readsOf(server.sdk, "thr_2")).toEqual([]);
+
+    await view.settle();
+    expect(readsOf(server.sdk, "thr_2")).toHaveLength(1);
+  });
+
+  it("CMD-15: overlapping syncs with a narrower window still read the older window", async () => {
+    const old = SINCE - DAY;
+    const w = commandsWorld({
+      threads: [thread({ id: "thr_1", updatedAt: old, createdAt: old })],
+      events: { thr_1: [request(1, old), ...ran(2, old, { id: "older", command: "pwd" })] },
+    });
+    const server = await startCommands(w);
+    const deep = server.page(old - DAY);
+    const shallow = server.page();
+    for (let round = 0; round < 4; round++) await Promise.all([deep.sync(), shallow.sync()]);
+    expect(deep.row("older")).toBeDefined();
+    expect(shallow.list()).toEqual([]);
+    expect(shallow.last.progress).toMatchObject({ total: 0, read: 0, reading: false });
+  });
+
+  it("CMD-16: keeps the command history of a thread skipped by shifting list offsets", async () => {
+    const target = thread({ id: "thr_boundary", archivedAt: NOW - 2, updatedAt: NOW - 1 });
+    const filler = Array.from({ length: 500 }, (_, index) =>
+      thread({ id: `thr_old_${index}`, archivedAt: SINCE - 1, updatedAt: SINCE - 1 }),
+    );
+    const w = commandsWorld({
+      threads: [...filler, target],
+      events: {
+        thr_boundary: [request(1, T), ...ran(2, T, { id: "history", command: "pwd" })],
+      },
+    });
+    const server = await startCommands(w);
+    const view = server.page();
+    await view.settle();
+    expect(view.row("history")).toBeDefined();
+    const list = server.sdk.threads.list.getMockImplementation()!;
+    server.sdk.threads.list.mockImplementation(async (args) => {
+      const page = await list(args);
+      if (args?.archived && args.offset === 0) w.threads = [...filler.slice(1), target];
+      return page;
+    });
+
+    server.clock.now += 30_000;
+    expect((await view.sync()).removedThreadIds).not.toContain(target.id);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect((await view.sync()).removedThreadIds).not.toContain(target.id);
+    expect(view.row("history")).toBeDefined();
+    const fresh = server.page();
+    await fresh.settle();
+    expect(fresh.row("history")).toBeDefined();
+    expect(readsOf(server.sdk, target.id)).toHaveLength(1);
+  });
+
+  it("CMD-18: a failed first listing after restart withholds rows until their thread arrives", async () => {
+    const w = commandsWorld({
+      events: { thr_1: [request(1, T), ...ran(2, T, { id: "cached", command: "pwd" })] },
+    });
+    const server = await startCommands(w);
+    await server.page().settle();
+    const call = await server.restart();
+    const view = new Page(call);
+    server.sdk.threads.list.mockRejectedValueOnce(new Error("listing offline"));
+    expect(await view.sync()).toMatchObject({ error: "listing offline", rows: [], threads: [] });
+
+    await view.settle();
+    expect(view.row("cached")).toMatchObject({ folder: "/Users/me/kai" });
+    expect(view.threads.get("thr_1")).toMatchObject({ projectName: "kai-platform" });
   });
 });

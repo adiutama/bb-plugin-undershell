@@ -12,6 +12,15 @@ export const NOW = Date.parse("2026-12-12T10:00:00Z");
 /** The first load's window start (CMD-15). */
 export const SINCE = NOW - COMMANDS_WINDOW_MS;
 
+/** Pauses a fake SDK response at a known point in a read. */
+export function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 export interface CommandSpec {
   id: string;
   command: string;
@@ -143,7 +152,8 @@ export class Page {
   async settle() {
     for (let round = 0; round < 200; round++) {
       const answer = await this.sync();
-      if (!answer.more && !answer.progress.reading) return answer;
+      const pending = [...this.threads.values()].some((thread) => thread.pending);
+      if (!answer.more && !answer.progress.reading && !pending) return answer;
       await new Promise((resolve) => setTimeout(resolve, 0));
     }
     throw new Error("never settled");

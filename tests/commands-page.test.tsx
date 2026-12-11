@@ -2,10 +2,20 @@
 import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { COMMANDS_SYNC_MS } from "../components/commands-page";
-import { COMMANDS_WINDOW_MS } from "../lib/commands-contract";
+import { COMMANDS_WINDOW_MS, type CommandsSyncInput } from "../lib/commands-contract";
 import { VIEW_STORAGE_KEY } from "../lib/view-store";
-import { DAY, NOW } from "./fixtures/commands-world";
-import { world } from "./fixtures/fake-bb";
+import {
+  commandsWorld,
+  DAY,
+  deferred,
+  disposeCommands,
+  NOW,
+  ran,
+  request,
+  SINCE,
+  startCommands,
+} from "./fixtures/commands-world";
+import { thread, world } from "./fixtures/fake-bb";
 import { commandRow, commandThread, FakeCommands } from "./fixtures/fake-commands";
 import { mountPage } from "./fixtures/page";
 
@@ -62,8 +72,9 @@ beforeEach(() => {
   vi.useFakeTimers({ now: NOW, shouldAdvanceTime: false });
 });
 
-afterEach(() => {
+afterEach(async () => {
   cleanup();
+  await disposeCommands();
   localStorage.clear();
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -648,5 +659,136 @@ describe("commands page", () => {
     fireEvent.click(within(menu).getByRole("menuitem", { name: "Copy command" }));
     await advance(5);
     expect(slot.inspection.experimental_clipboardWrites).toEqual([{ text: secret }]);
+  });
+});
+
+type CommandServer = Awaited<ReturnType<typeof startCommands>>;
+
+async function mountRealCommands(
+  server: CommandServer,
+  sync = server.call.bind(null, "commands.sync"),
+) {
+  await mountPage(world(), {
+    "commands.sync": sync,
+    "commands.output": (input) => server.call("commands.output", input),
+  });
+  await advance(5);
+  await advance(5);
+}
+
+const recent = NOW - MIN;
+
+describe("commands page: sync regressions", () => {
+  it("CMD-18: a real listing failure cannot claim there are no commands", async () => {
+    const server = await startCommands(commandsWorld({ threads: [] }));
+    const list = server.sdk.threads.list.getMockImplementation()!;
+    server.sdk.threads.list.mockRejectedValue(new Error("listing offline"));
+    await mountRealCommands(server);
+    expect(screen.getByRole("alert")).toHaveTextContent("Could not list threads: listing offline");
+    expect(screen.queryByText("No agent commands in the last 7 days.")).toBeNull();
+
+    server.sdk.threads.list.mockImplementation(list);
+    await advance(COMMANDS_SYNC_MS);
+    expect(screen.getByText("No agent commands in the last 7 days.")).toBeInTheDocument();
+  });
+
+  it("CMD-18: a real reset page cannot claim an empty result while buffering rows", async () => {
+    const server = await startCommands(
+      commandsWorld({
+        events: {
+          thr_1: [
+            request(1, recent),
+            ...ran(2, recent, { id: "one", command: "pwd" }),
+            ...ran(4, recent + 2000, { id: "two", command: "ls" }),
+          ],
+        },
+      }),
+      { rowsPerSync: 1 },
+    );
+    const prime = server.page();
+    await prime.sync();
+    await prime.sync();
+    const next = deferred<void>();
+    const sync = vi.fn(async (input: unknown) => {
+      if ((input as CommandsSyncInput).cursor !== null) await next.promise;
+      return server.call("commands.sync", input);
+    });
+    await mountRealCommands(server, sync);
+    expect(sync).toHaveBeenCalledWith(expect.objectContaining({ cursor: expect.any(String) }));
+    expect(screen.queryByText("No agent commands in the last 7 days.")).toBeNull();
+    expect(statusLine()).toHaveTextContent("Checking commands…");
+
+    next.resolve();
+    await advance(5);
+    expect(shownCommands()).toEqual(["ls", "pwd"]);
+  });
+
+  it("CMD-18: a real pending forward read suppresses the no-match message", async () => {
+    const w = commandsWorld({
+      events: { thr_1: [request(1, recent), ...ran(2, recent, { id: "one", command: "pwd" })] },
+    });
+    const server = await startCommands(w);
+    await mountRealCommands(server);
+    await advance(COMMANDS_SYNC_MS);
+    fireEvent.change(find(), { target: { value: "new command" } });
+    expect(screen.getByText("No command matches “new command”.")).toBeInTheDocument();
+
+    const gate = deferred<void>();
+    const list = server.sdk.threads.events.list.getMockImplementation()!;
+    server.sdk.threads.events.list.mockImplementationOnce(async (input) => {
+      await gate.promise;
+      return list(input);
+    });
+    w.events?.thr_1.push(...ran(4, recent + 2000, { id: "two", command: "new command" }));
+    server.emit("thread:changed", { id: "thr_1", changes: ["events-appended"] });
+    await advance(COMMANDS_SYNC_MS);
+    expect(screen.queryByText("No command matches “new command”.")).toBeNull();
+    expect(statusLine()).toHaveTextContent("Checking commands…");
+
+    gate.resolve();
+    await advance(COMMANDS_SYNC_MS);
+    expect(shownCommands()).toEqual(["new command"]);
+  });
+
+  it("CMD-16: a thread removal closes its drawer and clears the selected command", async () => {
+    const fake = sample();
+    fake.earliest = SINCE - 2 * DAY;
+    fake.outputs.set("thr_1/c1", { outcome: "output", text: "recorded", truncation: null });
+    await mountCommands(fake);
+    fireEvent.click(row("c1"));
+    await advance(5);
+    expect(within(drawer()).getByRole("button", { name: "Copy output" })).toBeEnabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Load older" }));
+    await advance(5);
+    expect(row("c1")).toHaveAttribute("data-selected");
+    expect(within(drawer()).getByRole("button", { name: "Copy output" })).toBeEnabled();
+
+    fake.remove("thr_1");
+    await advance(COMMANDS_SYNC_MS);
+    expect(screen.queryByRole("region", { name: "Output" })).toBeNull();
+
+    fake.thread(commandThread({ id: "thr_1" }));
+    fake.row(commandRow({ itemId: "c1", createdAt: recent }));
+    await advance(COMMANDS_SYNC_MS);
+    expect(row("c1")).not.toHaveAttribute("data-selected");
+    expect(screen.queryByRole("region", { name: "Output" })).toBeNull();
+  });
+
+  it("CMD-15: a real forward read leaves Load older enabled without showing full progress", async () => {
+    const w = commandsWorld({
+      threads: [thread({ id: "thr_1", createdAt: SINCE - DAY, updatedAt: NOW })],
+      events: { thr_1: [request(1, recent), ...ran(2, recent, { id: "one", command: "pwd" })] },
+    });
+    const server = await startCommands(w);
+    await mountRealCommands(server);
+    await advance(COMMANDS_SYNC_MS);
+    const gate = deferred<[]>();
+    server.sdk.threads.events.list.mockReturnValueOnce(gate.promise);
+    server.emit("thread:changed", { id: "thr_1", changes: ["events-appended"] });
+    await advance(COMMANDS_SYNC_MS);
+    expect(screen.getByRole("button", { name: "Load older" })).toBeEnabled();
+    expect(statusLine()).not.toHaveTextContent("Checking more threads… (1/1)");
+    gate.resolve([]);
   });
 });

@@ -157,7 +157,7 @@ export function fakeSdk(w: World) {
       get: vi.fn(async ({ threadId }: { threadId: string }) => {
         const found = w.threads.find((t) => t.id === threadId);
         if (!found) throw Object.assign(new Error("Thread not found"), { status: 404 });
-        return { ...found };
+        return listedThread(w, found);
       }),
     },
     terminals: {

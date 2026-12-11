@@ -69,6 +69,8 @@ export const commandThreadSchema = z.object({
    * `read`, or `failed` (until `commands.retry`).
    */
   read: z.enum(["unread", "read", "failed"]),
+  /** A covered thread has new events waiting to be read or in flight (CMD-18). */
+  pending: z.boolean().optional(),
   updatedAt: z.number(),
 });
 
@@ -80,7 +82,7 @@ export const progressSchema = z.object({
   read: z.number().int(),
   /** Of those, the ones that could not be read, until `commands.retry`. */
   failed: z.array(z.string()),
-  /** A thread is being read, or waits to be. */
+  /** An unfailed thread has yet to be covered in this window. */
   reading: z.boolean(),
 });
 
