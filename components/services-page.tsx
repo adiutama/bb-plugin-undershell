@@ -1,9 +1,9 @@
 // Services: the servers running in bb environments outside bb terminals, as
-// one full-width table grouped by environment, with the selected process's
-// log in a drawer below it. Rows an agent service record labels are named and
-// shown under their set, and the drawer adds how to connect (ADR 202610180513).
-// Shown as the plugin page's view, with the count in its title bar (ADR
-// 202612110819). The server entry scans and signals the processes; the page
+// one flat full-width table read like a log, newest first, with the thread
+// and the project as columns, and the selected process's log in a drawer
+// below it (ADR 202612111134). Rows an agent service record labels are named,
+// and the drawer adds their set and how to connect. Shown as the plugin
+// page's view, with the count in its title bar (ADR 202612110819). The server entry scans and signals the processes; the page
 // asks it over plugin RPC. Nothing here lives in the URL (SVC-21).
 import {
   experimental_copyToClipboard,
@@ -13,10 +13,8 @@ import {
   useSdk,
 } from "@get-bb/plugin-sdk/app";
 import {
-  Fragment,
   type ReactNode,
   useEffect,
-  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -41,27 +39,25 @@ import { message } from "@/lib/errors";
 import type {
   Connect,
   Service,
-  ServiceGroup,
   ServiceSet,
   ServicesContract,
   StopExpectation,
 } from "@/lib/services-contract";
 import { type ServicesStore, servicesStoreFor } from "@/lib/services-store";
 import {
-  filterGroups,
+  filterRows,
   findWords,
-  type HostFold,
   hasPassword,
-  hostFoldLabel,
-  hostFolds,
   localLink,
   MASK,
   maskUrl,
+  placeName,
   programName,
+  type ServiceRow,
   serviceCount,
   serviceKey,
+  serviceRows,
   setLabel,
-  setRuns,
   thisHostName,
 } from "@/lib/services-view";
 import { formatAgo } from "@/lib/time";
@@ -264,24 +260,16 @@ export function ServicesView({ store, visible }: { store: ServicesStore; visible
   const refresh = () => store.refresh();
   const now = useNow(30_000);
   const [find, setFind] = useState("");
-  // SVC-31: the other hosts' lines the user expanded; while find has text,
-  // those the user collapsed. Clearing find drops the latter, so each line
-  // returns to how it was before.
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
-  const [collapsedInFind, setCollapsedInFind] = useState<ReadonlySet<string>>(new Set());
-  const changeFind = (text: string) => {
-    setFind(text);
-    if (findWords(text).length === 0) setCollapsedInFind(new Set());
-  };
 
   // SVC-5, SVC-16, SVC-21: the selected row, kept here only; once the process
   // is no longer listed, the drawer shows it as it was.
-  const [selected, setSelected] = useState<Service | null>(null);
-  const allServices = (list?.groups ?? []).flatMap((group) => group.services);
-  const selectedKey = selected ? serviceKey(selected) : null;
-  const current = allServices.find((service) => serviceKey(service) === selectedKey) ?? null;
+  const [selected, setSelected] = useState<ServiceRow | null>(null);
+  const rows = serviceRows(list?.groups ?? []);
+  const selectedKey = selected ? serviceKey(selected.service) : null;
+  const current = rows.find((row) => serviceKey(row.service) === selectedKey) ?? null;
   const ended = selected !== null && list !== null && current === null;
-  const shown = current ?? selected;
+  const shownRow = current ?? selected;
+  const shown = shownRow?.service ?? null;
   const log = useServiceLog(rpc, shown, !ended, visible);
   const connect = useServiceConnect(rpc, shown, !ended);
 
@@ -375,31 +363,11 @@ export function ServicesView({ store, visible }: { store: ServicesStore; visible
   };
 
   const words = findWords(find);
-  const finding = words.length > 0;
-  // SVC-11: only this host's environments are checked; SVC-31 shows the rest.
-  const checked = (list?.groups ?? []).filter((group) => group.checked);
-  const groups = filterGroups(checked, words);
-  const folds = list ? hostFolds(list, words) : [];
+  // SVC-11: only this host's environments are checked; SVC-31: no other is shown.
+  const shownRows = filterRows(rows, words);
+  // SVC-32: once a scan ran, the title names this host.
   const thisHost = list ? thisHostName(list.hosts) : "";
-  // SVC-32: only once a scan ran on this host, and other hosts have environments.
-  const scopeNote =
-    list?.available && list.hostKnown && list.groups.some((group) => !group.checked)
-      ? `Only ${thisHost} is checked`
-      : null;
-  const isExpanded = (id: string) => (finding ? !collapsedInFind.has(id) : expanded.has(id));
-  const toggleFold = (id: string) => {
-    const toggled = (set: ReadonlySet<string>) => {
-      const next = new Set(set);
-      if (!next.delete(id)) next.add(id);
-      return next;
-    };
-    if (finding) setCollapsedInFind(toggled);
-    else setExpanded(toggled);
-  };
-  const foldLines =
-    folds.length > 0 ? (
-      <HostFolds folds={folds} finding={finding} isExpanded={isExpanded} onToggle={toggleFold} />
-    ) : null;
+  const titleHost = list?.available && list.hostKnown ? thisHost : null;
 
   let body: ReactNode;
   if (list === null) {
@@ -421,42 +389,25 @@ export function ServicesView({ store, visible }: { store: ServicesStore; visible
   } else if (!list.hostKnown) {
     // SVC-11: no environment was checked, so nothing else is shown.
     body = <EmptyPane icon="Zap" message={UNKNOWN_HOST} />;
-  } else if (groups.length > 0) {
+  } else if (shownRows.length > 0) {
     body = (
-      <>
-        <ServicesTable
-          groups={groups}
-          selectedKey={current ? selectedKey : null}
-          now={now}
-          stopState={stopState}
-          onSelect={setSelected}
-          onOpenThread={(threadId) => navigate.toThread(threadId)}
-          onStop={(service) => void askStop(service)}
-          onForceStop={(service) => void stop(service, true)}
-        />
-        {foldLines}
-      </>
+      <ServicesTable
+        rows={shownRows}
+        selectedKey={current ? selectedKey : null}
+        now={now}
+        stopState={stopState}
+        onSelect={setSelected}
+        onOpenThread={(threadId) => navigate.toThread(threadId)}
+        onStop={(service) => void askStop(service)}
+        onForceStop={(service) => void stop(service, true)}
+      />
     );
-  } else if (finding) {
-    // SVC-15, SVC-31
+  } else if (words.length > 0) {
+    // SVC-15
     body = (
-      <>
-        <p className="px-4 pt-4 text-[12.5px] text-muted-foreground">
-          No service on {thisHost} matches “{find.trim()}”.
-        </p>
-        {foldLines}
-      </>
-    );
-  } else if (foldLines) {
-    // SVC-17, SVC-31: nothing listed here, and other hosts are not checked.
-    body = (
-      <>
-        <div data-services-empty="" className={cn("px-5 pb-2 pt-4 text-[12.5px]", SUBTLE)}>
-          <p className="text-foreground/90">No servers running on {thisHost}.</p>
-          <p>{EMPTY_EXPLANATION}</p>
-        </div>
-        {foldLines}
-      </>
+      <p className="px-4 pt-4 text-[12.5px] text-muted-foreground">
+        No service on {thisHost} matches “{find.trim()}”.
+      </p>
     );
   } else {
     // SVC-17
@@ -472,16 +423,20 @@ export function ServicesView({ store, visible }: { store: ServicesStore; visible
     <TooltipProvider delayDuration={300}>
       <section aria-label="Services" className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
         <header className={cn(BAND_CLASS, "flex items-center gap-3 pl-5 pr-3")}>
-          <h2 className="text-[13px] font-semibold">Services</h2>
-          {scopeNote ? (
-            <p data-scope-note="" className={cn("ml-auto truncate text-[12px]", SUBTLE)}>
-              {scopeNote}
-            </p>
-          ) : null}
+          <h2 className="min-w-0 truncate text-[13px] font-semibold">
+            Services
+            {titleHost !== null ? (
+              <>
+                {" on "}
+                <span data-title-host="" className={cn("font-normal", SUBTLE)}>
+                  {titleHost}
+                </span>
+              </>
+            ) : null}
+          </h2>
           <label
             className={cn(
-              scopeNote ? null : "ml-auto",
-              "flex h-7 w-[240px] min-w-0 items-center gap-2 rounded-md bg-foreground/[0.04] px-2 focus-within:ring-1 focus-within:ring-ring",
+              "ml-auto flex h-7 w-[240px] min-w-0 items-center gap-2 rounded-md bg-foreground/[0.04] px-2 focus-within:ring-1 focus-within:ring-ring",
               SUBTLE,
             )}
           >
@@ -489,7 +444,7 @@ export function ServicesView({ store, visible }: { store: ServicesStore; visible
             <input
               type="text"
               value={find}
-              onChange={(event) => changeFind(event.target.value)}
+              onChange={(event) => setFind(event.target.value)}
               placeholder="Find"
               aria-label="Find service"
               spellCheck={false}
@@ -509,16 +464,16 @@ export function ServicesView({ store, visible }: { store: ServicesStore; visible
           </p>
         ) : null}
         <div className="flex min-h-0 flex-1 flex-col overflow-auto">{body}</div>
-        {shown ? (
+        {shownRow ? (
           <LogDrawer
-            service={shown}
+            row={shownRow}
             ended={ended}
             log={log}
             connect={connect}
             now={now}
             stop={shownStop}
-            onStop={() => void askStop(shown)}
-            onForceStop={() => void stop(shown, true)}
+            onStop={() => void askStop(shownRow.service)}
+            onForceStop={() => void stop(shownRow.service, true)}
             onClose={() => setSelected(null)}
           />
         ) : null}
@@ -566,8 +521,9 @@ function stopDescription(service: Service, commands: readonly string[]): string 
 
 type StopState = "none" | "stopping" | "force";
 
+/** SVC-4: one flat table, no header rows: a row per process, in the order given. */
 function ServicesTable({
-  groups,
+  rows,
   selectedKey,
   now,
   stopState,
@@ -576,16 +532,16 @@ function ServicesTable({
   onStop,
   onForceStop,
 }: {
-  groups: readonly ServiceGroup[];
+  rows: readonly ServiceRow[];
   selectedKey: string | null;
   now: number;
   stopState: (service: Service) => StopState;
-  onSelect: (service: Service) => void;
+  onSelect: (row: ServiceRow) => void;
   onOpenThread: (threadId: string) => void;
   onStop: (service: Service) => void;
   onForceStop: (service: Service) => void;
 }) {
-  const states = groups.flatMap((group) => group.services.map(stopState));
+  const states = rows.map((row) => stopState(row.service));
   const head = cn("px-[10px] pb-1.5 pt-3.5 text-left text-[12px] font-normal", SUBTLE);
   return (
     <table aria-label="Services" className="w-full table-fixed border-collapse text-[13px]">
@@ -593,6 +549,7 @@ function ServicesTable({
         <col className="w-[116px]" />
         <col className="w-[150px]" />
         <col />
+        <col className="w-[22%]" />
         <col className={states.includes("stopping") ? "w-[88px]" : "w-[56px]"} />
         <col className={states.includes("force") ? "w-[136px]" : "w-[52px]"} />
       </colgroup>
@@ -605,7 +562,10 @@ function ServicesTable({
             Program
           </th>
           <th scope="col" className={head}>
-            Started by
+            Thread
+          </th>
+          <th scope="col" className={head}>
+            Project
           </th>
           <th scope="col" className={cn(head, "text-right")}>
             Up
@@ -615,186 +575,22 @@ function ServicesTable({
           </th>
         </tr>
       </thead>
-      {groups.map((group) => (
-        <tbody key={group.environmentId} data-environment-id={group.environmentId}>
-          <tr>
-            <th
-              scope="colgroup"
-              colSpan={5}
-              className="px-5 pb-1.5 pt-[18px] text-left text-[12.5px] font-normal"
-            >
-              <GroupHeading group={group} />
-            </th>
-          </tr>
-          {setRuns(group.services).map((run, index) => (
-            // The server keeps each set's rows together (SVC-25): one run per set.
-            <Fragment key={run.set ? `set:${run.set.record}` : "unlabelled"}>
-              {run.set ? (
-                <SetRow set={run.set} />
-              ) : index > 0 ? (
-                // Unlabelled rows after the sets: a hairline ends the last set.
-                <tr data-set-end="">
-                  <td colSpan={5} className="px-5 py-1">
-                    <div className="h-px bg-foreground/[0.07]" />
-                  </td>
-                </tr>
-              ) : null}
-              {run.services.map((service) => (
-                <ServiceRow
-                  key={serviceKey(service)}
-                  service={service}
-                  selected={serviceKey(service) === selectedKey}
-                  now={now}
-                  stop={stopState(service)}
-                  onSelect={onSelect}
-                  onOpenThread={onOpenThread}
-                  onStop={onStop}
-                  onForceStop={onForceStop}
-                />
-              ))}
-            </Fragment>
-          ))}
-        </tbody>
-      ))}
+      <tbody>
+        {rows.map((row) => (
+          <ServiceTableRow
+            key={serviceKey(row.service)}
+            row={row}
+            selected={serviceKey(row.service) === selectedKey}
+            now={now}
+            stop={stopState(row.service)}
+            onSelect={onSelect}
+            onOpenThread={onOpenThread}
+            onStop={onStop}
+            onForceStop={onForceStop}
+          />
+        ))}
+      </tbody>
     </table>
-  );
-}
-
-/**
- * SVC-14: like bb's sidebar: the project's initial in a chip (neutral: the
- * SDK gives no project colour), its name, then the environment after a branch
- * icon, and a hairline to the edge.
- */
-function GroupHeading({ group }: { group: ServiceGroup }) {
-  return (
-    <div className="flex min-w-0 items-center gap-2">
-      <ProjectChip projectName={group.projectName} />
-      <span className="shrink-0 font-semibold text-foreground">{group.projectName}</span>
-      <span
-        className={cn("flex min-w-0 items-center gap-[5px] font-mono text-[12px]", SUBTLE)}
-        title={group.environmentName}
-      >
-        <Icon name="GitBranch" className="size-3 shrink-0" aria-hidden="true" />
-        <span className="truncate">{group.environmentName}</span>
-      </span>
-      <span aria-hidden="true" className="ml-1.5 h-px min-w-5 flex-1 bg-foreground/[0.07]" />
-    </div>
-  );
-}
-
-/** SVC-14: the project's initial in a chip, hidden from screen readers. */
-function ProjectChip({ projectName }: { projectName: string }) {
-  return (
-    <span
-      aria-hidden="true"
-      className="grid size-4 shrink-0 place-items-center rounded-[4px] bg-foreground/10 text-[10px] font-bold text-foreground/80"
-    >
-      {projectName.trim().charAt(0).toUpperCase() || "?"}
-    </span>
-  );
-}
-
-/**
- * SVC-31: one line per other host, a disclosure listing its environments as
- * `project › environment`. A native button, so a click, a tap, Enter and
- * Space all toggle it; never hover alone.
- */
-function HostFolds({
-  folds,
-  finding,
-  isExpanded,
-  onToggle,
-}: {
-  folds: readonly HostFold[];
-  finding: boolean;
-  isExpanded: (id: string) => boolean;
-  onToggle: (id: string) => void;
-}) {
-  const baseId = useId();
-  return (
-    <div data-host-folds="" className="px-3 pb-4 pt-3 text-[12.5px]">
-      {folds.map((fold) => {
-        const open = isExpanded(fold.id);
-        const listId = `${baseId}-${fold.id}`;
-        return (
-          <div key={fold.id} data-host-id={fold.id}>
-            <button
-              type="button"
-              aria-expanded={open}
-              aria-controls={open ? listId : undefined}
-              onClick={() => onToggle(fold.id)}
-              className={cn(
-                "flex h-7 w-full min-w-0 items-center gap-1.5 rounded-md px-2 text-left outline-none hover:bg-foreground/[0.04] focus-visible:ring-1 focus-visible:ring-ring pointer-coarse:h-9",
-                SUBTLE,
-              )}
-            >
-              <Icon
-                name="ChevronRight"
-                className={cn("size-3.5 shrink-0 transition-transform", open && "rotate-90")}
-                aria-hidden="true"
-              />
-              <span className="truncate">{hostFoldLabel(fold, finding)}</span>
-            </button>
-            {open ? (
-              <ul id={listId} className="pb-1 pl-8 pr-2">
-                {fold.environments.map((group) => (
-                  <li
-                    key={group.environmentId}
-                    className="flex h-6 min-w-0 items-center gap-2 pointer-coarse:h-8"
-                  >
-                    <ProjectChip projectName={group.projectName} />
-                    <span className="min-w-0 truncate" title={group.environmentName}>
-                      <span className="text-foreground/90">{group.projectName}</span>
-                      <span className={SUBTLE}> › </span>
-                      <span className={cn("font-mono text-[12px]", SUBTLE)}>
-                        {group.environmentName}
-                      </span>
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            ) : null}
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
-/**
- * SVC-25: a set's row inside its environment: the record's title, with its
- * case on hover, or the record's folder name when it cannot be read.
- */
-function SetRow({ set }: { set: ServiceSet }) {
-  const label = setLabel(set);
-  return (
-    <tr data-service-set={set.record}>
-      <td colSpan={5} className="h-7 px-5 pb-0.5 pt-2 align-bottom text-[12px]">
-        <span className="flex min-w-0 items-center gap-1.5 text-foreground/75">
-          <Icon name="Layers" className={cn("size-3 shrink-0", SUBTLE)} aria-hidden="true" />
-          {set.case ? (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button
-                  type="button"
-                  className="min-w-0 cursor-default truncate rounded-sm text-left font-medium underline decoration-foreground/30 decoration-dotted underline-offset-4 outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                >
-                  {label}
-                </button>
-              </TooltipTrigger>
-              <TooltipContent
-                align="start"
-                className="max-w-[440px] whitespace-pre-wrap break-words text-[12px] leading-[1.5]"
-              >
-                {set.case}
-              </TooltipContent>
-            </Tooltip>
-          ) : (
-            <span className="min-w-0 truncate font-medium">{label}</span>
-          )}
-        </span>
-      </td>
-    </tr>
   );
 }
 
@@ -832,16 +628,40 @@ function PortLinks({ service, selected }: { service: Service; selected: boolean 
 }
 
 /**
+ * SVC-25: a set's title, with its case beside it, muted. Plain text: both
+ * come from the record.
+ */
+function SetTitle({ set, className }: { set: ServiceSet; className?: string }) {
+  return (
+    <span
+      data-service-set=""
+      className={cn("inline-flex min-w-0 items-baseline gap-1.5", className)}
+    >
+      <Icon
+        name="Layers"
+        className={cn("size-3 shrink-0 self-center", SUBTLE)}
+        aria-hidden="true"
+      />
+      <span className="font-medium">{setLabel(set)}</span>
+      {set.case ? <span className={SUBTLE}>({set.case})</span> : null}
+    </span>
+  );
+}
+
+/**
  * SVC-24: the program's name, underlined with dots; the full command line on
  * hover. SVC-26: a labelled process's name leads, the program after it, muted.
+ * SVC-25: hovering also shows its set's title and case.
  */
 function Program({
   command,
   name,
+  set,
   className,
 }: {
   command: string;
   name: string | null;
+  set: ServiceSet | null;
   className?: string;
 }) {
   const dotted = "underline decoration-foreground/35 decoration-dotted underline-offset-4";
@@ -867,18 +687,16 @@ function Program({
           )}
         </button>
       </TooltipTrigger>
-      <TooltipContent
-        align="start"
-        className="max-w-[440px] whitespace-normal break-all font-mono text-[11.5px] leading-[1.5]"
-      >
-        {command}
+      <TooltipContent align="start" className="max-w-[440px] text-[12px] leading-[1.5]">
+        {set ? <SetTitle set={set} className="mb-1 flex whitespace-normal break-words" /> : null}
+        <span className="block whitespace-normal break-all font-mono text-[11.5px]">{command}</span>
       </TooltipContent>
     </Tooltip>
   );
 }
 
-function ServiceRow({
-  service,
+function ServiceTableRow({
+  row,
   selected,
   now,
   stop,
@@ -887,21 +705,22 @@ function ServiceRow({
   onStop,
   onForceStop,
 }: {
-  service: Service;
+  row: ServiceRow;
   selected: boolean;
   now: number;
   stop: StopState;
-  onSelect: (service: Service) => void;
+  onSelect: (row: ServiceRow) => void;
   onOpenThread: (threadId: string) => void;
   onStop: (service: Service) => void;
   onForceStop: (service: Service) => void;
 }) {
+  const { service } = row;
   const cell = "h-[38px] overflow-hidden text-ellipsis whitespace-nowrap px-[10px] align-middle";
   return (
     <tr
       data-service-pid={service.pid}
       data-selected={selected ? "" : undefined}
-      onClick={() => onSelect(service)}
+      onClick={() => onSelect(row)}
       className={cn(
         "group/row cursor-default",
         selected ? "bg-foreground/[0.07]" : "hover:bg-foreground/[0.035]",
@@ -917,14 +736,13 @@ function ServiceRow({
         <PortLinks service={service} selected={selected} />
       </td>
       <td className={cell}>
-        <Program command={service.command} name={service.name} />
+        <Program command={service.command} name={service.name} set={service.set} />
       </td>
-      <td className={cell}>
-        {/* SVC-18 */}
+      {/* SVC-18, SVC-14: the starting thread, else the environment; where it runs on hover. */}
+      <td className={cell} title={placeName(row)}>
         {service.threadId && service.threadTitle !== null ? (
           <button
             type="button"
-            title={`Open ${service.threadTitle}`}
             onClick={(event) => {
               event.stopPropagation();
               if (service.threadId) onOpenThread(service.threadId);
@@ -940,8 +758,13 @@ function ServiceRow({
               {service.threadTitle}
             </span>
           </button>
-        ) : null}
+        ) : (
+          <span data-environment-name="" className={cn("font-mono text-[12px]", SUBTLE)}>
+            {row.environmentName}
+          </span>
+        )}
       </td>
+      <td className={cn(cell, "text-foreground/80")}>{row.projectName}</td>
       <td className={cn(cell, "text-right tabular-nums", SUBTLE)}>
         {stop === "none" ? formatAgo(service.startedAt, now) : "Stopping…"}
       </td>
@@ -1063,12 +886,13 @@ function fileName(path: string): string {
 
 /**
  * SVC-5, SVC-9, SVC-16: the drawer along the bottom: the process's ports,
- * program, PID, uptime and log file, Open and Stop (Force stop when due), and
+ * program, PID, uptime, `project › environment`, set and log file, Open and
+ * Stop (Force stop when due), its exact command line to read and copy, and
  * its log's last 64 KB in a recessed panel, kept scrolled to the end unless
  * scrolled up.
  */
 function LogDrawer({
-  service,
+  row,
   ended,
   log,
   connect,
@@ -1078,7 +902,7 @@ function LogDrawer({
   onForceStop,
   onClose,
 }: {
-  service: Service;
+  row: ServiceRow;
   ended: boolean;
   log: LogState;
   connect: ConnectState | null;
@@ -1088,6 +912,7 @@ function LogDrawer({
   onForceStop: () => void;
   onClose: () => void;
 }) {
+  const { service } = row;
   const scroller = useRef<HTMLPreElement>(null);
   const atEnd = useRef(true);
   const text = log.kind === "log" ? log.text : "";
@@ -1107,16 +932,25 @@ function LogDrawer({
       aria-label="Log"
       className="flex h-[42%] min-h-[180px] shrink-0 flex-col border-t border-foreground/8 bg-background"
     >
-      <div data-drawer-header="" className="flex h-12 shrink-0 items-center gap-3.5 pl-5 pr-2.5">
+      <div
+        data-drawer-header=""
+        className="flex min-h-12 shrink-0 flex-wrap items-center gap-x-3.5 gap-y-1 py-2 pl-5 pr-2.5"
+      >
         <span className="shrink-0 font-mono text-[14px] font-semibold tabular-nums">
           {service.ports.map((port) => `:${port}`).join(" ")}
         </span>
         <Program
           command={service.command}
           name={service.name}
+          set={service.set}
           className="text-[14px] [&>span]:no-underline"
         />
-        <span className={cn("flex min-w-0 items-center gap-3.5 text-[12px]", SUBTLE)}>
+        <span
+          className={cn(
+            "flex min-w-0 flex-wrap items-center gap-x-3.5 gap-y-1 text-[12px]",
+            SUBTLE,
+          )}
+        >
           <span className="shrink-0">
             PID <b className="font-normal tabular-nums text-foreground/80">{service.pid}</b>
           </span>
@@ -1126,6 +960,11 @@ function LogDrawer({
               {formatAgo(service.startedAt, now)}
             </b>
           </span>
+          {/* SVC-14: whole, wrapping rather than cut. */}
+          <span data-place="" className="min-w-0 break-all">
+            {placeName(row)}
+          </span>
+          {service.set ? <SetTitle set={service.set} className="text-foreground/80" /> : null}
           {path ? (
             <span className="flex min-w-0 items-center gap-1">
               <span
@@ -1148,41 +987,55 @@ function LogDrawer({
             </span>
           ) : null}
         </span>
-        <span className="flex-1" />
-        {ended ? null : (
-          <>
-            <OpenButton service={service} />
-            {stop === "force" ? (
-              <Button
-                variant="outline"
-                size="sm"
-                className={cn(DRAWER_BUTTON_CLASS, STOP_BUTTON_CLASS)}
-                onClick={onForceStop}
-              >
-                Force stop
-              </Button>
-            ) : (
-              <Button
-                variant="outline"
-                size="sm"
-                className={cn(DRAWER_BUTTON_CLASS, STOP_BUTTON_CLASS)}
-                disabled={stop === "stopping"}
-                onClick={onStop}
-              >
-                Stop
-              </Button>
-            )}
-          </>
-        )}
-        <Button
-          variant="ghost"
-          size="icon"
-          className={cn(ICON_BUTTON_CLASS, "[&_[data-icon-root]]:size-4")}
-          aria-label="Close log"
-          onClick={onClose}
+        <span className="ml-auto flex shrink-0 items-center gap-3.5">
+          {ended ? null : (
+            <>
+              <OpenButton service={service} />
+              {stop === "force" ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className={cn(DRAWER_BUTTON_CLASS, STOP_BUTTON_CLASS)}
+                  onClick={onForceStop}
+                >
+                  Force stop
+                </Button>
+              ) : (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className={cn(DRAWER_BUTTON_CLASS, STOP_BUTTON_CLASS)}
+                  disabled={stop === "stopping"}
+                  onClick={onStop}
+                >
+                  Stop
+                </Button>
+              )}
+            </>
+          )}
+          <Button
+            variant="ghost"
+            size="icon"
+            className={cn(ICON_BUTTON_CLASS, "[&_[data-icon-root]]:size-4")}
+            aria-label="Close log"
+            onClick={onClose}
+          >
+            <Icon name="X" aria-hidden="true" />
+          </Button>
+        </span>
+      </div>
+      {/* SVC-5: the exact command line, whole, wrapped, selectable, to copy. */}
+      <div className="flex shrink-0 items-start gap-2 pb-2 pl-5 pr-2.5">
+        <code
+          data-command=""
+          className="min-w-0 flex-1 cursor-text select-text whitespace-pre-wrap break-all font-mono text-[12px] leading-[1.55] text-foreground/[0.88]"
         >
-          <Icon name="X" aria-hidden="true" />
-        </Button>
+          {service.command}
+        </code>
+        <CopyButton
+          label="Copy command line"
+          onCopy={() => copy(service.command, "the command line")}
+        />
       </div>
       {ended ? (
         <p role="status" className={cn("shrink-0 px-5 pb-2 text-[12px]", SUBTLE)}>

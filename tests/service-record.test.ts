@@ -36,7 +36,7 @@ async function listedWith(m = labelledMachine()) {
 }
 
 describe("service record: sets and names", () => {
-  it("SVC-25: processes with the same AGENT_SERVICE_RECORD form a set, together and by port within their environment; sets by lowest port, unlabelled rows after", async () => {
+  it("SVC-25: processes with the same AGENT_SERVICE_RECORD form a set, by the variable's value, titled from the record when it is readable", async () => {
     const m = labelledMachine();
     m.processes.push(
       // Another set, unreadable, whose lowest port is lower.
@@ -51,11 +51,14 @@ describe("service record: sets and names", () => {
       { pid: 60001, command: "node other.js", cwd: WORKTREE, env: {}, ports: [3000] },
     );
     const { list } = await listedWith(m);
-    expect(group(list, "env_wt").services.map((s: any) => [s.pid, s.set?.record ?? null])).toEqual([
-      [61025, OTHER_RECORD],
+    const sets = group(list, "env_wt")
+      .services.map((s: any) => [s.pid, s.set?.record ?? null])
+      .sort((a: any, b: any) => a[0] - b[0]);
+    expect(sets).toEqual([
       [33438, RECORD],
       [48345, RECORD],
       [60001, null],
+      [61025, OTHER_RECORD],
     ]);
     expect(byPid(list, 33438).set).toEqual({
       record: RECORD,

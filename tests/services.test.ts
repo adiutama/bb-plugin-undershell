@@ -279,13 +279,12 @@ describe("services: what is listed", () => {
       projectName: "kai-platform",
       environmentId: "env_remote",
       environmentName: "remote-box",
-      hostId: "host_2",
       checked: false,
       services: [],
     });
   });
 
-  it("SVC-31, SVC-32: the list names bb's hosts in bb's order, marks the one bb runs on, and gives each group its host", async () => {
+  it("SVC-32: the list names bb's hosts in bb's order and marks the one bb runs on", async () => {
     const w = servicesWorld({
       hosts: [
         { id: "host_3", name: "" },
@@ -311,15 +310,9 @@ describe("services: what is listed", () => {
       { id: "host_1", name: "desk-mac", local: true },
       { id: "host_9", name: null, local: false },
     ]);
-    expect(list.groups.map((g: any) => [g.environmentId, g.hostId])).toEqual([
-      ["env_wt", "host_1"],
-      ["env_remote", "host_2"],
-      ["env_b", "host_1"],
-      ["env_far", "host_9"],
-    ]);
   });
 
-  it("SVC-31, SVC-32: when bb's hosts cannot be listed, each host is still listed, without a name", async () => {
+  it("SVC-32: when bb's hosts cannot be listed, each host is still listed, without a name", async () => {
     const server = await startServer(servicesWorld(), servicesMachine());
     server.sdk.hosts.list.mockRejectedValue(new Error("offline"));
     const list = await server.call("services.list");

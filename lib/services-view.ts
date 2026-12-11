@@ -1,14 +1,9 @@
-// What the Services view shows of the server's list: the find field's rows
-// (SVC-15), how a row is told apart across refreshes (SVC-8), sets (SVC-25),
-// the lines for other hosts' environments (SVC-31, SVC-32), and how a
-// record's URLs are shown (SVC-29).
-import type {
-  Service,
-  ServiceGroup,
-  ServiceHost,
-  ServiceSet,
-  ServicesList,
-} from "./services-contract";
+// What the Services view shows of the server's list: one flat row per
+// process, newest first (SVC-4), the find field's rows (SVC-15), how a row is
+// told apart across refreshes (SVC-8), where a row runs (SVC-14), sets
+// (SVC-25), this host's name (SVC-32), and how a record's URLs are shown
+// (SVC-29).
+import type { Service, ServiceGroup, ServiceHost, ServiceSet } from "./services-contract";
 
 /** SVC-15: the find text's whitespace-separated words, lowercased. */
 export function findWords(text: string): string[] {
@@ -25,77 +20,73 @@ export function serviceCount(groups: readonly ServiceGroup[]): number {
   return groups.reduce((sum, group) => sum + group.services.length, 0);
 }
 
+/** SVC-4: a table row: a process, with the project and environment it runs in. */
+export interface ServiceRow {
+  service: Service;
+  projectName: string;
+  environmentName: string;
+}
+
+/** SVC-4: a process's lowest port; processes without one come after. */
+function lowestPort(service: Service): number {
+  return service.ports[0] ?? Number.POSITIVE_INFINITY;
+}
+
+/**
+ * SVC-4: one row per process of the checked environments, newest first by
+ * start time, then by lowest port (then PID, so equal rows keep a place).
+ */
+export function serviceRows(groups: readonly ServiceGroup[]): ServiceRow[] {
+  return groups
+    .filter((group) => group.checked)
+    .flatMap((group) =>
+      group.services.map((service) => ({
+        service,
+        projectName: group.projectName,
+        environmentName: group.environmentName,
+      })),
+    )
+    .sort(
+      (a, b) =>
+        b.service.startedAt - a.service.startedAt ||
+        lowestPort(a.service) - lowestPort(b.service) ||
+        a.service.pid - b.service.pid,
+    );
+}
+
+/** SVC-14: where a row runs, as `project › environment`. */
+export function placeName(row: Pick<ServiceRow, "projectName" | "environmentName">): string {
+  return `${row.projectName} › ${row.environmentName}`;
+}
+
 /**
  * SVC-15: rows where every word appears, ignoring case, in a port, the
  * command line, the PID, the service's name, its set's title or case, the
- * environment's name, or the project's name. Groups left with no row are
- * hidden.
+ * thread's title, the environment's name, or the project's name.
  */
-export function filterGroups(
-  groups: readonly ServiceGroup[],
-  words: readonly string[],
-): ServiceGroup[] {
-  if (words.length === 0) return [...groups];
-  return groups.flatMap((group) => {
-    const services = group.services.filter((service) => {
-      const haystack = [
-        ...service.ports.map((port) => `:${port}`),
-        service.command,
-        String(service.pid),
-        service.name ?? "",
-        service.set?.title ?? "",
-        service.set?.case ?? "",
-        group.environmentName,
-        group.projectName,
-      ]
-        .join("\n")
-        .toLowerCase();
-      return words.every((word) => haystack.includes(word));
-    });
-    return services.length > 0 ? [{ ...group, services }] : [];
+export function filterRows(rows: readonly ServiceRow[], words: readonly string[]): ServiceRow[] {
+  if (words.length === 0) return [...rows];
+  return rows.filter(({ service, projectName, environmentName }) => {
+    const haystack = [
+      ...service.ports.map((port) => `:${port}`),
+      service.command,
+      String(service.pid),
+      service.name ?? "",
+      service.set?.title ?? "",
+      service.set?.case ?? "",
+      service.threadTitle ?? "",
+      environmentName,
+      projectName,
+    ]
+      .join("\n")
+      .toLowerCase();
+    return words.every((word) => haystack.includes(word));
   });
 }
 
 /** SVC-32: the host bb runs on, as bb names it, else "this machine". */
 export function thisHostName(hosts: readonly ServiceHost[]): string {
   return hosts.find((host) => host.local)?.name ?? "this machine";
-}
-
-/** SVC-31: another host's line: its name and the environments it lists. */
-export interface HostFold {
-  id: string;
-  name: string;
-  environments: ServiceGroup[];
-}
-
-/**
- * SVC-31: one line per other host with environments, in bb's order of hosts,
- * named as bb names it, else "another machine"; its environments in bb's
- * order. With find words, only environments whose project or environment
- * name has every word, and hosts left with none are dropped. None when bb
- * does not say which host it runs on.
- */
-export function hostFolds(list: ServicesList, words: readonly string[]): HostFold[] {
-  if (!list.hostKnown) return [];
-  const matches = (group: ServiceGroup) => {
-    const haystack = `${group.projectName}\n${group.environmentName}`.toLowerCase();
-    return words.every((word) => haystack.includes(word));
-  };
-  return list.hosts.flatMap((host) => {
-    if (host.local) return [];
-    const environments = list.groups.filter(
-      (group) => !group.checked && group.hostId === host.id && matches(group),
-    );
-    if (environments.length === 0) return [];
-    return [{ id: host.id, name: host.name ?? "another machine", environments }];
-  });
-}
-
-/** SVC-31: a host's line: "Not checked: 73 environments on lima-strata". */
-export function hostFoldLabel(fold: HostFold, finding: boolean): string {
-  const count = fold.environments.length;
-  const noun = count === 1 ? "environment" : "environments";
-  return `Not checked: ${count} ${finding ? "matching " : ""}${noun} on ${fold.name}`;
 }
 
 /**
@@ -107,29 +98,9 @@ export function programName(command: string): string {
   return first.split("/").filter(Boolean).pop() ?? first;
 }
 
-/** SVC-25: a run of rows in one set (or in none), in the list's order. */
-export interface SetRun {
-  set: ServiceSet | null;
-  services: Service[];
-}
-
-/** SVC-25: an environment's rows split into its sets and the unlabelled rest, kept in order. */
-export function setRuns(services: readonly Service[]): SetRun[] {
-  const runs: SetRun[] = [];
-  for (const service of services) {
-    const last = runs.at(-1);
-    if (last && (last.set?.record ?? null) === (service.set?.record ?? null)) {
-      last.services.push(service);
-    } else {
-      runs.push({ set: service.set, services: [service] });
-    }
-  }
-  return runs;
-}
-
 /**
- * SVC-25: what a set row says: the record's title when it is readable, else
- * the name of the folder holding the record.
+ * SVC-25: a set's title: the record's title when it is readable, else the
+ * name of the folder holding the record.
  */
 export function setLabel(set: ServiceSet): string {
   if (set.title) return set.title;

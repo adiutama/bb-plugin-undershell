@@ -37,20 +37,22 @@ inside the environment's folder. Processes with a terminal (a bb terminal,
 Terminal.app, iTerm) are left out, and bb's own processes are never listed or
 stopped.
 
-- One table, grouped by project and environment as bb's sidebar shows them:
-  each process's port (a link that opens `http://127.0.0.1:<port>`), its
-  program (`node`, `postgres`; point at it for the full command line), the
-  thread that started it (a link to the thread), and how long it has been up.
-  **Find** narrows the rows by port, command line, PID, service or set name,
-  or environment.
+- One flat table, read like a log, newest first: each process's port (a link
+  that opens `http://127.0.0.1:<port>`), its program (`node`, `postgres`;
+  point at it for the full command line), the thread that started it (a link
+  to the thread; for a process no thread started, its environment's name),
+  its project, and how long it has been up. Point at the thread to see
+  `project › environment`. **Find** narrows the rows by port, command line,
+  PID, service or set name, thread, project or environment.
 - Servers labelled with an *agent service record* (see below) are named by
-  their role (`api  node`, `postgres  postgres`) and shown together under
-  their set's title; point at the title for the case it was seeded with.
+  their role (`api  node`, `postgres  postgres`); point at the name for their
+  set's title and the case it was seeded with.
 - Each row's **⋯** menu copies its PID, command line, or a port, and offers
   **Stop…**.
 - Click a row to open a drawer below the table with its port, program, PID,
-  uptime and log file (copy the path from there), **Open** and **Stop**
-  buttons, and the log itself (the last 64 KB of the file its output goes
+  uptime, `project › environment`, set, and log file (copy the path from
+  there), **Open** and **Stop** buttons, the exact command line (whole, to
+  select or copy), and the log itself (the last 64 KB of the file its output goes
   to), kept at the end as it grows. **×** closes it. For a labelled server,
   a **Connect** section lists its URLs and its set's logins: passwords and
   secrets show as `••••` until you press **Show**, copying gives the full
@@ -68,11 +70,8 @@ stopped.
 - The list refreshes every 5 seconds while the page is shown, and not at all
   while it is hidden. It needs `lsof` (macOS and Linux); without it the view
   says so.
-- Only the machine running bb is checked, and the header says which one.
-  Environments on another machine are not checked: after the table, one line
-  per machine says how many ("Not checked: 73 environments on lima-strata"),
-  and clicking it lists them. Find narrows these lines to the environments
-  whose project or environment name matches.
+- Only the machine running bb is checked, and the title says which one
+  ("Services on studio-mac"). Environments on other machines are not shown.
 
 #### Agent service records
 
