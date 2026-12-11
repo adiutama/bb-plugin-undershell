@@ -1,8 +1,8 @@
 # Services
 
-- Status: implemented
+- Status: agreed
 - Prefix: SVC
-- Decisions: 202612110819, 202612111134, 202612111332, 202612111601
+- Decisions: 202612110819, 202612111134, 202612111332, 202612111601, 202612111620
 
 A view of the plugin's page listing the servers running in bb environments' folders, whether
 started detached or in a terminal, so the user can see them, open them, read their logs, and
@@ -46,7 +46,7 @@ The plugin's page shows Services as one flat table, newest first, and its title 
 ## Rules
 
 - **SVC-1** The plugin's page shows Services as a view. Until Commands exists it is the page's only view; the page's title bar shows the number of listed services when above zero. (ADR 202612110819)
-- **SVC-2** A process on any host that has environments is listed when it listens on a TCP port and belongs to an environment on that host: the one its `BB_ENVIRONMENT_ID` environment variable names, when bb knows it; else the one whose `path` is its working folder or contains it. When its environment variables cannot be read, only the folder applies. (ADR 202612110819, 202612111332)
+- **SVC-2** A process on any host that has environments is listed when it listens on a TCP port and belongs to an environment on that host: the one its `BB_ENVIRONMENT_ID` environment variable names, when bb knows it; else the one whose `path` is its working folder or contains it; else the environment of the bb terminal its `BB_TERMINAL_SESSION_ID` names, when bb knows that terminal and its environment is on the same host. When its environment variables cannot be read, only the folder applies. (ADR 202612110819, 202612111332, 202612111620)
 - **SVC-3** A process is listed whether or not it has a controlling terminal or `BB_TERMINAL_SESSION_ID`; its row looks the same either way. (ADR 202612111601)
 - **SVC-18** A process whose `BB_THREAD_ID` names a thread bb knows shows that thread's title in the Thread column, as a link. Clicking it opens the thread in bb and does not select the row. Otherwise the cell shows its environment's name (SVC-14) in muted text, with no link. Hovering the cell shows `project › environment` (SVC-14) whole. (ADR 202612110819, 202612111134)
 - **SVC-4** The Services view holds one full-width table with the columns Port, Program, Thread, Project and Up, headed in sentence case, and a `⋯` menu per row, with no header rows. Each process is one row: its listening ports in ascending order (SVC-6), its program (SVC-24), its starting thread (SVC-18), its project's name, and the time since it started, right-aligned. Rows are ordered newest first by start time, then by lowest port. The PID is not a column. (ADR 202612110819, 202612111134)
