@@ -573,6 +573,10 @@ describe("commands page", () => {
     await mountCommands(fake);
     expect(screen.queryByText(/^No /)).toBeNull();
     fake.thread(commandThread({ id: "thr_1", read: "read" }));
+    // A failed thread the page has no metadata for may be in scope.
+    fake.progress = { total: 2, read: 1, failed: ["thr_lost"], reading: false };
+    await advance(COMMANDS_SYNC_MS);
+    expect(screen.queryByText(/^No /)).toBeNull();
     fake.progress = { total: 1, read: 1, failed: [], reading: false };
     await advance(COMMANDS_SYNC_MS);
     expect(screen.getByText("No agent commands in the last 7 days.")).toBeInTheDocument();
@@ -667,9 +671,11 @@ type CommandServer = Awaited<ReturnType<typeof startCommands>>;
 async function mountRealCommands(
   server: CommandServer,
   sync = server.call.bind(null, "commands.sync"),
+  retry = () => server.call("commands.retry", null),
 ) {
   await mountPage(world(), {
     "commands.sync": sync,
+    "commands.retry": retry,
     "commands.output": (input) => server.call("commands.output", input),
   });
   await advance(5);
@@ -871,6 +877,50 @@ describe("commands page: sync regressions", () => {
       expect(row("one")).not.toHaveAttribute("data-selected");
     },
   );
+
+  it("CMD-18, CMD-19: after a restart, a listed thread an offset page missed and whose lookup fails stays shown and unread", async () => {
+    const w = commandsWorld({
+      events: {
+        thr_1: ran(1, recent, { id: "one", command: "pwd", aggregatedOutput: "recorded" }),
+      },
+    });
+    const server = await startCommands(w);
+    let call = server.call;
+    const sync = vi.fn((input: unknown) => call("commands.sync", input));
+    await mountRealCommands(server, sync, () => call("commands.retry", null));
+    await advance(COMMANDS_SYNC_MS);
+    fireEvent.click(row("one"));
+    await advance(5);
+    expect(within(drawer()).getByRole("button", { name: "Copy output" })).toBeEnabled();
+
+    const listed = w.threads;
+    w.threads = [];
+    call = await server.restart();
+    const lookup = server.sdk.threads.get.getMockImplementation()!;
+    server.sdk.threads.get.mockRejectedValue(
+      Object.assign(new Error("HTTP 503: Service Unavailable"), { status: 503 }),
+    );
+    await advance(COMMANDS_SYNC_MS);
+    expect(await sync.mock.results.at(-1)?.value).toMatchObject({
+      error: null,
+      reset: true,
+      more: false,
+      removedThreadIds: [],
+      progress: { total: 1, read: 0, failed: ["thr_1"] },
+    });
+    expect(screen.queryByText("No agent commands in the last 7 days.")).toBeNull();
+    expect(row("one")).toHaveAttribute("data-selected");
+    expect(within(drawer()).getByRole("button", { name: "Copy output" })).toBeEnabled();
+    expect(statusLine()).toHaveTextContent("Couldn't check every thread (1 missed)");
+
+    w.threads = listed;
+    server.sdk.threads.get.mockImplementation(lookup);
+    fireEvent.click(within(statusLine()).getByRole("button", { name: "Retry" }));
+    await advance(COMMANDS_SYNC_MS);
+    await advance(COMMANDS_SYNC_MS);
+    expect(row("one")).toHaveAttribute("data-selected");
+    expect(statusLine()).not.toHaveTextContent("Couldn't check every thread");
+  });
 
   it("CMD-15: a real forward read leaves Load older enabled without showing full progress", async () => {
     const w = commandsWorld({

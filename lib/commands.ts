@@ -424,13 +424,15 @@ export class Commands {
     return covers(this.states.get(threadId), since) ? "read" : "unread";
   }
 
+  /** A thread whose lookup failed after a restart may be in the window, and is not read. */
   private progress(since: number): CommandsProgress {
     const scope = this.inScope(since);
     const statuses = scope.map((t) => ({ id: t.id, read: this.readStatus(t.id, since) }));
+    const unconfirmed = [...(this.listing?.unconfirmed ?? [])];
     return {
-      total: scope.length,
+      total: scope.length + unconfirmed.length,
       read: statuses.filter((s) => s.read === "read").length,
-      failed: statuses.filter((s) => s.read === "failed").map((s) => s.id),
+      failed: [...statuses.filter((s) => s.read === "failed").map((s) => s.id), ...unconfirmed],
       reading: statuses.some((s) => s.read === "unread"),
     };
   }
@@ -518,6 +520,7 @@ export class Commands {
   retry(): void {
     for (const id of this.failed.keys()) this.dirty.add(id);
     this.failed.clear();
+    if (this.listing?.unconfirmed.size) this.markListStale();
   }
 
   // ── Thread list ─────────────────────────────────────────────────────────
