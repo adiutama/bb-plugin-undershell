@@ -495,6 +495,23 @@ describe("services page", () => {
     expect(screen.queryByText(/is checked/)).toBeNull();
   });
 
+  it("SVC-12, SVC-11: without lsof and without bb's host, the page says both, with no table, machine lines or scope note", async () => {
+    const m = servicesMachine();
+    m.lsof = false;
+    await mountServices(servicesWorld({ localHostId: null }), m);
+    expect(
+      await screen.findByText(
+        "Service detection is unavailable on this machine: lsof was not found.",
+      ),
+    ).toBeVisible();
+    expect(
+      screen.getByText("Could not tell which machine bb runs on, so no environment was checked."),
+    ).toBeVisible();
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.queryByText(/Not checked/)).toBeNull();
+    expect(screen.queryByText(/is checked/)).toBeNull();
+  });
+
   it("SVC-5: selecting a row opens a drawer with its ports, program, PID, uptime, log file to copy, Open, Stop, and the log tail; another row switches it; × closes it", async () => {
     vi.setSystemTime(STARTED_AT + 2 * 3_600_000);
     const { slot } = await mountServices();
