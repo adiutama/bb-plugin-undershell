@@ -4,7 +4,7 @@
 - Date: 2026-12-11
 - Supersedes: none
 - Superseded by: none
-- Applies to: docs/specs/services.md (SVC-11, SVC-14, SVC-15, mockup), components/services-page.tsx, lib/services.ts, lib/services-contract.ts
+- Applies to: docs/specs/services.md (SVC-11, SVC-14, SVC-15, SVC-17, SVC-31, SVC-32, mockup), components/services-page.tsx, lib/services.ts, lib/services-contract.ts
 
 ## Context
 
@@ -32,17 +32,26 @@ can say which machine.
 ## Decision
 
 - Environments on another machine no longer get a group header or a row of
-  their own. After the last local group, the table ends with **one line per
-  other machine**: "Not checked: 73 environments on lima-strata". Hovering it
-  lists those environments as `project › environment`, in bb's order.
-- Machines are named as bb names them; when bb gives no name, the line says
-  "another machine". Machines follow bb's order of hosts.
-- While the find field has text, the lines are hidden: find narrows rows, and
-  these are not rows.
-- When bb does not say which machine it runs on, nothing changes from today's
+  their own. After the table, Services shows **one line per other machine**:
+  "Not checked: 73 environments on lima-strata". The line is a disclosure,
+  collapsed by default: clicking, tapping, Enter or Space shows or hides its
+  environments, listed as `project › environment` in bb's order. Hover is
+  never the only way to see them, since the user reaches bb from a phone too.
+- The page says once, beside Find, which machine it checked: "Only
+  neogatotkaca is checked", shown whenever bb has environments on another
+  machine. The empty messages are scoped the same way: "No servers running on
+  neogatotkaca." and "No service on neogatotkaca matches “kai”." Nothing on
+  the page may read as "nothing runs anywhere".
+- While Find has text, each machine's line narrows to the environments whose
+  project or environment name matches, shown expanded ("Not checked: 1
+  matching environment on lima-strata"), and is hidden only when none match.
+  Searching for a worktree on another machine then says it was skipped, not
+  that nothing runs there.
+- Machines are named as bb names them; when bb gives no name, "this machine"
+  or "another machine". Machines follow bb's order of hosts.
+- When bb does not say which machine it runs on, the page keeps today's
   message ("Could not tell which machine bb runs on, so no environment was
-  checked."), and no fold line is shown, since every environment would be
-  "elsewhere".
+  checked."), with no fold line and no scope note.
 - The CLI (`bb undershell services`) and the RPC contract are unchanged:
   groups keep `checked: false` for these environments. The fold is how the
   page shows them.
@@ -51,10 +60,14 @@ can say which machine.
 
 - Local servers are the first thing on the page, whatever bb's project order.
 - The user can no longer see at a glance where an environment on another
-  machine sits among its project's environments; the hover list replaces that.
+  machine sits among its project's environments; the expanded line, and Find,
+  replace that.
 - The page needs the host list once (names rarely change), alongside the
   environments it already loads.
 - When Services checks other machines (a later decision, through the `bb.host`
   entry), these lines are what that work replaces.
-- `services.md` changes SVC-11's meaning, so it needs the user's approval: the
-  rule, the mockup, SVC-14's "(except SVC-11)", and SVC-15's find behaviour.
+- `services.md` changes the meaning of SVC-11, SVC-15 and SVC-17 and adds
+  SVC-31 and SVC-32, so it needs the user's approval.
+- The design council of 2026-12-11 shaped this: hover-only lists, Find hiding
+  the line, and an unscoped "No servers running" were each a realistic way for
+  the user to believe nothing runs when nothing was checked.
