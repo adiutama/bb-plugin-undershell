@@ -1,12 +1,12 @@
 # Services
 
-- Status: implemented
+- Status: agreed
 - Prefix: SVC
-- Decisions: 202612110819, 202612111134, 202612111332
+- Decisions: 202612110819, 202612111134, 202612111332, 202612111601
 
-A view of the plugin's page listing the servers running in bb environments' folders that are not bb
-terminals, mostly ones agents started detached, so the user can see them,
-open them, read their logs, and stop them.
+A view of the plugin's page listing the servers running in bb environments' folders, whether
+started detached or in a terminal, so the user can see them, open them, read their logs, and
+stop them.
 
 ## Behaviour
 
@@ -47,13 +47,13 @@ The plugin's page shows Services as one flat table, newest first, and its title 
 
 - **SVC-1** The plugin's page shows Services as a view. Until Commands exists it is the page's only view; the page's title bar shows the number of listed services when above zero. (ADR 202612110819)
 - **SVC-2** A process on any host that has environments is listed when it listens on a TCP port and belongs to an environment on that host: the one its `BB_ENVIRONMENT_ID` environment variable names, when bb knows it; else the one whose `path` is its working folder or contains it. When its environment variables cannot be read, only the folder applies. (ADR 202612110819, 202612111332)
-- **SVC-3** A process that has a controlling terminal, or whose environment has `BB_TERMINAL_SESSION_ID`, is not listed. (ADR 202612110819)
+- **SVC-3** A process is listed whether or not it has a controlling terminal or `BB_TERMINAL_SESSION_ID`; its row looks the same either way. (ADR 202612111601)
 - **SVC-18** A process whose `BB_THREAD_ID` names a thread bb knows shows that thread's title in the Thread column, as a link. Clicking it opens the thread in bb and does not select the row. Otherwise the cell shows its environment's name (SVC-14) in muted text, with no link. Hovering the cell shows `project › environment` (SVC-14) whole. (ADR 202612110819, 202612111134)
 - **SVC-4** The Services view holds one full-width table with the columns Port, Program, Thread, Project and Up, headed in sentence case, and a `⋯` menu per row, with no header rows. Each process is one row: its listening ports in ascending order (SVC-6), its program (SVC-24), its starting thread (SVC-18), its project's name, and the time since it started, right-aligned. Rows are ordered newest first by start time, then by lowest port. The PID is not a column. (ADR 202612110819, 202612111134)
 - **SVC-24** A row's program is the file name of its command line's first word: `node` for `/Users/me/.local/share/mise/installs/node/22.23.2/bin/node --require … apps/api/src/main.ts`. Hovering it shows the full command line, wrapped. (ADR 202612110819)
 - **SVC-14** A process's environment is named as bb names it: its name, else its branch, else the last part of its path, and when environments of the same project share a name, each is followed by " · " and the last segment of its path that differs from the others'. Where a row shows it (SVC-18, SVC-5) it reads `project › environment`. (ADR 202612110819, 202612111134)
 - **SVC-15** The Services view's header shows the title "Services" and a find field. The find field narrows the rows to those where every whitespace-separated word appears, ignoring case, in a port, the command line, the PID, the service's name (SVC-26), its set's title or case (SVC-25), the thread's title, the environment's name, or the project's name. With no match, including when no process is listed at all, the view says "No service matches “…”." (ADR 202612110819, 202612111134)
-- **SVC-5** Selecting a row opens a drawer along the bottom of the Services view, below the table. Its header shows the process's ports, its program, its PID, the time since it started, `project › environment` (SVC-14) whole, its set's title when it has one (SVC-25), and its log file's name (the full path on hover, with a copy action). Below the header, the exact command line is shown whole, wrapped, in monospace and selectable, with a button that copies it. It also has Open, Stop and × buttons. Below that, the log file's last 64 KB is shown read-only, scrolled to the end and refreshed while shown. One drawer is open at a time: selecting another row switches it, and × closes it. When standard output is not a regular file, the drawer says the process has no log file. (ADR 202612110819, 202612111134)
+- **SVC-5** Selecting a row opens a drawer along the bottom of the Services view, below the table. Its header shows the process's ports, its program, its PID, the time since it started, `project › environment` (SVC-14) whole, its set's title when it has one (SVC-25), and its log file's name (the full path on hover, with a copy action). Below the header, the exact command line is shown whole, wrapped, in monospace and selectable, with a button that copies it. It also has Open, Stop and × buttons. Below that, the log file's last 64 KB is shown read-only, scrolled to the end and refreshed while shown. One drawer is open at a time: selecting another row switches it, and × closes it. When standard output is a terminal, the drawer says "Output goes to its terminal", followed by the bb terminal's title when the process has `BB_TERMINAL_SESSION_ID` and bb knows that terminal. When standard output is otherwise not a regular file, the drawer says the process has no log file. (ADR 202612110819, 202612111134, 202612111601)
 - **SVC-16** When the selected process is no longer listed, its drawer says it ended and keeps the last log shown until closed. (ADR 202612110819)
 - **SVC-17** With no listed process and an empty find field, the Services view says "No servers running." (or "No servers running on <host>." when SVC-32 names a single host), and explains that it lists processes listening on a port inside an environment's folder. (ADR 202612110819, 202612111134)
 - **SVC-6** Each port in a row is a link that opens it in a new browser tab: `http://127.0.0.1:<port>` for this host, and through bb's shared-port tunnel for another host. When bb cannot tunnel a port, it is not a link and hovering says why; Copy port still works. The drawer's "Open" does the same; for a process with several ports, it offers a menu with one item per port. (ADR 202612110819, 202612111332)
