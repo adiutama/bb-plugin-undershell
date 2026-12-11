@@ -1,10 +1,12 @@
-// What the Services page shows of the server's list: the find field's rows
+// What the Services view shows of the server's list: the find field's rows
 // (SVC-15), how a row is told apart across refreshes (SVC-8), sets (SVC-25),
 // and how a record's URLs are shown (SVC-29).
-import { findWords } from "./rail";
 import type { Service, ServiceGroup, ServiceSet } from "./services-contract";
 
-export { findWords };
+/** SVC-15: the find text's whitespace-separated words, lowercased. */
+export function findWords(text: string): string[] {
+  return text.toLowerCase().split(/\s+/).filter(Boolean);
+}
 
 /** A process's identity: its PID with its start time. */
 export function serviceKey(service: Pick<Service, "pid" | "startedAt">): string {

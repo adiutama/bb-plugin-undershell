@@ -6,7 +6,7 @@
     "useIgnoreFile": true
   },
   "files": {
-    "includes": ["**", "!**/dist", "!**/node_modules", "!**/coverage", "!**/fonts/nerd-symbols.css"]
+    "includes": ["**", "!**/dist", "!**/node_modules", "!**/coverage"]
   },
   "formatter": {
     "enabled": true,
@@ -37,16 +37,6 @@
     }
   },
   "overrides": [
-    {
-      "includes": ["styles.css"],
-      "linter": {
-        "rules": {
-          "complexity": {
-            "noImportantStyles": "off"
-          }
-        }
-      }
-    },
     {
       "includes": ["tests/**"],
       "linter": {

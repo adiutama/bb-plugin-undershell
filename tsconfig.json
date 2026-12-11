@@ -23,8 +23,7 @@
     "lib",
     "scripts",
     "tests",
-    "vitest.config.ts",
-    "types"
+    "vitest.config.ts"
   ],
   "exclude": ["tests/fixtures"]
 }

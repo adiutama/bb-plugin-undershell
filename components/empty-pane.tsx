@@ -1,4 +1,4 @@
-// LIST-25, SVC-17: the main pane with nothing to show.
+// SVC-17: the pane with nothing to show.
 import type { ReactNode } from "react";
 import { Icon } from "@/components/ui/icon";
 

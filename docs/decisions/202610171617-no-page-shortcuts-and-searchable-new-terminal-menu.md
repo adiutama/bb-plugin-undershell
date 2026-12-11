@@ -1,9 +1,9 @@
 # No page shortcuts, and a searchable "New terminal in…" reachable from the rail
 
-- Status: accepted
+- Status: superseded
 - Date: 2026-10-17
 - Supersedes: 202610171604
-- Superseded by: none
+- Superseded by: 202612110819
 - Applies to: docs/specs/session-list.md, docs/specs/actions.md, components/terminals-page.tsx, README.md
 
 ## Context

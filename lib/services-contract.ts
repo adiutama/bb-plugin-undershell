@@ -44,7 +44,7 @@ export const serviceGroupSchema = z.object({
   projectId: z.string(),
   projectName: z.string(),
   environmentId: z.string(),
-  /** LIST-34: the name as the Terminals page shows it. */
+  /** SVC-14: the name as Services shows it. */
   environmentName: z.string(),
   /** SVC-11: false for an environment on another host. */
   checked: z.boolean(),
@@ -56,7 +56,7 @@ export const servicesListSchema = z.object({
   available: z.boolean(),
   /** SVC-11: bb said which host it runs on; when not, no environment is checked. */
   hostKnown: z.boolean(),
-  /** SVC-14: in LIST-33's order. */
+  /** SVC-14: in bb's order of projects and environments. */
   groups: z.array(serviceGroupSchema),
   /** Why bb's projects or environments could not be listed, if they could not. */
   error: z.string().nullable(),

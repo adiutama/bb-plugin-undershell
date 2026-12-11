@@ -1,9 +1,9 @@
 # Port Floating Ghostty's terminal engine
 
-- Status: accepted
+- Status: superseded
 - Date: 2026-10-10
 - Supersedes: none
-- Superseded by: none
+- Superseded by: 202612110819
 - Applies to: lib/, components/, tests/, fonts/ (planned)
 
 ## Context

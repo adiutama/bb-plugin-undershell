@@ -1,10 +1,10 @@
 // Services: the servers running in bb environments outside bb terminals, as
 // one full-width table grouped by environment, with the selected process's
 // log in a drawer below it. Rows an agent service record labels are named and
-// shown under their set, and the drawer adds how to connect (ADR 202610180513). Shown as the Terminals page's main view from a
-// button in its title bar (ADR 202610171823). The server entry scans and
-// signals the processes; the page asks it over plugin RPC. Nothing here lives
-// in the URL (SVC-21).
+// shown under their set, and the drawer adds how to connect (ADR 202610180513).
+// Shown as the plugin page's view, with the count in its title bar (ADR
+// 202612110819). The server entry scans and signals the processes; the page
+// asks it over plugin RPC. Nothing here lives in the URL (SVC-21).
 import {
   experimental_copyToClipboard,
   type PluginNavPanelProps,
@@ -24,7 +24,6 @@ import {
 import { toast } from "sonner";
 import { ConfirmDialog } from "@/components/dialogs";
 import { EmptyPane } from "@/components/empty-pane";
-import { BAND_CLASS } from "@/components/environment-rail";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -36,7 +35,8 @@ import {
 import { Icon } from "@/components/ui/icon";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { useNow } from "@/hooks/useNow";
-import { message } from "@/lib/hub-store";
+import { useVisible } from "@/hooks/useVisible";
+import { message } from "@/lib/errors";
 import type {
   Connect,
   Service,
@@ -65,7 +65,7 @@ import { cn } from "@/lib/utils";
 
 /** SVC-10: how often the list is scanned while the Services view is shown. */
 export const SERVICES_REFRESH_MS = 5_000;
-/** SVC-10: how often the button's count is refreshed otherwise. */
+/** SVC-10: how often the title bar's count is refreshed otherwise. */
 export const COUNT_REFRESH_MS = 30_000;
 /** SVC-5: how often the drawer's log is read while shown. */
 export const LOG_REFRESH_MS = 2_000;
@@ -74,6 +74,8 @@ export const FORCE_STOP_AFTER_MS = 5_000;
 
 export type Rpc = ReturnType<typeof useRpc<ServicesContract>>;
 
+/** A 44px band along the top of the view. */
+const BAND_CLASS = "h-11 shrink-0 border-b border-foreground/8";
 /** bb's secondary text colour (ADR 202610180433), not `--muted-foreground`. */
 const SUBTLE = "text-[var(--subtle-foreground)]";
 const DESTRUCTIVE_TEXT = "text-[var(--destructive-text)]";
@@ -93,18 +95,23 @@ export function serviceUrl(port: number): string {
 }
 
 /**
- * SVC-10: the list, scanned every 5 s while the Services view is shown, and
- * every 30 s for the button's count while it is not; one scan at a time, none
- * while the page is hidden. The Terminals page runs it, as it is always
- * mounted while the button is.
+ * SVC-10: the list, scanned every 5 s while the Services view is `shown`, and
+ * every 30 s for the title bar's count while it is not; one scan at a time,
+ * none while the page is hidden. The page runs it, as it is always mounted
+ * while the title bar is.
  */
-export function useServicesPolling(rpc: Rpc, store: ServicesStore, visible: boolean) {
-  const { view, nonce } = useSyncExternalStore(store.subscribe, store.getSnapshot);
+export function useServicesPolling(
+  rpc: Pick<Rpc, "call">,
+  store: ServicesStore,
+  visible: boolean,
+  shown: boolean,
+) {
+  const { nonce } = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const rpcRef = useRef(rpc);
   rpcRef.current = rpc;
   useEffect(() => {
     if (!visible) return;
-    const interval = view === "services" ? SERVICES_REFRESH_MS : COUNT_REFRESH_MS;
+    const interval = shown ? SERVICES_REFRESH_MS : COUNT_REFRESH_MS;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const scan = async () => {
@@ -126,38 +133,41 @@ export function useServicesPolling(rpc: Rpc, store: ServicesStore, visible: bool
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [store, view, visible, nonce]);
+  }, [store, shown, visible, nonce]);
 }
 
 /** The refresh request each store last answered. */
 const askedNonce = new WeakMap<ServicesStore, number>();
 
 /**
- * SVC-1: the "Services" button in the Terminals page's title bar: the number
- * of listed services when above zero, pressed while the Services view shows.
+ * SVC-1: the plugin's page, which shows the Services view; until Commands
+ * exists, it is the only view.
  */
-export function ServicesButton(_props: PluginNavPanelProps) {
+export function ServicesPage(_props: PluginNavPanelProps) {
   const store = servicesStoreFor(useSdk());
-  const { view, list } = useSyncExternalStore(store.subscribe, store.getSnapshot);
-  const count = list ? serviceCount(list.groups) : 0;
-  const shown = view === "services";
+  const visible = useVisible();
+  useServicesPolling(useRpc<ServicesContract>(), store, visible, true);
   return (
-    <Button
-      variant="ghost"
-      size="sm"
-      aria-pressed={shown}
-      aria-label={count > 0 ? `Services, ${count} running` : "Services"}
-      onClick={() => store.toggleView()}
-      className="h-7 gap-1.5 px-2 text-[12.5px] text-muted-foreground [&_[data-icon-root]]:size-3.5"
+    <main className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-background">
+      <ServicesView store={store} visible={visible} />
+    </main>
+  );
+}
+
+/** SVC-1: the page's title bar shows the number of listed services when above zero. */
+export function ServicesCount(_props: PluginNavPanelProps) {
+  const store = servicesStoreFor(useSdk());
+  const { list } = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const count = list ? serviceCount(list.groups) : 0;
+  if (count === 0) return null;
+  return (
+    <span
+      data-services-count=""
+      className="flex items-center gap-1.5 px-2 text-[12.5px] text-muted-foreground [&_[data-icon-root]]:size-3.5"
     >
       <Icon name="Zap" aria-hidden="true" />
-      Services
-      {count > 0 ? (
-        <span data-services-count="" className="tabular-nums text-foreground/80">
-          {count}
-        </span>
-      ) : null}
-    </Button>
+      <span className="tabular-nums text-foreground/80">{count}</span> running
+    </span>
   );
 }
 
@@ -240,8 +250,7 @@ async function copy(text: string, what: string) {
 }
 
 /**
- * The Services view: the main view of the Terminals page while the title-bar
- * button is pressed (SVC-1). Its row selection lives here only, so it opens
+ * The Services view (SVC-1). Its row selection lives here only, so it opens
  * with nothing selected (SVC-21).
  */
 export function ServicesView({ store, visible }: { store: ServicesStore; visible: boolean }) {
