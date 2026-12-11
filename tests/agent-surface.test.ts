@@ -64,6 +64,25 @@ describe("agent surface: services", () => {
     expect(none.stderr).toContain("--environment");
   });
 
+  it("AGENT-7: an environment on another host is listed without waiting on bb's tunnel to it, even one that throws", async () => {
+    const lookups = [
+      () => {
+        throw new Error("host host_2 has no machine credential");
+      },
+      () => new Promise<never>(() => {}),
+    ];
+    for (const ensureTunnel of lookups) {
+      const server = await startServer(servicesWorld(), servicesMachine(), {
+        hosts: { host_2: remoteMachine() },
+        ensureTunnel,
+      });
+      const remote = await server.runCli(["services", "--environment", "env_remote"]);
+      expect(remote.exitCode).toBe(0);
+      expect(remote.stdout).toContain("  :8080  pid 33438");
+      await disposeServers();
+    }
+  });
+
   it("AGENT-7: an environment on another host is listed from that host, scanning only it; one that didn't answer says so", async () => {
     const hosts: Record<string, any> = { host_2: remoteMachine() };
     const server = await startServer(servicesWorld(), servicesMachine(), { hosts });

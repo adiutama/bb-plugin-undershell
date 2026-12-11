@@ -1,9 +1,15 @@
 // The host entry on its own, as bb's daemon runs it on a host: its scan, and
 // the checks it makes before it reads or signals anything (SVC-13, SVC-22,
 // SVC-33), over a pretend machine.
+import { execFileSync } from "node:child_process";
+import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { experimental_createHostEntryHarness } from "@get-bb/plugin-sdk/testing/host";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHostEntry } from "../lib/host-entry";
+import { nodeProcessHost } from "../lib/process-host";
+import type { ProcessHost } from "../lib/processes";
 import { BB, fakeHost, type Machine, machine, START, STARTED_AT } from "./fixtures/fake-host";
 import { remoteMachine } from "./fixtures/services-world";
 
@@ -14,9 +20,9 @@ afterEach(async () => {
   for (const harness of harnesses.splice(0)) await harness.experimental_dispose();
 });
 
-function hostEntry(m: Machine) {
+function hostEntry(m: Machine, host: (fake: ProcessHost) => ProcessHost = (fake) => fake) {
   const fake = fakeHost(m);
-  const harness = experimental_createHostEntryHarness(createHostEntry(fake.host));
+  const harness = experimental_createHostEntryHarness(createHostEntry(host(fake.host)));
   harnesses.push(harness);
   return { ...fake, harness };
 }
@@ -86,6 +92,80 @@ describe("host entry", () => {
       expect(
         await harness.experimental_call(method, { pid: 33438, startedAt: STARTED_AT }),
       ).toEqual({ outcome: "ended" });
+    }
+  });
+
+  it("SVC-13: a scan that drops a PID while its Stop is being checked keeps the signal from being sent", async () => {
+    const m = remoteMachine();
+    // A group whose leader is gone: the listener is all of it.
+    m.processes[0]!.pgid = 33400;
+    let hold = false;
+    let release: (() => void) | undefined;
+    const { harness, kills } = hostEntry(m, (fake) => ({
+      ...fake,
+      // The group's environment read is still on its way.
+      async readFile(path) {
+        if (hold && !release) await new Promise<void>((resolve) => (release = resolve));
+        return fake.readFile(path);
+      },
+    }));
+    await harness.experimental_call("scan", { environments: ENVIRONMENTS });
+    hold = true;
+    const stopping = harness.experimental_call("stop", {
+      pid: 33438,
+      startedAt: STARTED_AT,
+      force: false,
+      expected: { scope: "group", target: 33400, count: 1 },
+    });
+    await vi.waitFor(() => expect(release).toBeDefined());
+    expect(await harness.experimental_call("scan", { environments: [] })).toEqual({
+      available: true,
+      services: [],
+    });
+    release?.();
+    expect(await stopping).toEqual({ outcome: "changed" });
+    expect(kills).toEqual([]);
+  });
+
+  it("SVC-33: a log tail is read only from a regular file, never through a symlink nor from a FIFO, even when its path changed after the scan", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "th-log-"));
+    try {
+      const log = join(dir, "api.log");
+      const other = join(dir, "other.txt");
+      await writeFile(log, "remote api ready\n");
+      await writeFile(other, "s3cr3t\n");
+      const m = remoteMachine();
+      m.processes[0]!.stdout = { type: "REG", path: log };
+      const { harness } = hostEntry(m, (fake) => ({
+        ...fake,
+        readTail: nodeProcessHost().readTail,
+      }));
+      await harness.experimental_call("scan", { environments: ENVIRONMENTS });
+      const read = () => harness.experimental_call("log", { pid: 33438, startedAt: STARTED_AT });
+      expect(await read()).toEqual({
+        outcome: "log",
+        path: log,
+        text: "remote api ready\n",
+        error: null,
+      });
+      await rm(log);
+      await symlink(other, log);
+      expect(await read()).toEqual({
+        outcome: "log",
+        path: log,
+        text: "",
+        error: expect.any(String),
+      });
+      await rm(log);
+      execFileSync("mkfifo", [log]);
+      expect(await read()).toEqual({
+        outcome: "log",
+        path: log,
+        text: "",
+        error: expect.any(String),
+      });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
     }
   });
 

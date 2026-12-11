@@ -43,6 +43,8 @@ const BACKOFF_CAP_MS = 300_000;
 /** SVC-6: how long a host's tunnel, or why it has none, is reused. */
 const TUNNEL_TTL_MS = 600_000;
 const NO_TUNNEL_TTL_MS = 60_000;
+/** AGENT-7: one environment's list does not look up tunnels; nothing shows its links. */
+const NOT_LOOKED_UP: PortLink = { kind: "none", reason: "Not looked up for one environment." };
 
 export interface ServicesSdk {
   projects: { list(): Promise<{ id: string; name: string }[]> };
@@ -131,11 +133,22 @@ export function orderServices(services: readonly Service[]): Service[] {
 
 type HostResult = { scan: "listed"; services: HostService[] } | { scan: "unavailable" | "failed" };
 
+/** A host's scan, numbered in the order scans start. */
+interface HostScanRun {
+  run: number;
+  result: Promise<HostResult>;
+}
+
 export class Services {
   /** SVC-8, SVC-13: what each host's latest scan listed, by host and PID. */
   private latest = new Map<string, Map<number, Service>>();
   /** SVC-31: hosts that failed, and when each is tried again. */
   private failures = new Map<string, { attempts: number; retryAt: number }>();
+  /** SVC-31: each host's scan still on its way; lists that overlap share it. */
+  private scanning = new Map<string, HostScanRun>();
+  /** SVC-13: the run each host's `latest` comes from; an older one never replaces it. */
+  private kept = new Map<string, number>();
+  private runs = 0;
   /** SVC-6: each other host's tunnel, or why it has none. */
   private links = new Map<string, { at: number; link: Promise<PortLink> }>();
   /** SVC-6: the ports opened through each host's tunnel, while they are listed. */
@@ -173,16 +186,16 @@ export class Services {
       const hostId = index.environments.find((env) => env.id === only.environmentId)?.hostId;
       hosts = hosts.filter((host) => host.id === hostId);
     }
-    const results = await Promise.all(
-      hosts.map((host) =>
-        this.scanHost(
-          host.id,
-          index.environments
-            .filter((env) => env.hostId === host.id)
-            .map(({ id, path }): HostEnvironment => ({ id, path })),
-        ),
+    if (!only) this.forgetHosts(new Set(hosts.map((host) => host.id)));
+    const runs = hosts.map((host) =>
+      this.scanHost(
+        host.id,
+        index.environments
+          .filter((env) => env.hostId === host.id)
+          .map(({ id, path }): HostEnvironment => ({ id, path })),
       ),
     );
+    const results = await Promise.all(runs.map(({ result }) => result));
     const byEnvironment = new Map<string, Service[]>();
     const listed: ServiceHost[] = [];
     for (const [at, host] of hosts.entries()) {
@@ -191,14 +204,15 @@ export class Services {
         result.scan === "listed"
           ? await Promise.all(result.services.map((found) => this.withTitle(host.id, found)))
           : [];
-      this.latest.set(host.id, new Map(services.map((service) => [service.pid, service])));
-      this.keepOpened(host.id, services);
+      this.keep(host.id, runs[at]?.run ?? 0, services);
       for (const service of services) {
         const list = byEnvironment.get(service.environmentId) ?? [];
         list.push(service);
         byEnvironment.set(service.environmentId, list);
       }
-      listed.push({ ...host, scan: result.scan, link: await this.linkOf(host, services) });
+      // AGENT-7: one environment's list (the CLI's) never waits on a tunnel.
+      const link = only ? NOT_LOOKED_UP : await this.linkOf(host, services);
+      listed.push({ ...host, scan: result.scan, link });
     }
     const groups: ServiceGroup[] = [];
     for (const env of index.environments) {
@@ -265,6 +279,8 @@ export class Services {
     if (!service?.ports.includes(port)) return { outcome: "ended" };
     const local = (await this.loadLocalHost()) === hostId;
     const link = local ? ({ kind: "loopback" } as const) : await this.tunnelLink(hostId);
+    // A list that ran meanwhile may have dropped it.
+    if (!this.listed(hostId, pid, startedAt)?.ports.includes(port)) return { outcome: "ended" };
     if (link.kind === "none") return { outcome: "none", reason: link.reason };
     if (link.kind === "tunnel") {
       const ports = this.opened.get(hostId) ?? new Set<number>();
@@ -298,10 +314,23 @@ export class Services {
   }
 
   /**
-   * SVC-11, SVC-12, SVC-31: one host's scan, within its timeout. A host that
-   * failed is not asked again until its backoff ends.
+   * SVC-11, SVC-12, SVC-31: one host's scan, within its timeout, shared by
+   * the lists that overlap it. A host that failed is not asked again until
+   * its backoff ends.
    */
-  private async scanHost(hostId: string, environments: HostEnvironment[]): Promise<HostResult> {
+  private scanHost(hostId: string, environments: HostEnvironment[]): HostScanRun {
+    const running = this.scanning.get(hostId);
+    if (running) return running;
+    this.runs += 1;
+    const scan: HostScanRun = { run: this.runs, result: this.scanOnce(hostId, environments) };
+    this.scanning.set(hostId, scan);
+    void scan.result.finally(() => {
+      if (this.scanning.get(hostId) === scan) this.scanning.delete(hostId);
+    });
+    return scan;
+  }
+
+  private async scanOnce(hostId: string, environments: HostEnvironment[]): Promise<HostResult> {
     const failure = this.failures.get(hostId);
     if (failure && this.now() < failure.retryAt) return { scan: "failed" };
     let scan: HostScan;
@@ -361,23 +390,54 @@ export class Services {
     return this.tunnelLink(host.id);
   }
 
-  /** SVC-6: bb's shared-port tunnel for another host, or why bb cannot open one. */
+  /**
+   * SVC-6: bb's shared-port tunnel for another host, or why bb cannot open
+   * one, whether its lookup throws at once or later.
+   */
   private tunnelLink(hostId: string): Promise<PortLink> {
     const cached = this.links.get(hostId);
     if (cached && this.now() < cached.at) return cached.link;
-    const link = this.tunnels.ensureSharedPortTunnel(hostId).then(
-      ({ label, baseDomain }): PortLink => ({ kind: "tunnel", label, baseDomain }),
-      (error): PortLink => ({
-        kind: "none",
-        reason: `bb can't open this host's ports here: ${message(error)}`,
-      }),
-    );
+    const link = Promise.resolve()
+      .then(() => this.tunnels.ensureSharedPortTunnel(hostId))
+      .then(
+        ({ label, baseDomain }): PortLink => ({ kind: "tunnel", label, baseDomain }),
+        (error): PortLink => ({
+          kind: "none",
+          reason: `bb can't open this host's ports here: ${message(error)}`,
+        }),
+      );
     const entry = { at: this.now() + TUNNEL_TTL_MS, link };
     this.links.set(hostId, entry);
     void link.then((found) => {
       if (found.kind === "none") entry.at = this.now() + NO_TUNNEL_TTL_MS;
     });
     return link;
+  }
+
+  /**
+   * SVC-8, SVC-13: what a host's scan listed, unless a scan that started
+   * later is already kept; SVC-6: and what stays routed.
+   */
+  private keep(hostId: string, run: number, services: readonly Service[]): void {
+    if (run < (this.kept.get(hostId) ?? 0)) return;
+    this.kept.set(hostId, run);
+    this.latest.set(hostId, new Map(services.map((service) => [service.pid, service])));
+    this.keepOpened(hostId, services);
+  }
+
+  /**
+   * SVC-6, SVC-13: a host that no longer has environments is not scanned:
+   * nothing it listed can be signalled or read, and nothing stays routed to it.
+   */
+  private forgetHosts(scanned: ReadonlySet<string>): void {
+    for (const hostId of [...this.latest.keys(), ...this.opened.keys()]) {
+      if (scanned.has(hostId)) continue;
+      // A scan of it still on its way is older, so it is not kept.
+      this.runs += 1;
+      this.kept.set(hostId, this.runs);
+      this.latest.delete(hostId);
+      this.keepOpened(hostId, []);
+    }
   }
 
   /** SVC-6: a port opened through a tunnel stays routed only while its host lists it. */

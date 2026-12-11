@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   distinguishingSegment,
   type EnvironmentRecord,
@@ -527,6 +527,140 @@ describe("services: on other hosts", () => {
       await server.call("services.open", { ...server.id(33438, STARTED_AT, "host_2"), port: 8080 }),
     ).toEqual({ outcome: "none", reason: link.reason });
     expect(server.harness.sharedPortDeclarations).toEqual([]);
+  });
+  it("SVC-31, SVC-6: a tunnel lookup that throws, at once or later, leaves that host listed with ports that don't open", async () => {
+    const fails = (hostId: string) => new Error(`host ${hostId} has no machine credential`);
+    const lookups = [
+      (hostId: string) => {
+        throw fails(hostId);
+      },
+      async (hostId: string) => {
+        throw fails(hostId);
+      },
+    ];
+    for (const ensureTunnel of lookups) {
+      const { server, list } = await withRemote({ ensureTunnel });
+      expect(list.hosts.map((h: any) => [h.id, h.scan])).toEqual([
+        ["host_1", "listed"],
+        ["host_2", "listed"],
+      ]);
+      expect(byPid(list, 33438, "host_2")).toMatchObject({ ports: [8080] });
+      const link = list.hosts.find((h: any) => h.id === "host_2").link;
+      expect(link).toEqual({
+        kind: "none",
+        reason: "bb can't open this host's ports here: host host_2 has no machine credential",
+      });
+      expect(
+        await server.call("services.open", {
+          ...server.id(33438, STARTED_AT, "host_2"),
+          port: 8080,
+        }),
+      ).toEqual({ outcome: "none", reason: link.reason });
+      expect(server.harness.sharedPortDeclarations).toEqual([]);
+      await disposeServers();
+    }
+  });
+
+  it("SVC-6: a host that no longer has environments stops routing what was opened on it, and is not asked about its processes", async () => {
+    const w = servicesWorld();
+    const server = await startServer(w, servicesMachine(), { hosts: { host_2: remoteMachine() } });
+    await server.call("services.list");
+    await server.call("services.open", { ...server.id(33438, STARTED_AT, "host_2"), port: 8080 });
+    expect(server.harness.sharedPortDeclarations).toEqual([{ hostId: "host_2", ports: [8080] }]);
+    // One environment's list scans only its host, and leaves the others' routes.
+    await server.runCli(["services", "--environment", "env_a"]);
+    expect(server.harness.sharedPortDeclarations).toHaveLength(1);
+    w.environments = w.environments.filter((env) => env.hostId !== "host_2");
+    const list = await server.call("services.list");
+    expect(list.hosts.map((h: any) => h.id)).toEqual(["host_1"]);
+    expect(server.harness.sharedPortDeclarations.at(-1)).toEqual({ hostId: "host_2", ports: [] });
+    expect(await server.call("services.plan", server.id(33438, STARTED_AT, "host_2"))).toEqual({
+      outcome: "changed",
+    });
+    expect(server.harness.experimental_hostRpcCalls.filter((c) => c.method === "plan")).toEqual([]);
+  });
+
+  it("SVC-6: a port its host stops listing while it is being opened is not routed", async () => {
+    let now = 1_000_000;
+    let slow = false;
+    let release: (() => void) | undefined;
+    const server = await startServer(servicesWorld(), servicesMachine(), {
+      hosts: { host_2: remoteMachine() },
+      now: () => now,
+      ensureTunnel: async () => {
+        if (slow) await new Promise<void>((resolve) => (release = resolve));
+        return { label: "lima-strata-gate", baseDomain: "getbb.app" };
+      },
+    });
+    await server.call("services.list");
+    // Past the tunnel's reuse, so opening looks it up again.
+    now += 600_001;
+    slow = true;
+    const opening = server.call("services.open", {
+      ...server.id(33438, STARTED_AT, "host_2"),
+      port: 8080,
+    });
+    await vi.waitFor(() => expect(release).toBeDefined());
+    server.host("host_2")?.host.kill(33438, "SIGKILL");
+    const list = await server.call("services.list");
+    expect(byPid(list, 33438, "host_2")).toBeUndefined();
+    release?.();
+    expect(await opening).toEqual({ outcome: "ended" });
+    expect(server.harness.sharedPortDeclarations).toEqual([]);
+  });
+
+  it("SVC-31: lists that overlap share one scan of a host, so a failure's backoff holds", async () => {
+    let now = 1_000_000;
+    const hosts: Record<string, any> = { host_2: remoteMachine() };
+    let release: (() => void) | undefined;
+    const server = await startServer(servicesWorld(), servicesMachine(), {
+      hosts,
+      now: () => now,
+      // host_2's first scan is still on its way.
+      beforeCall: (call) =>
+        call.hostId === "host_2" && !release
+          ? new Promise<void>((resolve) => (release = resolve))
+          : undefined,
+    });
+    const asked = () =>
+      server.harness.experimental_hostRpcCalls.filter((c) => c.hostId === "host_2").length;
+    const scanOf = (list: any) => list.hosts.find((h: any) => h.id === "host_2").scan;
+    const first = server.call("services.list");
+    await vi.waitFor(() => expect(release).toBeDefined());
+    hosts.host_2 = "offline";
+    const second = server.call("services.list");
+    release?.();
+    expect([scanOf(await first), scanOf(await second)]).toEqual(["listed", "listed"]);
+    expect(asked()).toBe(1);
+    expect(scanOf(await server.call("services.list"))).toBe("failed");
+    expect(asked()).toBe(2);
+    now += 29_000;
+    expect(scanOf(await server.call("services.list"))).toBe("failed");
+    expect(asked()).toBe(2);
+  });
+
+  it("SVC-13: a list that finishes after a newer one never brings back a process the newer one dropped", async () => {
+    const w = servicesWorld();
+    w.environments = w.environments.filter((env) => env.id === "env_remote");
+    const server = await startServer(w, servicesMachine(), { hosts: { host_2: remoteMachine() } });
+    let release: (() => void) | undefined;
+    server.sdk.threads.get.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve({ title: "Map all page URLs" } as any);
+        }),
+    );
+    const older = server.call("services.list");
+    await vi.waitFor(() => expect(release).toBeDefined());
+    server.host("host_2")?.host.kill(33438, "SIGKILL");
+    const newer = await server.call("services.list");
+    expect(byPid(newer, 33438, "host_2")).toBeUndefined();
+    release?.();
+    await older;
+    expect(await server.call("services.plan", server.id(33438, STARTED_AT, "host_2"))).toEqual({
+      outcome: "changed",
+    });
+    expect(server.harness.experimental_hostRpcCalls.filter((c) => c.method === "plan")).toEqual([]);
   });
 });
 
