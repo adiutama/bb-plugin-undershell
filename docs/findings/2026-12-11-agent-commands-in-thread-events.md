@@ -46,8 +46,26 @@ provider hooks or transcript files?
   with `thread:changed` says when a thread changed. There is no query across
   threads: an audit log has to list threads, then read each one's events
   after the last `seq` it saw.
-- **Not checked:** a Codex thread's `commandExecution` events, and whether
-  `cwd` is filled for providers other than Claude Code.
+- **Codex and OpenCode record the same item.** bb has 1,138 Claude Code, 169
+  Codex and 9 OpenCode (`acp-opencode`) threads. Checked
+  `bb thread log <id> --all --json` for Codex threads `thr_bwx4vhw3sx`,
+  `thr_9b53wta5ab` and OpenCode threads `thr_a429g3zuvx`, `thr_8nxybkd4dh`,
+  `thr_wpvws5bdmm`. All have `commandExecution` items with `command`, `cwd`
+  and `exitCode`. Differences:
+
+  | | Claude Code | Codex | OpenCode |
+  |---|---|---|---|
+  | `command` | as written | wrapped: `/bin/zsh -lc '<command>'` (`/bin/bash` on Linux) | as written |
+  | `cwd` | empty | filled | filled |
+  | `durationMs` | no | yes (often 0) | no |
+
+  Their `toolCall` items are not shell commands: OpenCode's are `read`,
+  `grep`, `glob`, `webfetch`, `websearch`, `skill`, and Codex's are MCP calls
+  such as `google_drive.search`.
+- **Other details:** `aggregatedOutput` can be cut to its first and last
+  2,048 characters, with a `truncation` field saying so. Threads on another
+  machine (paths under `/home/adiutama.guest/…`) are readable from this bb
+  like local ones.
 - **Usage since 2026-10-18:** 354 Claude Code sessions, 23 started a server,
   6 of those ran `bb terminal-hub list|services` first (the skill loaded), and
   7 labelled the server with an agent service record. No session opened the
@@ -57,5 +75,6 @@ provider hooks or transcript files?
 
 ADR 202612110819 builds the Commands view on `bb.threads.events.list`, with
 no provider hooks. The plugin keeps an index (`threadId` → last `seq`) so a
-refresh reads only new events. Confirm the Codex case before the Commands
-spec is agreed.
+refresh reads only new events. The Commands spec has to unwrap Codex's
+`<shell> -lc '…'` and take the folder from the thread's environment when
+`cwd` is empty.
