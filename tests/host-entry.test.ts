@@ -49,6 +49,7 @@ describe("host entry", () => {
           environmentId: "env_remote",
           threadId: "thr_map",
           logPath: "/home/me/repo/.agents/api.log",
+          terminal: null,
           name: null,
           set: null,
         },

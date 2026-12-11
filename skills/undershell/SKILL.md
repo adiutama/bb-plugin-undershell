@@ -6,8 +6,8 @@ description: Check for and reuse servers already running (dev servers, databases
 # Undershell
 
 Undershell's Services view lists the servers running in a checkout or
-worktree (an environment) outside bb terminals, such as ones started detached
-with `nohup` or a database's own daemon, and lets the user stop them.
+worktree (an environment), whether started detached (with `nohup`, or a
+database's own daemon) or in a terminal, and lets the user stop them.
 
 ## Before starting a server
 

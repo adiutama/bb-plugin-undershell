@@ -73,7 +73,7 @@ export interface ProcessInfo {
   pid: number;
   ppid: number;
   pgid: number;
-  /** SVC-3: the controlling terminal (`ttys004`, `pts/2`); null without one. */
+  /** SVC-19: the controlling terminal (`ttys004`, `pts/2`); null without one. */
   tty: string | null;
   /** Start time in ms, to the second. */
   startedAt: number;
@@ -104,6 +104,8 @@ export interface ProcessFiles {
   log: string | null;
   /** SVC-33: the file standard output has open; null when lsof gave no device or inode. */
   logFile: FileId | null;
+  /** SVC-5: standard output is a terminal. */
+  terminal: boolean;
 }
 
 export interface Listener extends ProcessInfo {
@@ -113,6 +115,8 @@ export interface Listener extends ProcessInfo {
   logPath: string | null;
   /** SVC-33: the file the process's standard output has open. */
   logFile: FileId | null;
+  /** SVC-5: standard output is a terminal. */
+  terminal: boolean;
   variables: BbVariables | null;
 }
 
@@ -213,6 +217,9 @@ function deviceOf(value: string): string | null {
   }
 }
 
+/** SVC-5: a terminal device as lsof names it: `/dev/ttys004` (macOS), `/dev/pts/2` (Linux). */
+const TERMINAL_DEVICE = /^\/dev\/(tty|pts\/)/;
+
 /** `lsof -a -p … -d cwd,1 -F ftnDi` output: each PID's working folder and log file. */
 export function parseFiles(output: string): Map<number, ProcessFiles> {
   const files = new Map<number, ProcessFiles>();
@@ -225,7 +232,7 @@ export function parseFiles(output: string): Map<number, ProcessFiles> {
     const field = line[0];
     const value = line.slice(1);
     if (field === "p") {
-      entry = { cwd: null, log: null, logFile: null };
+      entry = { cwd: null, log: null, logFile: null, terminal: false };
       files.set(Number(value), entry);
     } else if (field === "f") {
       fd = value;
@@ -244,7 +251,7 @@ export function parseFiles(output: string): Map<number, ProcessFiles> {
       else if (fd === "1" && type === "REG") {
         entry.log = value;
         entry.logFile = dev !== null && ino !== null ? { dev, ino } : null;
-      }
+      } else if (fd === "1") entry.terminal = type === "CHR" && TERMINAL_DEVICE.test(value);
     }
   }
   return files;
@@ -376,6 +383,7 @@ export async function scanListeners(host: ProcessHost): Promise<ListenerScan> {
       cwd: files.get(process.pid)?.cwd ?? null,
       logPath: files.get(process.pid)?.log ?? null,
       logFile: files.get(process.pid)?.logFile ?? null,
+      terminal: files.get(process.pid)?.terminal ?? false,
       variables: variables.get(process.pid) ?? null,
     })),
   };

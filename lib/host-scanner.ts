@@ -1,8 +1,9 @@
 // What a host entry does on its host (ADR 202612111332): which listening
-// processes belong to the host's environments (SVC-2, SVC-3), which set they
-// belong to (SVC-25 to SVC-27), their logs (SVC-5) and records (SVC-28), and
-// stopping them (SVC-8, SVC-9, SVC-13, SVC-19, SVC-22). Only what bb's and
-// the agent service record's variables say leaves the host (SVC-33).
+// processes belong to the host's environments (SVC-2), in a terminal or not
+// (SVC-3), which set they belong to (SVC-25 to SVC-27), their logs or
+// terminal (SVC-5) and records (SVC-28), and stopping them (SVC-8, SVC-9,
+// SVC-13, SVC-19, SVC-22). Only what bb's and the agent service record's
+// variables say leaves the host (SVC-33).
 
 import { message } from "./errors";
 import type { HostEnvironment, HostScan } from "./host-contract";
@@ -103,7 +104,7 @@ export class HostScanner {
 
   constructor(private readonly host: ProcessHost) {}
 
-  /** SVC-2, SVC-3, SVC-12, SVC-20, SVC-22, SVC-25 to SVC-27: scans and lists. */
+  /** SVC-2, SVC-3, SVC-5, SVC-12, SVC-20, SVC-22, SVC-25 to SVC-27: scans and lists. */
   async scan(environments: readonly HostEnvironment[]): Promise<HostScan> {
     const scan = await scanListeners(this.host);
     this.environments = environments;
@@ -237,9 +238,10 @@ export class HostScanner {
   // ── internals ─────────────────────────────────────────────────────────
 
   /**
-   * SVC-2, SVC-3: the listener as a listed process, or null when it is not
-   * one. SVC-25, SVC-26, SVC-30: its labels and record only name it, once it
-   * is listed. SVC-33: of its variables, only these values leave the host.
+   * SVC-2: the listener as a listed process, or null when it is not one;
+   * SVC-3: a terminal does not change that. SVC-25, SVC-26, SVC-30: its
+   * labels and record only name it, once it is listed. SVC-33: of its
+   * variables, only these values leave the host.
    */
   private serviceFor(
     environments: readonly HostEnvironment[],
@@ -247,8 +249,6 @@ export class HostScanner {
     records: RecordReads,
   ): HostService | null {
     if (listener.ports.length === 0) return null;
-    // SVC-3: in a terminal, a bb one or any other.
-    if (listener.tty !== null || listener.variables?.terminalSessionId) return null;
     const environmentId = environmentOf(environments, listener.cwd, listener.variables);
     if (environmentId === null) return null;
     const service: HostService = {
@@ -259,6 +259,9 @@ export class HostScanner {
       environmentId,
       threadId: listener.variables?.threadId ?? null,
       logPath: listener.logPath,
+      terminal: listener.terminal
+        ? { sessionId: listener.variables?.terminalSessionId ?? null }
+        : null,
       name: listener.variables?.serviceName ?? null,
       set: null,
     };

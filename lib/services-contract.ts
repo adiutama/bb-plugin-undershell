@@ -36,6 +36,11 @@ export const hostServiceSchema = z.object({
   threadId: z.string().nullable(),
   /** SVC-5: standard output, when it is a regular file. */
   logPath: z.string().nullable(),
+  /**
+   * SVC-5: when standard output is a terminal, with the bb terminal's id from
+   * `BB_TERMINAL_SESSION_ID`, if it has one; null otherwise.
+   */
+  terminal: z.object({ sessionId: z.string().nullable() }).nullable(),
   /** SVC-26: from `AGENT_SERVICE_NAME`. */
   name: z.string().nullable(),
   /** SVC-25: null without `AGENT_SERVICE_RECORD`. */
@@ -51,6 +56,8 @@ export const serviceSchema = hostServiceSchema.extend({
   hostId: z.string(),
   /** SVC-18: the thread's title, when bb knows the thread. */
   threadTitle: z.string().nullable(),
+  /** SVC-5: the bb terminal's title, when its output goes to one bb knows. */
+  terminalTitle: z.string().nullable(),
 });
 
 /** SVC-14: one environment's processes; only environments with some are listed. */

@@ -51,7 +51,7 @@ export async function createPlugin(bb: BbPluginApi, options: ServicesOptions = {
       summary: "List the servers running in an environment, as the Services view shows them",
       commands: {
         services: cliCommand({
-          summary: "List the servers running in an environment outside bb terminals",
+          summary: "List the servers running in an environment, in a terminal or not",
           description:
             "Shows the processes the Services view lists for the environment, on whichever host it is: each listening process with its ports, PID, command line, service name and set (from an agent service record), starting thread, and log file. Run it before starting a server, and reuse a listed one instead of starting another.",
           options: {

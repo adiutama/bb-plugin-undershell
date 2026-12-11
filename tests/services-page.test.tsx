@@ -141,12 +141,12 @@ describe("services page", () => {
 
   it("SVC-1: the title bar shows the number of listed services", async () => {
     await mountServices();
-    await waitFor(() => expect(titleBar()).toHaveTextContent("3 running"));
+    await waitFor(() => expect(titleBar()).toHaveTextContent("4 running"));
   });
 
   it("SVC-1: with no listed service, the title bar shows no count", async () => {
     const m = servicesMachine();
-    m.processes = m.processes.filter((p) => ![48345, 33438, 51002].includes(p.pid));
+    m.processes = m.processes.filter((p) => ![48345, 33438, 51000, 51002].includes(p.pid));
     const { rpc } = await mountServices(localWorld(), m);
     await waitFor(() => expect(listCalls(rpc)).toBe(1));
     await act(async () => {});
@@ -178,6 +178,28 @@ describe("services page", () => {
     ).toBeInTheDocument();
   });
 
+  it("SVC-3: a server in a bb terminal has a row like any other", async () => {
+    vi.setSystemTime(STARTED_AT + 2 * 3_600_000);
+    await mountServices(localWorld({ terminals: [{ id: "term_1", title: "hub vite :5174" }] }));
+    await screen.findByRole("table", { name: "Services" });
+    const cells = (pid: number) =>
+      within(row(pid))
+        .getAllByRole("cell")
+        .map((cell) => cell.textContent);
+    // vite in a bb terminal, and Postgres started detached: the same columns, filled the same way.
+    expect(cells(51000)).toEqual([":5174", "node", "main", "undershell", "2h", ""]);
+    expect(cells(33438)).toEqual([
+      ":55400",
+      "postgres",
+      "Map all page URLs",
+      "kai-platform",
+      "2h",
+      "",
+    ]);
+    expect(row(51000).getAttributeNames().sort()).toEqual(row(33438).getAttributeNames().sort());
+    expect(row(51000)).not.toHaveTextContent(/terminal/i);
+  });
+
   it("SVC-4: rows are ordered newest first by start time, then by lowest port, across environments", async () => {
     const m = servicesMachine();
     // Started with postgres (33438), on a lower port, in another environment.
@@ -190,8 +212,8 @@ describe("services page", () => {
     });
     await mountServices(localWorld(), m);
     await screen.findByRole("table", { name: "Services" });
-    // vite 23:40:00, api 20:19:50, then 20:16:31 by port: :3000 before :55400.
-    expect(shownPids()).toEqual([51002, 48345, 61000, 33438]);
+    // vite 23:40:00, api 20:19:50, then 20:16:31 by port: :3000, :5174, :55400.
+    expect(shownPids()).toEqual([51002, 48345, 61000, 51000, 33438]);
   });
 
   it("SVC-24: the program is the file name of the command's first word; hovering shows the full command line", async () => {
@@ -210,7 +232,7 @@ describe("services page", () => {
     await screen.findByRole("table", { name: "Services" });
     const note = screen.getByText("lima-strata didn't answer; its servers aren't shown.");
     expect(note.closest("[data-host-notes]")).toHaveClass("text-[var(--subtle-foreground)]");
-    expect(shownPids()).toEqual([51002, 48345, 33438]);
+    expect(shownPids()).toEqual([51002, 48345, 51000, 33438]);
     expect(screen.getAllByText(/didn't answer/)).toHaveLength(1);
   });
 
@@ -262,6 +284,7 @@ describe("services page", () => {
     ).toEqual([
       ["51002", "desk-mac"],
       ["48345", "desk-mac"],
+      ["51000", "desk-mac"],
       ["33438", "lima-strata"],
       ["33438", "desk-mac"],
     ]);
@@ -290,7 +313,7 @@ describe("services page", () => {
     fireEvent.change(find, { target: { value: "PAYMENTS" } });
     expect(shownPids()).toEqual([48345, 33438]);
     fireEvent.change(find, { target: { value: "UNDERSHELL" } });
-    expect(shownPids()).toEqual([51002]);
+    expect(shownPids()).toEqual([51002, 51000]);
     fireEvent.change(find, { target: { value: "nginx" } });
     expect(screen.queryByRole("table")).toBeNull();
     expect(screen.getByText("No service matches “nginx”.")).toBeInTheDocument();
@@ -298,7 +321,7 @@ describe("services page", () => {
 
   it("SVC-15: with no process listed at all, a find says no service matches", async () => {
     const m = servicesMachine();
-    m.processes = m.processes.filter((p) => ![48345, 33438, 51002].includes(p.pid));
+    m.processes = m.processes.filter((p) => ![48345, 33438, 51000, 51002].includes(p.pid));
     await mountServices(localWorld(), m);
     await screen.findByText("No servers running on desk-mac.");
     fireEvent.change(screen.getByRole("textbox", { name: "Find service" }), {
@@ -310,7 +333,7 @@ describe("services page", () => {
 
   it("SVC-17: with nothing listed, the page says no servers run on the one host and what it lists", async () => {
     const m = servicesMachine();
-    m.processes = m.processes.filter((p) => ![48345, 33438, 51002].includes(p.pid));
+    m.processes = m.processes.filter((p) => ![48345, 33438, 51000, 51002].includes(p.pid));
     await mountServices(localWorld(), m);
     expect(await screen.findByText("No servers running on desk-mac.")).toBeVisible();
     expect(screen.getByText(/listening on a port inside an environment's folder/)).toBeVisible();
@@ -319,14 +342,14 @@ describe("services page", () => {
 
   it("SVC-17: when bb gives this host no name, it is this machine", async () => {
     const m = servicesMachine();
-    m.processes = m.processes.filter((p) => ![48345, 33438, 51002].includes(p.pid));
+    m.processes = m.processes.filter((p) => ![48345, 33438, 51000, 51002].includes(p.pid));
     await mountServices(localWorld({ hosts: [{ id: "host_2", name: "lima-strata" }] }), m);
     expect(await screen.findByText("No servers running on this machine.")).toBeVisible();
   });
 
   it("SVC-17: with several hosts and nothing listed, the page says no servers are running", async () => {
     const m = servicesMachine();
-    m.processes = m.processes.filter((p) => ![48345, 33438, 51002].includes(p.pid));
+    m.processes = m.processes.filter((p) => ![48345, 33438, 51000, 51002].includes(p.pid));
     await mountServices(servicesWorld(), m);
     expect(await screen.findByText("No servers running.")).toBeVisible();
   });
@@ -401,14 +424,38 @@ describe("services page", () => {
     expect(row(33438)).not.toHaveAttribute("data-selected");
 
     fireEvent.click(row(51002));
+    expect(await within(drawer()).findByText("Output goes to its terminal.")).toBeVisible();
+
+    fireEvent.click(within(drawer()).getByRole("button", { name: "Close log" }));
+    expect(screen.queryByRole("region", { name: "Log" })).toBeNull();
+  });
+
+  it("SVC-5: a process whose output goes to a terminal says so, with the bb terminal's title when bb knows it; other output that is not a file has no log file", async () => {
+    const m = servicesMachine();
+    m.processes.push({
+      pid: 62000,
+      command: "node quiet.js",
+      cwd: "/Users/me/hub",
+      stdout: { type: "CHR", path: "/dev/null" },
+      env: {},
+      ports: [6200],
+    });
+    await mountServices(localWorld({ terminals: [{ id: "term_1", title: "hub vite :5174" }] }), m);
+    await screen.findByRole("table", { name: "Services" });
+    fireEvent.click(row(51000));
+    expect(
+      await within(drawer()).findByText("Output goes to its terminal “hub vite :5174”."),
+    ).toBeVisible();
+    expect(drawer().querySelector("[data-log]")).toBeNull();
+    // A terminal bb doesn't know, or none: the plain line.
+    fireEvent.click(row(51002));
+    expect(await within(drawer()).findByText("Output goes to its terminal.")).toBeVisible();
+    fireEvent.click(row(62000));
     expect(
       await within(drawer()).findByText(
         "This process has no log file: its standard output is not a file.",
       ),
     ).toBeVisible();
-
-    fireEvent.click(within(drawer()).getByRole("button", { name: "Close log" }));
-    expect(screen.queryByRole("region", { name: "Log" })).toBeNull();
   });
 
   it("SVC-5: the log is refreshed while shown and scrolled to the end", async () => {
@@ -712,9 +759,9 @@ describe("services page: agent service records", () => {
     });
     await mountServices(localWorld(), m);
     await screen.findByRole("table", { name: "Services" });
-    // Newest first; the unlabelled :3000 sits between the set's rows.
-    expect(shownPids()).toEqual([51002, 48345, 60001, 33438]);
-    expect(within(table()).getAllByRole("row")).toHaveLength(5);
+    // Newest first; the unlabelled :3000 and :5174 sit between the set's rows.
+    expect(shownPids()).toEqual([51002, 48345, 60001, 51000, 33438]);
+    expect(within(table()).getAllByRole("row")).toHaveLength(6);
     expect(table()).not.toHaveTextContent("multi-org");
     fireEvent.focus(within(row(33438)).getAllByRole("cell")[1]!.querySelector("button")!);
     const tooltip = await screen.findByRole("tooltip");
@@ -738,7 +785,7 @@ describe("services page: agent service records", () => {
   it("SVC-25, SVC-27: when the record cannot be read, the set's title is the name of the folder holding it", async () => {
     await mountServices(localWorld(), labelledMachine(null));
     await screen.findByRole("table", { name: "Services" });
-    expect(within(table()).getAllByRole("row")).toHaveLength(4);
+    expect(within(table()).getAllByRole("row")).toHaveLength(5);
     fireEvent.click(row(48345));
     expect(header().querySelector("[data-service-set]")).toHaveTextContent(
       /^20261017-201623-d32d$/,
@@ -822,7 +869,7 @@ describe("services page: agent service records", () => {
     const { rpc } = await mountServices(localWorld(), m);
     await screen.findByRole("table", { name: "Services" });
     fireEvent.click(row(51002));
-    await within(drawer()).findByText(/has no log file/);
+    await within(drawer()).findByText("Output goes to its terminal.");
     expect(rpc["services.connect"]).not.toHaveBeenCalled();
     // postgres has no entry.
     fireEvent.click(row(33438));

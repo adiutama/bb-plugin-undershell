@@ -42,8 +42,9 @@ describe("services: what is listed", () => {
     // Postgres runs in its data folder, outside every environment: found by its variable.
     expect(wt.services.map((s: any) => s.pid)).toEqual([33438, 48345]);
     // Started by hand, without bb variables: found by its folder, inside the environment's.
+    // The vite in a bb terminal: by its variable.
     const hub = list.groups.find((g: any) => g.environmentId === "env_b");
-    expect(hub.services.map((s: any) => s.pid)).toEqual([51002]);
+    expect(hub.services.map((s: any) => s.pid)).toEqual([51002, 51000]);
     // In no environment's folder, and no variable: not listed.
     expect(pids(list)).not.toContain(700);
   });
@@ -91,25 +92,21 @@ describe("services: what is listed", () => {
     expect(server.calls.some((call) => call.args[0] === "eww")).toBe(false);
   });
 
-  it("SVC-3: a process with BB_TERMINAL_SESSION_ID is not listed", async () => {
-    const { list } = await listed();
-    expect(pids(list)).not.toContain(51000);
-  });
-
-  it("SVC-3: a process with a controlling terminal is not listed, even when its environment cannot be read", async () => {
+  it("SVC-3: a process is listed whether or not it has a controlling terminal or BB_TERMINAL_SESSION_ID, and its row is the same", async () => {
     const m = servicesMachine();
     m.processes.push(
-      // python3 in a bb terminal: Apple-signed, so ps shows no environment.
+      // python3 in a bb terminal: Apple-signed, so ps shows no environment; found by its folder.
       {
         pid: 3000,
         pgid: 3000,
         tty: "ttys005",
         command: "/usr/bin/python3 -m http.server 8000",
         cwd: "/Users/me/repo",
+        stdout: { type: "CHR", path: "/dev/ttys005" },
         env: null,
         ports: [8000],
       },
-      // Started from Terminal.app by an agent's variables.
+      // Started from Terminal.app with an agent's variables, outside every folder.
       {
         pid: 3001,
         tty: "ttys006",
@@ -118,13 +115,18 @@ describe("services: what is listed", () => {
         env: agentEnv(),
         ports: [3080],
       },
+      // Detached, for comparison.
+      { pid: 3002, command: "node h.js", cwd: "/Users/me/repo", env: {}, ports: [3090] },
     );
     const server = await startServer(servicesWorld(), m);
     const list = await server.call("services.list");
-    expect(pids(list)).not.toContain(3000);
-    expect(pids(list)).not.toContain(3001);
-    expect(await server.stop(3000, STARTED_AT, false)).toEqual({ outcome: "changed" });
-    expect(server.kills).toEqual([]);
+    // The vite in a bb terminal (BB_TERMINAL_SESSION_ID and a terminal).
+    expect(byPid(list, 51000)).toMatchObject({ environmentId: "env_b", ports: [5174] });
+    expect(byPid(list, 3000)).toMatchObject({ environmentId: "env_a", ports: [8000] });
+    expect(byPid(list, 3001)).toMatchObject({ environmentId: "env_a", threadId: "thr_x" });
+    const keys = (pid: number) => Object.keys(byPid(list, pid)).sort();
+    expect(keys(3000)).toEqual(keys(3002));
+    expect(keys(51000)).toEqual(keys(3002));
   });
 
   it("SVC-22: bb's own processes are never listed nor signalled: the server, its ancestors, their groups, and bb's executable", async () => {
@@ -241,9 +243,12 @@ describe("services: what is listed", () => {
         threadId: null,
         threadTitle: null,
         logPath: null,
+        terminal: { sessionId: null },
+        terminalTitle: null,
         name: null,
         set: null,
       },
+      expect.objectContaining({ pid: 51000, ports: [5174] }),
     ]);
   });
 
@@ -478,6 +483,31 @@ describe("services: on other hosts", () => {
       path: "/home/me/repo/.agents/api.log",
       text: "remote api ready\n",
       error: null,
+    });
+  });
+
+  it("SVC-3, SVC-5: a server in a terminal on another host is listed, with its bb terminal's title", async () => {
+    const remote = remoteMachine();
+    remote.processes.push({
+      pid: 4400,
+      pgid: 4390,
+      tty: "pts/1",
+      command: "node dev.js",
+      cwd: "/home/me/repo",
+      stdout: { type: "CHR", path: "/dev/pts/1" },
+      env: { BB_TERMINAL_SESSION_ID: "term_r" },
+      ports: [4400],
+    });
+    const server = await startServer(
+      servicesWorld({ terminals: [{ id: "term_r", title: "remote dev :4400" }] }),
+      servicesMachine(),
+      { hosts: { host_2: remote } },
+    );
+    const list = await server.call("services.list");
+    expect(byPid(list, 4400, "host_2")).toMatchObject({
+      environmentId: "env_remote",
+      terminal: { sessionId: "term_r" },
+      terminalTitle: "remote dev :4400",
     });
   });
 
@@ -888,6 +918,75 @@ describe("services: stopping", () => {
     });
   });
 
+  it("SVC-19: a server started in a terminal is stopped alone; the terminal's shell and the launcher keep running", async () => {
+    const m = servicesMachine();
+    const terminal = { BB_TERMINAL_SESSION_ID: "term_1" };
+    m.processes.push(
+      // A bb terminal's shell, and `pnpm preview` in it, whose job group the server is in.
+      {
+        pid: 4000,
+        pgid: 4000,
+        tty: "ttys001",
+        command: "/opt/homebrew/bin/fish",
+        cwd: "/Users/me/repo",
+        env: terminal,
+      },
+      {
+        pid: 4001,
+        ppid: 4000,
+        pgid: 4001,
+        tty: "ttys001",
+        command: "pnpm preview",
+        cwd: "/Users/me/repo",
+        env: terminal,
+      },
+      {
+        pid: 4002,
+        ppid: 4001,
+        pgid: 4001,
+        tty: "ttys001",
+        command: "node astro.mjs preview --port 4500",
+        cwd: "/Users/me/repo",
+        stdout: { type: "CHR", path: "/dev/ttys001" },
+        env: terminal,
+        ports: [4500],
+      },
+      // Run straight from a shell: the job's group is the server's own.
+      {
+        pid: 4101,
+        ppid: 4100,
+        pgid: 4101,
+        tty: "ttys002",
+        command: "python3 -m http.server 8000",
+        cwd: "/Users/me/repo",
+        env: {},
+        ports: [8000],
+      },
+      { pid: 4100, pgid: 4100, tty: "ttys002", command: "-zsh", cwd: "/Users/me/repo", env: {} },
+    );
+    const server = await startServer(servicesWorld(), m);
+    await server.call("services.list");
+    for (const [pid, command] of [
+      [4002, "node astro.mjs preview --port 4500"],
+      [4101, "python3 -m http.server 8000"],
+    ] as const) {
+      expect(await server.call("services.plan", server.id(pid, STARTED_AT))).toEqual({
+        outcome: "ready",
+        scope: "process",
+        target: pid,
+        commands: [command],
+      });
+      expect(await server.stop(pid, STARTED_AT, false)).toEqual({ outcome: "signalled", count: 1 });
+    }
+    expect(server.kills).toEqual([
+      { target: 4002, signal: "SIGTERM" },
+      { target: 4101, signal: "SIGTERM" },
+    ]);
+    const running = server.machine.processes.map((p) => p.pid);
+    expect(running).toEqual(expect.arrayContaining([4000, 4001, 4100]));
+    expect(running).not.toContain(4002);
+  });
+
   it("SVC-19: a group whose leader belongs to the same environment is signalled whole", async () => {
     const m = servicesMachine();
     m.processes.push(
@@ -1145,6 +1244,67 @@ describe("services: logs", () => {
     ).toEqual({ outcome: "none" });
   });
 
+  it("SVC-5: a process whose output goes to a terminal carries it, with the bb terminal's title when bb knows it, looked up once per terminal", async () => {
+    const m = servicesMachine();
+    const inTerminal = (pid: number, terminalId: string) => ({
+      pid,
+      tty: "ttys008",
+      command: `node t${pid}.js`,
+      cwd: "/Users/me/repo",
+      stdout: { type: "CHR" as const, path: "/dev/ttys008" },
+      env: { BB_TERMINAL_SESSION_ID: terminalId },
+      ports: [pid],
+    });
+    m.processes.push(
+      inTerminal(3100, "term_gone"),
+      inTerminal(3102, "term_throws"),
+      // In a bb terminal, but writing to a file: its log, no lookup.
+      {
+        ...inTerminal(3101, "term_file"),
+        stdout: { type: "REG", path: "/Users/me/repo/t.log" },
+      },
+    );
+    const server = await startServer(
+      servicesWorld({ terminals: [{ id: "term_1", title: "hub vite :5174" }] }),
+      m,
+    );
+    const get = server.sdk.terminals.get;
+    const lookup = get.getMockImplementation()!;
+    // A lookup that throws before it returns a promise.
+    get.mockImplementation(((args: { terminalId: string }) => {
+      if (args.terminalId === "term_throws") throw new Error("not connected");
+      return lookup(args);
+    }) as typeof lookup);
+    await server.call("services.list");
+    const list = await server.call("services.list");
+    expect(byPid(list, 51000)).toMatchObject({
+      terminal: { sessionId: "term_1" },
+      terminalTitle: "hub vite :5174",
+    });
+    // A terminal bb doesn't know, a lookup that fails, or no bb terminal: no title.
+    for (const pid of [3100, 3102]) {
+      expect(byPid(list, pid)).toMatchObject({
+        terminal: { sessionId: expect.any(String) },
+        terminalTitle: null,
+      });
+    }
+    expect(byPid(list, 51002)).toMatchObject({
+      terminal: { sessionId: null },
+      terminalTitle: null,
+    });
+    expect(byPid(list, 3101)).toMatchObject({
+      logPath: "/Users/me/repo/t.log",
+      terminal: null,
+      terminalTitle: null,
+    });
+    expect(byPid(list, 33438)).toMatchObject({ terminal: null, terminalTitle: null });
+    expect(get.mock.calls.map(([args]) => args.terminalId).sort()).toEqual([
+      "term_1",
+      "term_gone",
+      "term_throws",
+    ]);
+  });
+
   it("SVC-16: a process the latest scan no longer lists has ended", async () => {
     const { server } = await listed();
     server.machine.processes = server.machine.processes.filter((p) => p.pid !== 33438);
@@ -1193,10 +1353,25 @@ describe("services: reading lsof and ps", () => {
     ).toEqual(
       new Map([
         // The device as fstat gives it, in decimal.
-        [33438, { cwd: "/pg", log: "/pg.log", logFile: { dev: "16777231", ino: "8" } }],
-        [48345, { cwd: "/wt", log: null, logFile: null }],
+        [
+          33438,
+          { cwd: "/pg", log: "/pg.log", logFile: { dev: "16777231", ino: "8" }, terminal: false },
+        ],
+        [48345, { cwd: "/wt", log: null, logFile: null, terminal: false }],
       ]),
     );
+  });
+
+  it("SVC-5: standard output is a terminal when lsof names a TTY or a pseudo-terminal; /dev/null and a pipe are not", () => {
+    const files = parseFiles(
+      [
+        "p1\nf1\ntCHR\nD0xb3715b69\ni3689\nn/dev/ttys001",
+        "p2\nf1\ntCHR\nD0x88\ni5\nn/dev/pts/2",
+        "p3\nf1\ntCHR\nD0x3000000\ni9\nn/dev/null",
+        "p4\nf1\ntFIFO\nn->0x1234",
+      ].join("\n"),
+    );
+    expect([1, 2, 3, 4].map((pid) => files.get(pid)?.terminal)).toEqual([true, true, false, false]);
   });
 });
 

@@ -1,4 +1,4 @@
-// Services: the servers running in bb environments outside bb terminals, as
+// Services: the servers running in bb environments, in a terminal or not, as
 // one flat full-width table read like a log, newest first, with the thread
 // and the project as columns, and the selected process's log in a drawer
 // below it (ADR 202612111134), across every host with environments, with a
@@ -536,7 +536,7 @@ export function ServicesView({ store, visible }: { store: ServicesStore; visible
 }
 
 const EMPTY_EXPLANATION =
-  "Services lists processes listening on a port inside an environment's folder, or started by one of its threads, that are not running in a bb terminal.";
+  "Services lists processes listening on a port inside an environment's folder, or started by one of its threads.";
 
 /** SVC-12, SVC-31: why a host's servers are not shown. */
 function hostNote(host: ServiceHost): string {
@@ -1181,9 +1181,7 @@ function LogDrawer({
         </p>
       ) : null}
       {log.kind === "none" ? (
-        <p className={cn("px-5 py-3 text-[12.5px]", SUBTLE)}>
-          This process has no log file: its standard output is not a file.
-        </p>
+        <p className={cn("px-5 py-3 text-[12.5px]", SUBTLE)}>{noLog(service)}</p>
       ) : log.kind === "loading" ? (
         <p className={cn("px-5 py-3 text-[12.5px]", SUBTLE)}>{ended ? "" : "Reading the log…"}</p>
       ) : (
@@ -1201,6 +1199,14 @@ function LogDrawer({
       )}
     </section>
   );
+}
+
+/** SVC-5: where the output goes of a process without a log file. */
+function noLog(service: Service): string {
+  if (!service.terminal) return "This process has no log file: its standard output is not a file.";
+  return service.terminalTitle === null
+    ? "Output goes to its terminal."
+    : `Output goes to its terminal “${service.terminalTitle}”.`;
 }
 
 /**
