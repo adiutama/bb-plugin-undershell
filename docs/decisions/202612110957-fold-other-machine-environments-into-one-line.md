@@ -1,6 +1,6 @@
 # Fold the environments on another machine into one line per machine
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-11
 - Supersedes: none
 - Superseded by: none
@@ -38,9 +38,9 @@ can say which machine.
   environments, listed as `project › environment` in bb's order. Hover is
   never the only way to see them, since the user reaches bb from a phone too.
 - The page says once, beside Find, which machine it checked: "Only
-  neogatotkaca is checked", shown whenever bb has environments on another
+  studio-mac is checked", shown whenever bb has environments on another
   machine. The empty messages are scoped the same way: "No servers running on
-  neogatotkaca." and "No service on neogatotkaca matches “kai”." Nothing on
+  studio-mac." and "No service on studio-mac matches “kai”." Nothing on
   the page may read as "nothing runs anywhere".
 - While Find has text, each machine's line narrows to the environments whose
   project or environment name matches, shown expanded ("Not checked: 1
