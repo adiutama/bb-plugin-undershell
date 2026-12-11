@@ -279,9 +279,54 @@ describe("services: what is listed", () => {
       projectName: "kai-platform",
       environmentId: "env_remote",
       environmentName: "remote-box",
+      hostId: "host_2",
       checked: false,
       services: [],
     });
+  });
+
+  it("SVC-31, SVC-32: the list names bb's hosts in bb's order, marks the one bb runs on, and gives each group its host", async () => {
+    const w = servicesWorld({
+      hosts: [
+        { id: "host_3", name: "" },
+        { id: "host_2", name: "lima-strata" },
+        { id: "host_1", name: "desk-mac" },
+      ],
+    });
+    w.environments.push({
+      id: "env_far",
+      projectId: "proj_2",
+      name: "far",
+      branchName: null,
+      path: "/srv/far",
+      hostId: "host_9",
+      status: "ready",
+    });
+    const server = await startServer(w, servicesMachine());
+    const list = await server.call("services.list");
+    // A host bb gives no name has none; one only an environment names comes last.
+    expect(list.hosts).toEqual([
+      { id: "host_3", name: null, local: false },
+      { id: "host_2", name: "lima-strata", local: false },
+      { id: "host_1", name: "desk-mac", local: true },
+      { id: "host_9", name: null, local: false },
+    ]);
+    expect(list.groups.map((g: any) => [g.environmentId, g.hostId])).toEqual([
+      ["env_wt", "host_1"],
+      ["env_remote", "host_2"],
+      ["env_b", "host_1"],
+      ["env_far", "host_9"],
+    ]);
+  });
+
+  it("SVC-31, SVC-32: when bb's hosts cannot be listed, each host is still listed, without a name", async () => {
+    const server = await startServer(servicesWorld(), servicesMachine());
+    server.sdk.hosts.list.mockRejectedValue(new Error("offline"));
+    const list = await server.call("services.list");
+    expect(list.hosts).toEqual([
+      { id: "host_1", name: null, local: true },
+      { id: "host_2", name: null, local: false },
+    ]);
   });
 
   it("SVC-11: the machine running bb is bb's primary host; when bb does not say, no environment is checked", async () => {
@@ -310,6 +355,10 @@ describe("services: what is listed", () => {
     expect(await server.call("services.list")).toEqual({
       available: false,
       hostKnown: true,
+      hosts: [
+        { id: "host_1", name: "desk-mac", local: true },
+        { id: "host_2", name: "lima-strata", local: false },
+      ],
       groups: [],
       error: null,
     });

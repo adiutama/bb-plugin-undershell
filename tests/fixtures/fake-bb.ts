@@ -29,6 +29,8 @@ export interface World {
   threads: FakeThread[];
   /** `system.config().primaryHostId`: the host bb runs on; host_1 unless set. */
   localHostId?: string | null;
+  /** `hosts.list()`, in bb's order; host_1 "desk-mac" and host_2 "lima-strata" unless set. */
+  hosts?: { id: string; name: string }[];
 }
 
 export function thread(overrides: Partial<FakeThread> & { id: string }): FakeThread {
@@ -78,6 +80,15 @@ export function fakeSdk(w: World) {
       ),
     },
     projects: { list: vi.fn(async () => w.projects) },
+    hosts: {
+      list: vi.fn(
+        async () =>
+          w.hosts ?? [
+            { id: "host_1", name: "desk-mac" },
+            { id: "host_2", name: "lima-strata" },
+          ],
+      ),
+    },
     system: {
       config: vi.fn(async () => ({
         primaryHostId: w.localHostId === undefined ? "host_1" : w.localHostId,
