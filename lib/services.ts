@@ -133,10 +133,25 @@ export function orderServices(services: readonly Service[]): Service[] {
 
 type HostResult = { scan: "listed"; services: HostService[] } | { scan: "unavailable" | "failed" };
 
-/** A host's scan, numbered in the order scans start. */
+/** A host's scan, numbered in the order scans start, with the inputs it was sent. */
 interface HostScanRun {
   run: number;
+  inputs: string;
   result: Promise<HostResult>;
+}
+
+/** SVC-2: a host's environments, as one value two scans' inputs compare by. */
+function inputsOf(environments: readonly HostEnvironment[]): string {
+  return JSON.stringify(environments.map(({ id, path }) => [id, path]));
+}
+
+/** SVC-2: each host's environments in `index`, as its scan is asked about them. */
+function environmentsByHost(index: EnvironmentIndex): Map<string, HostEnvironment[]> {
+  const byHost = new Map<string, HostEnvironment[]>();
+  for (const { hostId, id, path } of index.environments) {
+    byHost.set(hostId, [...(byHost.get(hostId) ?? []), { id, path }]);
+  }
+  return byHost;
 }
 
 export class Services {
@@ -144,9 +159,23 @@ export class Services {
   private latest = new Map<string, Map<number, Service>>();
   /** SVC-31: hosts that failed, and when each is tried again. */
   private failures = new Map<string, { attempts: number; retryAt: number }>();
-  /** SVC-31: each host's scan still on its way; lists that overlap share it. */
-  private scanning = new Map<string, HostScanRun>();
-  /** SVC-13: the run each host's `latest` comes from; an older one never replaces it. */
+  /**
+   * SVC-31: each host's scans still on its way, in order: one with the same
+   * inputs as the last is shared, one with others waits for it.
+   */
+  private scanning = new Map<string, HostScanRun[]>();
+  /**
+   * SVC-2, SVC-13: each host's inputs in the newest index; only a scan sent
+   * with them is kept.
+   */
+  private inputs = new Map<string, string>();
+  /** The list whose index `inputs` comes from; an older index never replaces it. */
+  private indexed = 0;
+  private lists = 0;
+  /**
+   * SVC-13: the oldest run each host's `latest` may come from: none started
+   * before its inputs last changed, nor before the run already kept.
+   */
   private kept = new Map<string, number>();
   private runs = 0;
   /** SVC-6: each other host's tunnel, or why it has none. */
@@ -176,25 +205,25 @@ export class Services {
    * host with environments at once, or only the host of `environmentId`.
    */
   async list(only: { environmentId: string } | null = null): Promise<ServicesList> {
+    this.lists += 1;
+    const order = this.lists;
     const [index, known] = await Promise.all([
       this.loadIndex(),
       this.sdk.hosts.list().catch(() => []),
     ]);
-    this.index = index;
+    const environments = environmentsByHost(index);
+    // Every list reads the whole index, the CLI's too.
+    if (order > this.indexed) {
+      this.indexed = order;
+      this.index = index;
+      this.adoptInputs(environments);
+    }
     let hosts = hostsWithEnvironments(known, index);
     if (only) {
       const hostId = index.environments.find((env) => env.id === only.environmentId)?.hostId;
       hosts = hosts.filter((host) => host.id === hostId);
     }
-    if (!only) this.forgetHosts(new Set(hosts.map((host) => host.id)));
-    const runs = hosts.map((host) =>
-      this.scanHost(
-        host.id,
-        index.environments
-          .filter((env) => env.hostId === host.id)
-          .map(({ id, path }): HostEnvironment => ({ id, path })),
-      ),
-    );
+    const runs = hosts.map((host) => this.scanHost(host.id, environments.get(host.id) ?? []));
     const results = await Promise.all(runs.map(({ result }) => result));
     const byEnvironment = new Map<string, Service[]>();
     const listed: ServiceHost[] = [];
@@ -204,7 +233,8 @@ export class Services {
         result.scan === "listed"
           ? await Promise.all(result.services.map((found) => this.withTitle(host.id, found)))
           : [];
-      this.keep(host.id, runs[at]?.run ?? 0, services);
+      const run = runs[at];
+      if (run) this.keep(host.id, run, services);
       for (const service of services) {
         const list = byEnvironment.get(service.environmentId) ?? [];
         list.push(service);
@@ -319,13 +349,23 @@ export class Services {
    * its backoff ends.
    */
   private scanHost(hostId: string, environments: HostEnvironment[]): HostScanRun {
-    const running = this.scanning.get(hostId);
-    if (running) return running;
+    const inputs = inputsOf(environments);
+    const pending = this.scanning.get(hostId) ?? [];
+    const last = pending.at(-1);
+    if (last?.inputs === inputs) return last;
     this.runs += 1;
-    const scan: HostScanRun = { run: this.runs, result: this.scanOnce(hostId, environments) };
-    this.scanning.set(hostId, scan);
+    // After the one before it, so its backoff holds.
+    const before = last?.result ?? Promise.resolve();
+    const scan: HostScanRun = {
+      run: this.runs,
+      inputs,
+      result: before.then(() => this.scanOnce(hostId, environments)),
+    };
+    this.scanning.set(hostId, [...pending, scan]);
     void scan.result.finally(() => {
-      if (this.scanning.get(hostId) === scan) this.scanning.delete(hostId);
+      const left = (this.scanning.get(hostId) ?? []).filter((other) => other !== scan);
+      if (left.length === 0) this.scanning.delete(hostId);
+      else this.scanning.set(hostId, left);
     });
     return scan;
   }
@@ -415,29 +455,36 @@ export class Services {
   }
 
   /**
-   * SVC-8, SVC-13: what a host's scan listed, unless a scan that started
-   * later is already kept; SVC-6: and what stays routed.
+   * SVC-8, SVC-13: what a host's scan listed, only when it was sent the
+   * host's inputs in the newest index and started after they last changed
+   * and after the scan already kept; SVC-6: and what stays routed.
    */
-  private keep(hostId: string, run: number, services: readonly Service[]): void {
-    if (run < (this.kept.get(hostId) ?? 0)) return;
-    this.kept.set(hostId, run);
+  private keep(hostId: string, scan: HostScanRun, services: readonly Service[]): void {
+    if (this.inputs.get(hostId) !== scan.inputs) return;
+    if (scan.run < (this.kept.get(hostId) ?? 0)) return;
+    this.kept.set(hostId, scan.run);
     this.latest.set(hostId, new Map(services.map((service) => [service.pid, service])));
     this.keepOpened(hostId, services);
   }
 
   /**
-   * SVC-6, SVC-13: a host that no longer has environments is not scanned:
-   * nothing it listed can be signalled or read, and nothing stays routed to it.
+   * SVC-2, SVC-6, SVC-13: the newest index's inputs. For a host whose
+   * environments changed, nothing listed before can be signalled or read
+   * until a scan with the new ones is kept; for a host with none left,
+   * nothing stays routed either.
    */
-  private forgetHosts(scanned: ReadonlySet<string>): void {
-    for (const hostId of [...this.latest.keys(), ...this.opened.keys()]) {
-      if (scanned.has(hostId)) continue;
-      // A scan of it still on its way is older, so it is not kept.
+  private adoptInputs(environments: ReadonlyMap<string, readonly HostEnvironment[]>): void {
+    const next = new Map([...environments].map(([hostId, envs]) => [hostId, inputsOf(envs)]));
+    const known = new Set([...this.inputs.keys(), ...this.latest.keys(), ...this.opened.keys()]);
+    for (const hostId of known) {
+      if (next.has(hostId) && next.get(hostId) === this.inputs.get(hostId)) continue;
+      // A scan of it still on its way started before, so it is not kept.
       this.runs += 1;
       this.kept.set(hostId, this.runs);
       this.latest.delete(hostId);
-      this.keepOpened(hostId, []);
+      if (!next.has(hostId)) this.keepOpened(hostId, []);
     }
+    this.inputs = next;
   }
 
   /** SVC-6: a port opened through a tunnel stays routed only while its host lists it. */
