@@ -120,6 +120,8 @@ interface ListedThread {
 
 interface Listing {
   threads: ReadonlyMap<string, ListedThread>;
+  /** Stored threads whose lookup failed and whose metadata is not cached after restart. */
+  unconfirmed: ReadonlySet<string>;
   projectNames: ReadonlyMap<string, string>;
   /** SVC-14 names by environment id. */
   environmentNames: ReadonlyMap<string, string>;
@@ -364,7 +366,9 @@ export class Commands {
       cursor: `${this.epoch}:${since}:${rowRev}:${this.rev}`,
       reset: position.reset,
       more,
-      rows: sentRows.map((row) => this.rowView(row)),
+      rows: sentRows
+        .filter((row) => !this.listing?.unconfirmed.has(row.thread_id))
+        .map((row) => this.rowView(row)),
       threads: [...this.sent.values()]
         .filter((entry) => entry.rev > position.metaRev && entry.meta.updatedAt >= since)
         .map((entry) => entry.meta),
@@ -529,10 +533,14 @@ export class Commands {
       this.listStale = false;
       this.listingNow = this.loadListing()
         .then((listing) => {
+          // Send stored rows again once their thread metadata is available.
+          for (const id of this.listing?.unconfirmed ?? []) {
+            if (listing.threads.has(id)) this.touchRows(id, "all");
+          }
           this.listing = listing;
           this.listedAt = this.now();
           this.listError = null;
-          this.dropUnlisted(listing.threads);
+          this.dropUnlisted(listing);
         })
         .catch((error) => {
           this.listError = message(error);
@@ -567,38 +575,50 @@ export class Commands {
     ]);
     // Offset pages can shift. Confirm a missing thread by ID before dropping its history.
     const missing = [...known].filter((id) => !ids.has(id));
+    const unconfirmed = new Set<string>();
     const recovered = await Promise.all(
       missing.map(async (id) => {
         const thread = await this.getUnlisted(id);
-        if (!thread || thread.deletedAt !== null) return [];
+        if (thread === undefined) {
+          const previous = this.listing?.threads.get(id);
+          if (previous) return previous;
+          unconfirmed.add(id);
+          return null;
+        }
+        if (!thread || thread.deletedAt !== null) return null;
         const env = thread.environmentId ? environments.get(thread.environmentId) : undefined;
-        return [
-          listedThread({
-            ...thread,
-            environmentName: env?.name ?? null,
-            environmentBranchName: env?.branchName ?? null,
-            environmentHostId: env?.hostId ?? null,
-            environmentPath: env?.status === "destroyed" ? null : (env?.path ?? null),
-          }),
-        ];
+        return listedThread({
+          ...thread,
+          environmentName: env?.name ?? null,
+          environmentBranchName: env?.branchName ?? null,
+          environmentHostId: env?.hostId ?? null,
+          environmentPath: env?.status === "destroyed" ? null : (env?.path ?? null),
+        });
       }),
     );
-    const threads = [...listed.map(listedThread), ...recovered.flat()];
+    const threads = [...listed.map(listedThread), ...recovered.filter((thread) => thread !== null)];
     return {
       threads: new Map(threads.map((t) => [t.id, t])),
+      unconfirmed,
       projectNames: new Map(projects.map((project) => [project.id, project.name])),
       environmentNames: new Map(names.map((info) => [info.id, info.name])),
     };
   }
 
+  /** A missing lookup returns null when gone, undefined when it could not be confirmed. */
   private async getUnlisted(threadId: string) {
     try {
       return await this.sdk.threads.get({ threadId });
     } catch (error) {
-      if (error && typeof error === "object" && "status" in error && error.status === 404) {
+      if (
+        error &&
+        typeof error === "object" &&
+        (("status" in error && error.status === 404) ||
+          ("code" in error && error.code === "thread_not_found"))
+      ) {
         return null;
       }
-      throw error;
+      return undefined;
     }
   }
 
@@ -612,9 +632,9 @@ export class Commands {
   }
 
   /** CMD-16: a thread bb no longer lists is dropped with its rows. */
-  private dropUnlisted(threads: ReadonlyMap<string, ListedThread>): void {
+  private dropUnlisted({ threads, unconfirmed }: Listing): void {
     const known = new Set([...this.states.keys(), ...this.sent.keys()]);
-    const gone = [...known].filter((id) => !threads.has(id));
+    const gone = [...known].filter((id) => !threads.has(id) && !unconfirmed.has(id));
     if (gone.length === 0) return;
     const db = this.db();
     const deleteRows = db.prepare("DELETE FROM command_rows WHERE thread_id = ?");

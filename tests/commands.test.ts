@@ -482,6 +482,60 @@ describe("commands: reading threads", () => {
     expect(quiet).toMatchObject({ reset: false, rows: [], threads: [], removedThreadIds: [] });
   });
 
+  it.each([
+    {
+      name: "bb's thread_not_found code without a status",
+      error: Object.assign(new Error("HTTP 404: Thread not found"), { code: "thread_not_found" }),
+      removed: ["thr_old"],
+      expected: ["new"],
+    },
+    {
+      name: "a transient 503",
+      error: Object.assign(new Error("HTTP 503: Service unavailable"), { status: 503 }),
+      removed: [],
+      expected: ["new", "old"],
+    },
+  ])(
+    "CMD-16: $name on one thread lookup leaves the rest of the listing usable",
+    async ({ error, removed, expected }) => {
+      const w = commandsWorld({
+        threads: [thread({ id: "thr_old", updatedAt: NOW })],
+        events: { thr_old: ran(1, T, { id: "old", command: "ls" }) },
+      });
+      const server = await startCommands(w);
+      const view = server.page();
+      await view.settle();
+      w.threads = [thread({ id: "thr_new", updatedAt: NOW })];
+      w.events = { ...w.events, thr_new: ran(1, T + 2000, { id: "new", command: "pwd" }) };
+      server.sdk.threads.get.mockRejectedValue(error);
+      server.clock.now += 30_000;
+
+      expect(await view.sync()).toMatchObject({ error: null, removedThreadIds: removed });
+      await view.settle();
+      expect(view.list().map((row) => row.itemId)).toEqual(expected);
+    },
+  );
+
+  it("CMD-16: a failed lookup after restart keeps history until the thread's metadata returns", async () => {
+    const w = commandsWorld({
+      events: { thr_1: ran(1, T, { id: "cached", command: "ls" }) },
+    });
+    const server = await startCommands(w);
+    await server.page().settle();
+    const [cached] = w.threads;
+    w.threads = [];
+    const view = new Page(await server.restart());
+    server.sdk.threads.get.mockRejectedValueOnce(new Error("lookup unavailable"));
+    server.sdk.threads.events.list.mockClear();
+
+    expect(await view.sync()).toMatchObject({ error: null, threads: [], rows: [] });
+    w.threads = [cached];
+    server.clock.now += 30_000;
+    await view.settle();
+    expect(view.row("cached")).toBeDefined();
+    expect(readsOf(server.sdk, "thr_1")).toEqual([]);
+  });
+
   it("CMD-17: only events a command or message can come from mark a thread changed", async () => {
     const w = commandsWorld();
     const { page, emit, sdk } = await startCommands(w);
