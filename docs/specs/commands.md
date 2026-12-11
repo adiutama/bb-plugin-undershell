@@ -2,7 +2,7 @@
 
 - Status: agreed
 - Prefix: CMD
-- Decisions: 202612110819
+- Decisions: 202612110819, 202612111134
 
 A read-only audit log of the shell commands agents ran, across every thread of
 every project, so the user can see what ran, from which thread, where, and how
@@ -17,23 +17,24 @@ opens a drawer with the full command and its output, like Services.
 ```
 ┌ Undershell   Commands · Services 3 ─────────────────────────────────────── [⌕ Find          ] ┐
 │  [Where: everywhere ▾] [Failed] [Running]                    ◌ Checking more threads… (412/1,316) │
-│  Time    Command                          Where                                  Thread     Exit │
-│  10:42   npm run check                    bb-plugin-undershell › …other-machines Fold oth…  0  ⋯ │
-│  10:41   git diff docs/specs/services.md  bb-plugin-undershell › …other-machines Fold oth…  0  ⋯ │
-│  10:40   bun dev                          bb-plugin-undershell › …other-machines Fold oth…  running ⋯ │
-│▌ 10:31   pnpm test apps/api               kai-platform › …the-app-thr_6z6iitf6ba Map all …  1  ⋯ │
+│  Time    Command                          Thread                          Project          Exit  │
+│  10:42   npm run check                    Fold other-machine rows, then…  bb-plugin-unde…  0   ⋯ │
+│  10:41   git diff docs/specs/services.md  Fold other-machine rows, then…  bb-plugin-unde…  0   ⋯ │
+│  10:40   bun dev                          Fold other-machine rows, then…  bb-plugin-unde…  running ⋯ │
+│▌ 10:31   pnpm test apps/api               Map all page URLs for the app   kai-platform     1   ⋯ │
 ├──────────────────────────────────────────────────────────────────────────────────────────────────┤
-│  pnpm test apps/api   exit 1   10:31, 4.2s                                [Open in thread]   ✕   │
-│  kai-platform › bb/map-all-page-urls-for-the-app-thr_6z6iitf6ba   ~/w/kai-platform               │
+│  exit 1   10:31, 4.2s   kai-platform › bb/map-all-page-urls-for-the-app-thr_6z6iitf6ba            │
+│  ~/w/kai-platform                                [Copy output] [Open in thread]   ✕               │
+│  $ pnpm test apps/api                                                                       [⧉] │
 │ ╭──────────────────────────────────────────────────────────────────────────────────────────────╮ │
 │ │ FAIL apps/api/src/cost-sheet.test.ts > totals …                                              │ │
 │ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-- Rows follow time, not environments, so there are no group headers: the
-  Where cell says where each command ran: the project's name, then the
-  environment's name cut from the left, so its distinguishing end shows.
+- Rows follow time, so there are no group headers: the thread (its name, a
+  link) and the project are columns, as in Services.
+- The drawer shows the exact command, whole, with a copy button.
 - The thread is a link to the message that ran the command.
 - A failed command's exit code is shown in the destructive colour.
 - The marked row is selected, and its output is in the drawer.
@@ -43,19 +44,19 @@ opens a drawer with the full command and its output, like Services.
 
 ## Rules
 
-- **CMD-1** The plugin's page has two views, Commands and Services, switched from its title bar. The page opens on the view last shown, kept as a local preference and not in the URL; the first time, on Services. The running count in the title bar sits on the Services switch and opens Services. (ADR 202612110819)
+- **CMD-1** The plugin's page has two views, Commands and Services, switched from its title bar. The page opens on the view last shown, kept as a local preference and not in the URL; the first time, on Commands. The running count in the title bar sits on the Services switch and opens Services. (ADR 202612110819, 202612111134)
 - **CMD-2** A command is a thread event whose item has `type` `commandExecution`. Other items (file edits, `toolCall`, MCP calls, messages) are never listed. (ADR 202612110819)
 - **CMD-3** Commands from every thread bb lists are shown, in every project, including archived threads and threads on another machine. (ADR 202612110819)
-- **CMD-4** The table has the columns Time, Command, Where, Thread and Exit, and a `⋯` menu per row, newest first by the event's `createdAt`. Time shows the time of day for today, else the date and time; hovering shows the full date and time. (ADR 202612110819)
+- **CMD-4** The table has the columns Time, Command, Thread, Project and Exit, and a `⋯` menu per row, newest first by the event's `createdAt`. Time shows the time of day for today, else the date and time; hovering shows the full date and time. (ADR 202612110819, 202612111134)
 - **CMD-5** A row's command is shown on one line, cut with an ellipsis; hovering shows it whole, wrapped. A command recorded as `<shell> -lc '<command>'` (Codex) is shown as `<command>`, unquoted; the drawer and Copy command give the same unwrapped text. (ADR 202612110819)
 - **CMD-6** A row's thread cell shows the thread's title, as a link that opens the thread at the message that ran the command. Clicking it does not select the row. (ADR 202612110819)
 - **CMD-7** The Exit cell shows the exit code in monospace tabular digits, with no glyph, in the destructive colour when not 0, and an accessible name such as "Exit code 1, failed". A command with `item/started` and no `item/completed` shows "running" while its thread's turn is active, else "no result recorded". A command that completed with no exit code shows its `status` (for example "declined"). (ADR 202612110819)
-- **CMD-8** Rows have no group headers. A row's Where cell shows `project › environment` as text: the project's name, never cut, then the environment's name as SVC-14 names it, in monospace, cut from the left with an ellipsis so its end shows; the environment keeps at least 12 characters, and below that width it moves to a second line. Hovering and the drawer show it whole. A command's environment is its thread's. (ADR 202612110819)
+- **CMD-8** Rows have no group headers. The Project column shows the project's name. The environment is not a column: hovering the thread cell and the drawer show `project › environment` (SVC-14) whole. A command's environment is its thread's. (ADR 202612110819, 202612111134)
 - **CMD-9** A command's folder is its `cwd`, or its thread's environment path when `cwd` is empty (Claude Code). (ADR 202612110819)
 - **CMD-10** Above the table, one Where menu narrows the rows to a project, or to one of its environments (a project, then its environments, in one menu), and two toggles, Failed (exit code not 0) and Running (CMD-7's "running"), narrow them further. (ADR 202612110819)
 - **CMD-11** A row's `⋯` "Show only this thread" narrows the rows to that thread and shows a chip with the thread's title and ×, which removes the narrowing. (ADR 202612110819)
 - **CMD-12** The find field narrows the rows to those where every whitespace-separated word appears, ignoring case, in the command, its folder, the thread's title, the environment's name or the project's name. It combines with CMD-10 and CMD-11. With no match, the table says "No command matches “…”." (ADR 202612110819)
-- **CMD-13** Selecting a row opens a drawer along the bottom of the view. Its header shows the command (whole on hover), the exit code, the time and duration when known, `project › environment` whole, and the folder, with Copy output ("Copy recorded output" when bb cut it), Open in thread and × buttons. Below it, the recorded output is shown read-only; when bb cut it, the drawer says so where the cut is. One drawer is open at a time. (ADR 202612110819)
+- **CMD-13** Selecting a row opens a drawer along the bottom of the view. Its header shows the exit code, the time and duration when known, `project › environment` whole, and the folder, with Copy output ("Copy recorded output" when bb cut it), Open in thread and × buttons. Below the header, the exact command as recorded (unwrapped as CMD-5) is shown whole, wrapped, in monospace and selectable, with a button that copies it. Below that, the recorded output is shown read-only; when bb cut it, the drawer says so where the cut is. One drawer is open at a time. (ADR 202612110819, 202612111134)
 - **CMD-14** A row's `⋯` menu copies the command or the folder, and offers Show only this thread (CMD-11); the thread link (CMD-6) and the drawer open the thread. Nothing in the view runs, re-runs or stops a command. (ADR 202612110819)
 - **CMD-15** The first load reads the commands of the last 7 days and shows them as they arrive, newest threads first. A "Load older" row at the end reads the 7 days before the oldest shown. (ADR 202612110819)
 - **CMD-16** The plugin keeps, per thread, the last event `seq` it read, across restarts, and reads only events after it. A thread bb no longer lists is dropped from the log. (ADR 202612110819)
