@@ -53,7 +53,7 @@ export interface CommandsOptions {
 }
 
 /** Append-only: `bb.storage.migrate` rejects an edited or reordered statement. */
-const MIGRATIONS = [
+export const MIGRATIONS = [
   `CREATE TABLE command_threads (
     thread_id TEXT PRIMARY KEY,
     newest_seq INTEGER NOT NULL,
@@ -84,6 +84,10 @@ const MIGRATIONS = [
     PRIMARY KEY (thread_id, item_id)
   )`,
   "CREATE INDEX command_rows_rev ON command_rows (rev)",
+  // CMD-6: rows stored before a command linked to its turn's request held
+  // another message's seq. The tables only cache bb's events: empty them and
+  // reset every thread's cursor, so each thread is read again once.
+  "DELETE FROM command_rows; DELETE FROM command_threads",
 ];
 
 /** What the index read of a thread, kept across restarts (CMD-16). */
