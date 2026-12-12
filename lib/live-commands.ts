@@ -141,9 +141,6 @@ export function routedCommand(recorded: string): string | null {
   return argument === "" ? null : unquoteArgument(argument);
 }
 
-/** LIVE-3: a command that already goes through `bb undershell`. */
-const THROUGH_UNDERSHELL = /^\s*bb\s+undershell(?:\s|$)/;
-
 /** What the hook tells the agent (LIVE-2, LIVE-3). */
 function denyReason(command: string): string {
   const title = terminalTitleFor(command);
@@ -177,10 +174,14 @@ function commandIn(input: string): string | null {
   }
 }
 
-/** LIVE-3: whether the command is left to run as it is. */
+/**
+ * LIVE-3: whether the command is left to run as it is. A part that goes
+ * through `bb undershell` is quick by its first word (LIVE-4), so it lets
+ * only itself run, never the parts around it.
+ */
 function letsRun(command: string | null, threadId: string | undefined): boolean {
   if (!threadId || command === null) return true;
-  return THROUGH_UNDERSHELL.test(command) || isQuick(command);
+  return isQuick(command);
 }
 
 /**

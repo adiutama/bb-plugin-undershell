@@ -121,6 +121,14 @@ describe("live output: the hook", () => {
     expect(runCommandFor("echo 'it'")).toBe("bb undershell run -- 'echo '\\''it'\\'''");
   });
 
+  it("LIVE-3: a bb undershell call lets only its own part run, not the parts after it", async () => {
+    const command = "bb undershell services && npm run build";
+    const result = await hook(command);
+    const output = JSON.parse(result.stdout ?? "");
+    expect(output.hookSpecificOutput.permissionDecision).toBe("deny");
+    expect(output.hookSpecificOutput.permissionDecisionReason).toContain(runCommandFor(command));
+  });
+
   it.each([
     ["outside bb", "npm test", null],
     ["a quick command", "git status", "thr_map"],
