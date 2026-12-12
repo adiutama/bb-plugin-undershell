@@ -9,8 +9,8 @@ import {
   singleQuotedShellScript,
 } from "./shell-words";
 
-/** A quick-list test: it reads a part's arguments and the targets of its redirections, as the shell builds them. */
-type QuickTest = (args: readonly string[], targets: readonly string[]) => boolean;
+/** A quick-list test: it reads a part's arguments, and the part as the shell builds it. */
+type QuickTest = (args: readonly string[], part: Part) => boolean;
 
 const always: QuickTest = () => true;
 
@@ -23,8 +23,33 @@ const EXPANDS = /[{}*?[]|^~/;
 /** LIVE-4: a test that reads the arguments holds only when bash passes them, and the redirections' targets, on as written. */
 const asWritten =
   (test: QuickTest): QuickTest =>
-  (args, targets) =>
-    ![...args, ...targets].some((word) => EXPANDS.test(word)) && test(args, targets);
+  (args, part) =>
+    ![...args, ...part.targets].some((word) => EXPANDS.test(word)) && test(args, part);
+
+/** LIVE-4: a test that reads the arguments holds only when bash expands nothing outside quotes in the part. */
+const unexpanded =
+  (test: QuickTest): QuickTest =>
+  (args, part) =>
+    !part.expands && test(args, part);
+
+/** LIVE-4: `find`'s actions that run another program, delete, or write a file. */
+const FIND_ACTIONS: ReadonlySet<string> = new Set([
+  "-exec",
+  "-execdir",
+  "-ok",
+  "-okdir",
+  "-delete",
+  "-fprint",
+  "-fprint0",
+  "-fprintf",
+  "-fls",
+]);
+
+/** LIVE-4: `rg --pre`, which runs a program on each file, and `--pre-glob`, which picks those files. */
+const PREPROCESSES = /^--pre(?:-glob)?(?:=|$)/;
+
+/** LIVE-4: `git`'s options that run an external diff or text conversion program. */
+const GIT_RUNS: ReadonlySet<string> = new Set(["--ext-diff", "--textconv"]);
 
 /** `printf -v <name>` sets a variable instead of printing, the name apart or attached. */
 const ASSIGNS = /^-v/;
@@ -50,8 +75,8 @@ const QUICK: Readonly<Record<string, QuickTest>> = {
   tail: asWritten((args) => !args.some((arg) => FOLLOWS.test(arg))),
   wc: always,
   grep: always,
-  rg: always,
-  find: always,
+  rg: unexpanded((args) => !args.some((arg) => PREPROCESSES.test(arg))),
+  find: unexpanded((args) => !args.some((arg) => FIND_ACTIONS.has(arg))),
   sed: asWritten((args) => args.includes("-n")),
   pwd: always,
   echo: always,
@@ -59,7 +84,9 @@ const QUICK: Readonly<Record<string, QuickTest>> = {
   which: always,
   bb: always,
   cd: always,
-  git: asWritten((args) => QUICK_GIT.has(gitSubcommand(args) ?? "")),
+  git: asWritten(
+    (args) => QUICK_GIT.has(gitSubcommand(args) ?? "") && !args.some((arg) => GIT_RUNS.has(arg)),
+  ),
 };
 
 /** LIVE-4: the last exit code, the one expansion a quick command may hold, and only in this program's part. */
@@ -120,11 +147,15 @@ function piecesOf(command: string): Piece[] | null {
   return pieces;
 }
 
-/** A part as the shell builds it: the words its program gets, and the targets of its redirections. */
+/** A part as the shell builds it: the words its program gets, the targets of its redirections, and whether bash expands any of them. */
 interface Part {
   words: string[];
   targets: string[];
+  /** Some unquoted text holds a brace, a glob or a tilde, which bash expands after the check. */
+  expands: boolean;
 }
+
+const emptyPart = (): Part => ({ words: [], targets: [], expands: false });
 
 /** The redirection at `at` follows, with no blank, a word of unquoted digits alone: they name the file descriptor it opens and are no word of the program's. */
 const isDescriptor = (pieces: readonly Piece[], at: number): boolean => {
@@ -144,15 +175,15 @@ const NAMES_DESCRIPTOR = /^\{.*\}$/;
  * another's target with no blank, or names its descriptor with a variable.
  */
 function partsOf(pieces: readonly Piece[]): Part[] | null {
-  const parts: Part[] = [{ words: [], targets: [] }];
+  const parts: Part[] = [emptyPart()];
   let awaitsTarget = false;
   let gluesTo: "words" | "targets" | null = null;
   for (const [at, piece] of pieces.entries()) {
-    const part = parts.at(-1) ?? { words: [], targets: [] };
+    const part = parts.at(-1) ?? emptyPart();
     if (piece.kind === "blank") gluesTo = null;
     if (piece.kind === "separator") {
       if (awaitsTarget) return null;
-      parts.push({ words: [], targets: [] });
+      parts.push(emptyPart());
       gluesTo = null;
     }
     if (piece.kind === "redirect") {
@@ -163,6 +194,7 @@ function partsOf(pieces: readonly Piece[]): Part[] | null {
       gluesTo = null;
     }
     if (piece.kind !== "word") continue;
+    if (piece.plain && EXPANDS.test(piece.text)) part.expands = true;
     const into: keyof Part = awaitsTarget ? "targets" : (gluesTo ?? "words");
     const list = part[into];
     if (gluesTo === null) list.push(piece.text);
@@ -174,12 +206,13 @@ function partsOf(pieces: readonly Piece[]): Part[] | null {
 }
 
 /** LIVE-4: a part is on the quick list, and expands `$?` (a single-quoted one counts too) only in an `echo`. */
-function quickPart({ words, targets }: Part): boolean {
-  const [first, ...args] = words;
+function quickPart(part: Part): boolean {
+  const [first, ...args] = part.words;
   const test = first === undefined ? undefined : QUICK[first];
   const statusFits =
-    first === READS_STATUS || ![...words, ...targets].some((word) => word.includes(STATUS));
-  return statusFits && (test?.(args, targets) ?? false);
+    first === READS_STATUS ||
+    ![...part.words, ...part.targets].some((word) => word.includes(STATUS));
+  return statusFits && (test?.(args, part) ?? false);
 }
 
 /** LIVE-4: every part has a program on the quick list. */

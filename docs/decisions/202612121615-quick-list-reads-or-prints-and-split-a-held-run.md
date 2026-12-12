@@ -32,7 +32,10 @@ words:
 
 Review round 4 of PR #17 showed the check must read these shapes as the
 shell builds the words, not as raw text: `git -C </dev/null status push`
-runs `git push`, and `printf -v CDPATH …` sets a variable.
+runs `git push`, and `printf -v CDPATH …` sets a variable. It also found
+older entries that hand work to other programs through their options:
+`find . -exec sh -c 'npm test' {} +`, `rg --pre ./x foo`, and
+`git log --ext-diff`.
 
 An accepted ADR is never edited, so this one records the change. Like ADR
 202612120650 did for ADR 202612110819's `up`, it amends one decision and
@@ -43,8 +46,12 @@ supersedes nothing: decision 2 stands except as changed here.
 1. **The quick list holds short commands that only read or print.** Any part
    may write its output to a file with `>` or `>>`. A program that can set
    the agent's shell state or run code the check can't read is not on the
-   list, or is on it only without the option that does so (`printf` without
-   `-v`).
+   list, or is on it only without the options that do so, matched as whole
+   words with no reading of what they would run: `printf` without `-v`;
+   `find` without `-exec`, `-execdir`, `-ok`, `-okdir`, `-delete`, `-fprint`,
+   `-fprint0`, `-fprintf` or `-fls`; `rg` without `--pre` or `--pre-glob`;
+   `git` without `--ext-diff` or `--textconv`, and with no option before its
+   subcommand but `-C <folder>`, so `git -c …` is not quick.
 2. **`cd` is on the list; `export` and `source` are not.** `cd` must run in
    the agent's own shell, since its folder carries over to the next command.
 3. **Four shapes are quick:**
@@ -72,6 +79,10 @@ supersedes nothing: decision 2 stands except as changed here.
   no new power: `cat a > b` was quick before.
 - An agent that relied on `export` or `source` in its own shell gets a
   redirect; nothing it set lasted anyway.
+- `find -exec`, `find -delete`, `rg --pre` and `git log --ext-diff` are
+  redirected, even when what they run is harmless. A `find` or `rg` with an
+  unquoted brace, glob or `~` is too, since bash could expand it into one of
+  those options.
 - For a command that holds a run, the agent must split it itself, at the cost
   of one more tool call.
 - The check stays an allowlist that fails towards "not quick": a shape it
