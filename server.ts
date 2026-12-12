@@ -9,7 +9,12 @@ import { type BbPluginApi, cliCommand, defineCli, PluginCliError } from "@get-bb
 import { Commands, type CommandsOptions } from "./lib/commands";
 import { commandsContract } from "./lib/commands-contract";
 import { hostContract } from "./lib/host-contract";
-import { hookDecision, type PermissionModeOf } from "./lib/live-commands";
+import {
+  hookDecision,
+  type PermissionModeOf,
+  runsUnsandboxed,
+  SANDBOXED,
+} from "./lib/live-commands";
 import { guardDenial, type HookRunner, runHookCommand } from "./lib/live-guards";
 import { type RtkPipe, rtkPipe, runLive, type ShellRun, shellRun } from "./lib/live-run";
 import { setUpHooks } from "./lib/live-setup";
@@ -46,7 +51,7 @@ export interface LiveOptions {
 
 /** LIVE-2: what `run --help` tells the agent before it waits. */
 const RUN_DESCRIPTION =
-  "Runs the command in a new terminal of the calling bb thread, so the user can watch it live: the thread's terminal titled with the command. Waits for it to end, prints its output (made compact by rtk for test runners and type checkers, else its last 64 KB), and exits with its exit code. If the wait is cut off (Ctrl-C, or a tool timeout), the command keeps running in that terminal: give the Bash tool a longer timeout for a long command. Outside a bb thread, it runs the command in its own shell. Quote a command with pipes, `&&` or redirects as one argument: bb undershell run -- 'npm test 2>&1 | tail -5'.";
+  "Runs the command in a new terminal of the calling bb thread, so the user can watch it live: the thread's terminal titled with the command. Waits for it to end, prints its output (made compact by rtk for test runners and type checkers, else its last 64 KB), and exits with its exit code. If the wait is cut off (Ctrl-C, or a tool timeout), the command keeps running in that terminal: give the Bash tool a longer timeout for a long command. Only in a thread running in Full Access: in a sandboxed thread it starts nothing and exits 2, and you run the command directly. Outside a bb thread, it runs the command in its own shell. Quote a command with pipes, `&&` or redirects as one argument: bb undershell run -- 'npm test 2>&1 | tail -5'.";
 
 export default function plugin(bb: BbPluginApi) {
   return createPlugin(bb);
@@ -139,6 +144,10 @@ export async function createPlugin(
                 hint: "Pass it after --: bb undershell run -- npm test",
               });
             }
+            // LIVE-17: a terminal would take a sandboxed thread's command out of its sandbox.
+            if (ctx.threadId && !(await runsUnsandboxed(ctx.threadId, permissionModeOf))) {
+              return { exitCode: 2, stderr: SANDBOXED.run };
+            }
             // LIVE-15: another of the user's guards may still deny it.
             const denial = await guardDenial({
               command,
@@ -161,7 +170,7 @@ export async function createPlugin(
         up: cliCommand({
           summary: "Start a server in this thread's terminal, or reuse the one already running",
           description:
-            "Starts the command in a terminal of the calling bb thread, titled with --name, so the user can watch its output live, and labels it with an agent service record so Services names it. When a server with that name already runs in the environment, it starts nothing and prints where that one is. The server stops when its terminal closes.",
+            "Starts the command in a terminal of the calling bb thread, titled with --name, so the user can watch its output live, and labels it with an agent service record so Services names it. When a server with that name already runs in the environment, it starts nothing and prints where that one is. The server stops when its terminal closes. Only in a thread running in Full Access: in a sandboxed thread it starts nothing and exits 2.",
           options: {
             name: {
               type: "string",
@@ -194,6 +203,10 @@ export async function createPlugin(
                 code: "thread_required",
                 hint: "Run it from a bb thread with an environment.",
               });
+            }
+            // LIVE-17: as for run.
+            if (!(await runsUnsandboxed(ctx.threadId, permissionModeOf))) {
+              return { exitCode: 2, stderr: SANDBOXED.up };
             }
             const stdout = await upServers.up(
               { name, command, threadId: ctx.threadId, environmentId, cwd: ctx.cwd },

@@ -336,3 +336,37 @@ describe("live output: run checks the user's other guards", () => {
     expect(Date.now() - started).toBeLessThan(2000);
   });
 });
+
+/** The thread's mode, as bb reports it; null when bb has none. */
+const modeIs = (permissionMode: string | null) =>
+  (async () => (permissionMode === null ? null : { permissionMode })) as any;
+
+describe("live output: run in a sandboxed thread", () => {
+  it.each(["accept-edits", "auto", null])(
+    "LIVE-17: with the thread's mode %s, run starts nothing, says to run the command directly, and exits 2",
+    async (mode) => {
+      const terminals = terminalsFor(["ok\n"], 0);
+      const runHook = vi.fn<HookRunner>(async () => null);
+      await hooksFile(join(home, ".claude", "settings.json"), [bashHook("sh guard.sh")]);
+      const server = await runServer(terminals, { runHook });
+      server.harness.sdk.stub("threads.defaultExecutionOptions", modeIs(mode));
+      const result = await server.runCli(["run", "--", "npm", "test"], ctx);
+      expect(result.exitCode).toBe(2);
+      expect(result.stderr).toMatch(/sandboxed/);
+      expect(result.stderr).toMatch(/run (the command|it) directly/i);
+      expect(terminals.create).not.toHaveBeenCalled();
+      expect(runHook).not.toHaveBeenCalled();
+    },
+  );
+
+  it("LIVE-17: run starts nothing when bb can't say the thread's mode", async () => {
+    const terminals = terminalsFor(["ok\n"], 0);
+    const server = await runServer(terminals);
+    server.harness.sdk.stub("threads.defaultExecutionOptions", (async () => {
+      throw Object.assign(new Error("boom"), { status: 500 });
+    }) as any);
+    const result = await server.runCli(["run", "--", "npm", "test"], ctx);
+    expect(result.exitCode).toBe(2);
+    expect(terminals.create).not.toHaveBeenCalled();
+  });
+});

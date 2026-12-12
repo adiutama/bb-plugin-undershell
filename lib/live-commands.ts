@@ -188,11 +188,20 @@ export type PermissionModeOf = (threadId: string) => Promise<string | null>;
 /** LIVE-14: the only mode whose agent shell runs unsandboxed, so the only one a command is redirected in. */
 const UNSANDBOXED_MODE = "full";
 
-/** LIVE-14: the thread runs unsandboxed; false when its mode is anything else or can't be read. */
-async function runsUnsandboxed(threadId: string, modeOf: PermissionModeOf): Promise<boolean> {
+/** LIVE-14, LIVE-17: the thread runs unsandboxed; false when its mode is anything else or can't be read. */
+export async function runsUnsandboxed(
+  threadId: string,
+  modeOf: PermissionModeOf,
+): Promise<boolean> {
   const mode = await modeOf(threadId).catch(() => null);
   return mode === UNSANDBOXED_MODE;
 }
+
+/** LIVE-17: what `run` and `up` say when they start nothing in a sandboxed thread. */
+export const SANDBOXED = {
+  run: "This thread's shell is sandboxed, and a bb terminal runs outside the sandbox, so run started nothing. Run the command directly in your own shell. (Live output needs the thread in Full Access.)\n",
+  up: "This thread's shell is sandboxed, and a bb terminal runs outside the sandbox, so up started nothing. Start the server directly, detached, labelled with the agent service record (the undershell skill says how). (Live output needs the thread in Full Access.)\n",
+} as const;
 
 /**
  * LIVE-3, LIVE-14: the hook's answer to a `PreToolUse` Bash call, the same

@@ -152,3 +152,19 @@ describe("live output: up", () => {
     expect(noCommand.exitCode).not.toBe(0);
   });
 });
+
+describe("live output: up in a sandboxed thread", () => {
+  it.each(["accept-edits", "auto", null])(
+    "LIVE-17: with the thread's mode %s, up starts nothing, says to start the server directly, and exits 2",
+    async (mode) => {
+      const { server, create } = await upServer();
+      server.harness.sdk.stub("threads.defaultExecutionOptions", (async () =>
+        mode === null ? null : { permissionMode: mode }) as any);
+      const result = await server.runCli(["up", "--name", "web", "--", "npm", "run", "dev"], ctx);
+      expect(result.exitCode).toBe(2);
+      expect(result.stderr).toMatch(/sandboxed/);
+      expect(result.stderr).toMatch(/directly/);
+      expect(create).not.toHaveBeenCalled();
+    },
+  );
+});
