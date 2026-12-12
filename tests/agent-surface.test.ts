@@ -16,6 +16,16 @@ afterEach(async () => {
 });
 
 describe("agent surface: live output", () => {
+  it("LIVE-10: the skill says to run long commands with run when no hook did, and to start servers with up", async () => {
+    const skill = await readFile("skills/undershell/SKILL.md", "utf8");
+    const long = skill.slice(skill.indexOf("## Long commands"));
+    expect(long).toContain("bb undershell run -- npm test");
+    expect(long).toMatch(/run long commands[\s\S]*with `run`/);
+    expect(long).toMatch(/When the Undershell hook is set up[\s\S]*run that/);
+    expect(skill).toContain("bb undershell up --name web -- npm run dev");
+    expect(skill).toMatch(/Otherwise start it with `up`/);
+  });
+
   it("AGENT-11: the CLI lists run, up, setup and hook, each with its own help", async () => {
     const server = await startServer(servicesWorld(), servicesMachine());
     const help = await server.runCli(["--help"]);

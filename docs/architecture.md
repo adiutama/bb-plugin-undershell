@@ -9,7 +9,7 @@ How the code is laid out and how data moves through it. The behaviour lives in
 | --- | --- | --- |
 | `server.ts` | bb server | Scans and signals processes for the Services view and keeps the Commands view's index, both over plugin RPC; registers the `bb undershell` CLI. |
 | `app.tsx` | bb app (browser) | Registers the one `navPanel`: its page shows the Commands or the Services view, and its `headerContent` is the switch between them, with the services count on Services (CMD-1, ADR 202612110819). |
-| `skills/undershell/SKILL.md` | agent threads | Tells agents to check `services` before starting a server and to label detached ones. |
+| `skills/undershell/SKILL.md` | agent threads | Tells agents to check `services` before starting a server, to start servers with `up` and run long commands with `run`, and to label detached ones. |
 
 The Services view has to look at processes on the machine running bb, which
 only the server entry can do, so the page asks the server over plugin RPC.
@@ -207,3 +207,57 @@ components/undershell-page.tsx ── view: lib/view-store.ts (localStorage, CMD
 | `lib/commands-view.ts` | Pure: row order (CMD-4), Where and filters (CMD-10, CMD-11), find (CMD-12), whether the narrowed scope is fully read and so which empty message shows (CMD-18, CMD-19), Exit labels (CMD-7), times and durations, the thread's title and message link (CMD-6), where bb cut the output (CMD-13). |
 | `hooks/useTableKeyboard.ts` | Rows by keyboard, shared by both views (CMD-20, SVC-34). |
 | `hooks/useVirtualRows.ts` | The Commands table's rows in view, in the DOM, and its scroll anchor (CMD-4, CMD-17, CMD-20). |
+
+## Live output
+
+Agents' long commands and servers run in a terminal of their bb thread, so
+their output is live (ADR 202612120650, live-output spec). bb records a
+command as the agent typed it, so a routed row's command is literally
+`bb undershell run -- <command>`, and its terminal is found by thread and
+title, not by an ID.
+
+```
+agent Bash call ──► PreToolUse hook: [ -z "$BB_THREAD_ID" ] || bb undershell hook --input-stdin … || true
+                      └─► server.ts `hook` ──► lib/live-commands.ts hookDecision: allow, or deny with
+                                                 "bb undershell run -- <command>" (LIVE-3, LIVE-4)
+agent runs that ──► server.ts `run` ──► lib/live-run.ts ──► bb.sdk.terminals.create (thread scope,
+                                                             title = command, `cd <cwd> && <command>`)
+                                         polls terminals.output until exited ──► rtk pipe -f / last 64 KB
+Commands page ──► hooks/useLiveTerminals.ts: terminals.list per thread of a running routed row,
+                  lib/live-output.ts linkTerminal (LIVE-12) ──► components/live-output.tsx LiveOutput
+Services page ──► a process's BB_TERMINAL_SESSION_ID ──► the same LiveOutput (LIVE-9)
+```
+
+- **The hook is a plugin CLI command.** bb's CLI reads one stdin line (up to
+  16 KiB) into a plugin command's option when it is passed as
+  `--<option>-stdin`, so the hook needs no script of its own to install or
+  keep in step with the plugin. The shell guard means it never calls bb outside
+  a bb thread, and `|| true` with stderr dropped means any failure (bb down,
+  input too long, plugin removed) exits 0 with nothing printed, which lets the
+  command run. The cost is a bb CLI round trip on every agent Bash call in a
+  bb thread: about 0.14 s measured on 2026-12-12 (bb 0.51), against about
+  0.03 s for a bare `node` script. If that proves too slow, a standalone script
+  is the fallback.
+- **`run` and `up` use the SDK's terminals**, not a `bb terminal run`
+  subprocess: the server entry may not have `bb` on its `PATH`. A plugin CLI
+  answers only when its handler returns, so `run` cannot print once its caller
+  is gone (LIVE-2): when `ctx.signal` aborts it stops reading and leaves the
+  terminal running.
+- **`up` writes the agent service record from the terminal's own shell**, at
+  `$HOME/.local/state/undershell/<environment>/<name>/services.json`, so the
+  record is on the host the server runs on.
+- **`setup` writes only through `lib/live-setup.ts`**: one `PreToolUse` group
+  of its own in each file, every other key kept, the file replaced whole.
+
+| File | Role |
+| --- | --- |
+| `lib/live-commands.ts` | Pure: the quick list (LIVE-4), the hook's decision and reason (LIVE-2, LIVE-3), the `run` command for a command and reading it back (LIVE-7), a terminal's title for a command. |
+| `lib/shell-words.ts` | Pure: reading and writing single shell words (CMD-5, LIVE-3, LIVE-7). |
+| `lib/live-run.ts` | `run`: the terminal, waiting, the rtk filter table and the 64 KB tail (LIVE-1, LIVE-2, LIVE-11). |
+| `lib/live-up.ts` | `up`: the reuse check and the terminal's start command with the record (LIVE-6). |
+| `lib/live-setup.ts` | `setup`: adding and removing the hook in each agent's settings (LIVE-5). |
+| `lib/terminal-text.ts` | Pure: a terminal's chunks decoded, escapes dropped, rewritten lines as they last read. |
+| `lib/live-output.ts` | Pure: linking a running row to its terminal (LIVE-12), running times (LIVE-8). |
+| `hooks/useLiveTerminals.ts`, `hooks/useTerminalOutput.ts` | The page reading thread terminals and a terminal's output while shown. |
+| `components/live-output.tsx` | The live view both drawers share, following the end unless scrolled up (LIVE-8, LIVE-9). |
+
