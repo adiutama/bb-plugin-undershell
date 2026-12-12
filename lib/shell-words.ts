@@ -19,11 +19,18 @@ export function doubleQuotedWord(word: string): string | null {
 
 /** Words the shell reads as written: no quoting, globbing or operators. */
 const PLAIN_WORDS = /^[\w./:=@%+,-]+(?: [\w./:=@%+,-]+)*$/;
+const PLAIN_WORD = /^[\w./:=@%+,-]+$/;
+
+const singleQuoted = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
 
 /** The command as shell words that give it back whole: as written when plain, else single-quoted. */
 export function shellArgument(command: string): string {
-  if (PLAIN_WORDS.test(command)) return command;
-  return `'${command.replaceAll("'", "'\\''")}'`;
+  return PLAIN_WORDS.test(command) ? command : singleQuoted(command);
+}
+
+/** The text as one shell word: as written when plain, else single-quoted. */
+export function shellWord(text: string): string {
+  return PLAIN_WORD.test(text) ? text : singleQuoted(text);
 }
 
 /** `'a'\''b'`, the way `shellArgument` quotes, reads back as one word; anything else as written. */

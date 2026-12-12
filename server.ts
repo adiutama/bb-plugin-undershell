@@ -10,6 +10,7 @@ import { Commands, type CommandsOptions } from "./lib/commands";
 import { commandsContract } from "./lib/commands-contract";
 import { hostContract } from "./lib/host-contract";
 import { hookDecision } from "./lib/live-commands";
+import { type RtkPipe, rtkPipe, runLive, type ShellRun, shellRun } from "./lib/live-run";
 import { setUpHooks } from "./lib/live-setup";
 import { Services, type ServicesOptions } from "./lib/services";
 import {
@@ -31,7 +32,17 @@ const environmentOption = {
 export interface LiveOptions {
   /** The home whose agent settings `setup` changes. */
   home?: string;
+  /** How often `run` reads its terminal's output while nothing new came, in ms. */
+  pollMs?: number;
+  /** `rtk pipe -f <filter>` (LIVE-11). */
+  rtk?: RtkPipe;
+  /** A shell of its own, for `run` outside a thread (LIVE-1). */
+  shell?: ShellRun;
 }
+
+/** LIVE-2: what `run --help` tells the agent before it waits. */
+const RUN_DESCRIPTION =
+  "Runs the command in a new terminal of the calling bb thread, so the user can watch it live: the thread's terminal titled with the command. Waits for it to end, prints its output (made compact by rtk for test runners and type checkers, else its last 64 KB), and exits with its exit code. If the wait is cut off (Ctrl-C, or a tool timeout), the command keeps running in that terminal: give the Bash tool a longer timeout for a long command. Outside a bb thread, it runs the command in its own shell. Quote a command with pipes, `&&` or redirects as one argument: bb undershell run -- 'npm test 2>&1 | tail -5'.";
 
 export default function plugin(bb: BbPluginApi) {
   return createPlugin(bb);
@@ -105,6 +116,29 @@ export async function createPlugin(
                 ? `${JSON.stringify(servicesJson(listing), null, 2)}\n`
                 : formatServicesText(listing, Date.now()),
             };
+          },
+        }),
+        run: cliCommand({
+          summary: "Run a command live in this thread's terminal, and wait for it",
+          description: RUN_DESCRIPTION,
+          passthrough: true,
+          async run(input, ctx) {
+            const command = input.passthrough.join(" ").trim();
+            if (!command) {
+              throw new PluginCliError("no command to run", {
+                code: "command_required",
+                hint: "Pass it after --: bb undershell run -- npm test",
+              });
+            }
+            return runLive(
+              { command, threadId: ctx.threadId, cwd: ctx.cwd, signal: ctx.signal },
+              {
+                terminals: bb.sdk.terminals,
+                rtk: liveOptions.rtk ?? rtkPipe,
+                shell: liveOptions.shell ?? shellRun,
+                pollMs: liveOptions.pollMs ?? 500,
+              },
+            );
           },
         }),
         setup: cliCommand({
