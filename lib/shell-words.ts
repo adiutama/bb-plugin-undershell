@@ -17,7 +17,8 @@ export function doubleQuotedWord(word: string): string | null {
   return quoted[1].replace(/\\([\\"`$])/g, "$1");
 }
 
-const SHELL_WRAP = /^(?:\/[\w.+-]+)*\/?(?:ba|z)?sh -lc (.+)$/s;
+/** `<shell> -lc <script>`, the shell named sh, bash or zsh, alone or as the last part of a path. */
+const SHELL_WRAP = /^(?:(?:\/[\w.+-]+)*\/)?(?:ba|z)?sh -lc (.+)$/s;
 
 /**
  * CMD-5, LIVE-3: `<shell> -lc '<command>'` or `"<command>"`, as Codex runs a

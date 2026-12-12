@@ -1289,6 +1289,54 @@ describe("live output: the hook", () => {
     }
   });
 
+  it("LIVE-3, LIVE-4: only sh, bash or zsh by name is read as Codex's <shell> -lc wrapper", async () => {
+    for (const command of [
+      "/bin/zsh -lc 'ls'",
+      "/bin/bash -lc 'ls'",
+      "/usr/local/bin/zsh -lc 'ls'",
+      "bash -lc 'ls'",
+      "sh -lc 'ls'",
+    ]) {
+      expect(isQuick(command), command).toBe(true);
+    }
+    // R11-W1: a program whose name only ends in sh is that program, not a shell.
+    for (const command of [
+      "/usr/bin/ssh -lc 'ls'",
+      "/tmp/evilsh -lc 'ls'",
+      "/x/fixture-wish -lc 'ls'",
+      "/tmp/sh/evilsh -lc 'ls'",
+    ]) {
+      expect(isQuick(command), command).toBe(false);
+      const reason = JSON.parse((await hook(command)).stdout ?? "").hookSpecificOutput
+        .permissionDecisionReason;
+      expect(reason, command).toContain(`Run this instead: ${runCommandFor(command)}\n`);
+    }
+    // Over the 4,000-character bound too.
+    const run = runCommandFor(`npm test ${"a ".repeat(3_000)}`);
+    expect(isQuick(`/bin/zsh -lc ${singleQuoted(run)}`)).toBe(true);
+    expect(isQuick(`/x/fixture-wish -lc ${singleQuoted(run)}`)).toBe(false);
+  });
+
+  it("LIVE-3, LIVE-4: a run longer than 4,000 characters that is not single-quoted is told to quote it", async () => {
+    const long = `npm test ${"a ".repeat(2_500)}`;
+    for (const command of [`bb undershell run -- ${long}`, `bb undershell run -- "${long}"`]) {
+      expect(isQuick(command)).toBe(false);
+      const reason: string = JSON.parse((await hook(command)).stdout ?? "").hookSpecificOutput
+        .permissionDecisionReason;
+      expect(reason).toMatch(/longer than 4,000 characters/);
+      expect(reason).toContain("bb undershell run -- '<command>'");
+      expect(reason).toMatch(/single-quoted as one word/);
+      expect(reason).not.toMatch(/run each bb undershell run call/i);
+      // LIVE-2 and LIVE-16 hold for this reason too.
+      expect(reason).toMatch(/keeps running/);
+      expect(reason).toMatch(/do not run it through bb undershell run/i);
+    }
+    // The single-quoted run with a part after it that isn't quick still gets the split reason.
+    const reason: string = JSON.parse((await hook(`${runCommandFor(long)}; npm test`)).stdout ?? "")
+      .hookSpecificOutput.permissionDecisionReason;
+    expect(reason).toMatch(/run each bb undershell run call as its own command/i);
+  });
+
   it("LIVE-3: never suggests a run that wraps a bb undershell run", async () => {
     for (const command of [
       "bb undershell run -- 'npm test'; npm run build",

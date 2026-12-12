@@ -195,7 +195,8 @@ the command to a terminal: never `tail -f`, `rg --pre` or `--hostname-bin`,
 A bare `git diff`, `show` or `log -p` stays quick
 even when your git config sets a diff or text-conversion helper, since that
 helper is your own configuration. A command longer than 4,000 characters is
-never quick. Quick commands may be piped or chained
+never quick, except the single-quoted `bb undershell run -- '…'` the hook
+suggests for it. Quick commands may be piped or chained
 together, and any part may write its output to a file with `>` or `>>`
 (`printf 'done\n' >> notes.txt`). The quick list also includes `cd`, so the
 folder it moves to is the one the agent's next command starts in; `export` and

@@ -43,7 +43,7 @@ nothing: decision 1 stands except as changed here.
    `%f`, `%F`, `%g`, `%G`) with flags, a width and a precision written as
    digits. When the format holds a numeric conversion, every operand must
    be a plain number. `%n` stores a count in a variable, zsh turns an escape
-   such as `%` into a `%` before it formats, and zsh reads a numeric
+   such as `\u0025` into a `%` before it formats, and zsh reads a numeric
    operand as arithmetic that may assign (`printf '%d' c=7`).
 4. **A command longer than 4,000 characters is never quick**, whatever it
    holds, and the check looks at the length before it reads anything else.
@@ -60,7 +60,10 @@ nothing: decision 1 stands except as changed here.
   `git log --format %H` (the value only after `=` is listed),
   `find . -quit`, `tail -z`, `printf '\a'` and a 5,000-character `echo`.
   Listing one later is a spec change to LIVE-4.
-- The check's cost is bounded by the length limit, so the hook decides well
-  within its timeout and never lets a command run because it took too long.
+- The length bound limits the quick check's own reading. Building the deny
+  reason still reads the whole command, in time linear in its length (about
+  a quarter of a second at 1 MB). A command much longer than that is past
+  what one argument may hold on macOS (1 MB) or Linux (128 KB), so the
+  agent's shell can't start it either.
 - Specs: LIVE-4 summarises each list; the full lists live in
   `lib/live-commands.ts`, each with a test.

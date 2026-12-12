@@ -940,10 +940,31 @@ const SPLIT_LINES: readonly string[] = [
   "Each runs in this thread's terminal titled with its command and returns the output and exit code when it ends.",
 ];
 
+/**
+ * LIVE-4: what the hook says for a command over the length bound that starts
+ * as a run but not as the single-quoted one it lets through.
+ */
+const QUOTE_LINES: readonly string[] = [
+  `Undershell runs long commands in a bb terminal, so the user can watch them live. A command longer than 4,000 characters runs as it is only as the run the hook suggests: ${RUN_PREFIX}'<command>', the command single-quoted as one word, with each ' inside it written as '\\''. Run this command again in that form.`,
+  "It runs in this thread's terminal titled with its command and returns the output and exit code when it ends.",
+];
+
+/** LIVE-4: the command is over the length bound and starts as a run, but not as the single-quoted one. */
+const unquotedLongRun = (command: string): boolean =>
+  command.length > QUICK_MAX &&
+  command.trimStart().startsWith(RUN_PREFIX) &&
+  afterSuggestedRun(command.trim()) === null;
+
+/** The lines that say what to run instead (LIVE-3, LIVE-4). */
+function insteadLines(command: string): readonly string[] {
+  if (unquotedLongRun(command)) return QUOTE_LINES;
+  return holdsRunCall(command) ? SPLIT_LINES : runLines(command);
+}
+
 /** What the hook tells the agent (LIVE-2, LIVE-3, LIVE-16). */
 function denyReason(command: string): string {
   return [
-    ...(holdsRunCall(command) ? SPLIT_LINES : runLines(command)),
+    ...insteadLines(command),
     "If your wait is cut off (a tool timeout), the command keeps running in that terminal; give the Bash tool a longer timeout for a long command.",
     "If another hook or a permission rule blocked this command, that block stands: do not run it through bb undershell run.",
   ].join("\n");
