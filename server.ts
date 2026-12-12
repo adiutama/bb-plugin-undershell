@@ -10,6 +10,7 @@ import { Commands, type CommandsOptions } from "./lib/commands";
 import { commandsContract } from "./lib/commands-contract";
 import { hostContract } from "./lib/host-contract";
 import { hookDecision, type PermissionModeOf } from "./lib/live-commands";
+import { guardDenial, type HookRunner, runHookCommand } from "./lib/live-guards";
 import { type RtkPipe, rtkPipe, runLive, type ShellRun, shellRun } from "./lib/live-run";
 import { setUpHooks } from "./lib/live-setup";
 import { SERVICE_NAME, UpServers } from "./lib/live-up";
@@ -31,7 +32,7 @@ const environmentOption = {
 
 /** What the live-output commands (ADR 202612120650) reach outside bb; tests replace them. */
 export interface LiveOptions {
-  /** The home whose agent settings `setup` changes. */
+  /** The home whose agent settings `setup` changes and `run` reads the other hooks from. */
   home?: string;
   /** How often `run` reads its terminal's output while nothing new came, in ms. */
   pollMs?: number;
@@ -39,6 +40,8 @@ export interface LiveOptions {
   rtk?: RtkPipe;
   /** A shell of its own, for `run` outside a thread (LIVE-1). */
   shell?: ShellRun;
+  /** Runs one of the user's other hooks for `run` (LIVE-15). */
+  runHook?: HookRunner;
 }
 
 /** LIVE-2: what `run --help` tells the agent before it waits. */
@@ -136,6 +139,14 @@ export async function createPlugin(
                 hint: "Pass it after --: bb undershell run -- npm test",
               });
             }
+            // LIVE-15: another of the user's guards may still deny it.
+            const denial = await guardDenial({
+              command,
+              cwd: ctx.cwd,
+              home: liveOptions.home ?? homedir(),
+              runHook: liveOptions.runHook ?? runHookCommand,
+            });
+            if (denial !== null) return { exitCode: 2, stderr: denial };
             return runLive(
               { command, threadId: ctx.threadId, cwd: ctx.cwd, signal: ctx.signal },
               {

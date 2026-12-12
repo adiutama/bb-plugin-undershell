@@ -1,6 +1,11 @@
 import { spawnSync } from "node:child_process";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { GUARD_TIMEOUT_MS, type HookRunner, runHookCommand } from "../lib/live-guards";
 import { AGENT_OUTPUT_MAX_BYTES, rtkFilterFor } from "../lib/live-run";
+import { HOOK_COMMAND } from "../lib/live-setup";
 import { terminalText } from "../lib/terminal-text";
 import type { LiveOptions } from "../server";
 import {
@@ -48,9 +53,25 @@ function terminalsFor(chunks: string[], exitCode: number | "never") {
   };
 }
 
+/** A home of the test's own, so `run` never reads the user's agent settings (LIVE-15). */
+let home: string;
+
+beforeEach(async () => {
+  home = await mkdtemp(join(tmpdir(), "undershell-run-"));
+});
+
+afterEach(async () => {
+  await rm(home, { recursive: true, force: true });
+});
+
+/** A guard hook that never runs: every test sets its own when it needs one. */
+const noHooks: HookRunner = async () => {
+  throw new Error("no hook should run");
+};
+
 async function runServer(terminals: ReturnType<typeof terminalsFor>, live: LiveOptions = {}) {
   const server = await startServer(servicesWorld(), servicesMachine(), {
-    live: { pollMs: 0, rtk: async () => null, ...live },
+    live: { pollMs: 0, rtk: async () => null, home, runHook: noHooks, ...live },
   });
   for (const [name, fn] of Object.entries(terminals)) {
     server.harness.sdk.stub(`terminals.${name}`, fn as any);
@@ -183,5 +204,135 @@ describe("live output: run", () => {
       "FAIL a\ndone\n",
     );
     expect(terminalText("\x1b]0;title\x07ok\x1b[?25h\n")).toBe("ok\n");
+  });
+});
+
+/** Writes a settings file with these PreToolUse groups. */
+async function hooksFile(path: string, groups: unknown[]) {
+  await mkdir(join(path, ".."), { recursive: true });
+  await writeFile(path, JSON.stringify({ model: "opus", hooks: { PreToolUse: groups } }));
+}
+
+const bashHook = (command: string, matcher = "Bash") => ({
+  matcher,
+  hooks: [{ type: "command", command }],
+});
+
+/** A hook runner that answers each hook by its command, and records what it was given. */
+function hookRunner(answers: Record<string, Awaited<ReturnType<HookRunner>>>) {
+  return vi.fn<HookRunner>(
+    async (hook) => answers[hook.command] ?? { exitCode: 0, stdout: "", stderr: "" },
+  );
+}
+
+describe("live output: run checks the user's other guards", () => {
+  it("LIVE-15: a Bash hook that exits 2 stops the command, with its reason, and exit code 2", async () => {
+    await hooksFile(join(home, ".claude", "settings.json"), [
+      bashHook("~/.claude/scripts/block-pattern-kill.sh"),
+    ]);
+    const runHook = hookRunner({
+      "~/.claude/scripts/block-pattern-kill.sh": {
+        exitCode: 2,
+        stdout: "",
+        stderr: "Kill by PID, not by pattern.\n",
+      },
+    });
+    const terminals = terminalsFor(["ok\n"], 0);
+    const server = await runServer(terminals, { runHook });
+    const result = await server.runCli(["run", "--", "pkill -f vite"], ctx);
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr).toContain("Kill by PID, not by pattern.");
+    expect(terminals.create).not.toHaveBeenCalled();
+    // Given the inner command as the agent's Bash tool input.
+    const [hook, timeoutMs] = runHook.mock.calls[0] ?? [];
+    expect(timeoutMs).toBe(GUARD_TIMEOUT_MS);
+    expect(GUARD_TIMEOUT_MS).toBe(5000);
+    expect(JSON.parse(hook?.input ?? "")).toMatchObject({
+      hook_event_name: "PreToolUse",
+      tool_name: "Bash",
+      tool_input: { command: "pkill -f vite" },
+      cwd: ctx.cwd,
+    });
+  });
+
+  it("LIVE-15: a hook in Codex's hooks.json that answers deny stops the command", async () => {
+    const deny = JSON.stringify({
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: "deny",
+        permissionDecisionReason: "No force pushes.",
+      },
+    });
+    await hooksFile(join(home, ".codex", "hooks.json"), [bashHook("sh guard.sh", "^Bash$")]);
+    const runHook = hookRunner({ "sh guard.sh": { exitCode: 0, stdout: deny, stderr: "" } });
+    const terminals = terminalsFor(["ok\n"], 0);
+    const server = await runServer(terminals, { runHook });
+    const result = await server.runCli(["run", "--", "git push -f"], ctx);
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr).toContain("No force pushes.");
+    expect(terminals.create).not.toHaveBeenCalled();
+  });
+
+  it("LIVE-15: reads the project's .claude/settings.json and settings.local.json", async () => {
+    const project = join(home, "work", "kai");
+    await hooksFile(join(project, ".claude", "settings.json"), [bashHook("sh project.sh")]);
+    await hooksFile(join(project, ".claude", "settings.local.json"), [bashHook("sh local.sh")]);
+    const runHook = hookRunner({ "sh local.sh": { exitCode: 2, stdout: "", stderr: "local" } });
+    const terminals = terminalsFor(["ok\n"], 0);
+    const server = await runServer(terminals, { runHook });
+    const cwd = join(project, "apps", "api");
+    const result = await server.runCli(["run", "--", "npm", "test"], { threadId: "thr_map", cwd });
+    expect(runHook.mock.calls.map(([hook]) => hook.command).sort()).toEqual([
+      "sh local.sh",
+      "sh project.sh",
+    ]);
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr).toContain("local");
+  });
+
+  it("LIVE-15: skips its own hook and hooks for other tools; a hook that allows, rewrites, fails or times out does not block", async () => {
+    await hooksFile(join(home, ".claude", "settings.json"), [
+      bashHook(HOOK_COMMAND),
+      bashHook("sh edits.sh", "Edit|Write"),
+      bashHook("sh allow.sh"),
+      bashHook("sh rewrite.sh"),
+      bashHook("sh broken.sh"),
+      bashHook("sh slow.sh", "*"),
+    ]);
+    const rewrite = JSON.stringify({
+      hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: { command: "echo hi" } },
+    });
+    const runHook = hookRunner({
+      "sh rewrite.sh": { exitCode: 0, stdout: rewrite, stderr: "" },
+      "sh broken.sh": { exitCode: 1, stdout: "", stderr: "oops" },
+      "sh slow.sh": null,
+    });
+    const terminals = terminalsFor(["ok\n"], 0);
+    const server = await runServer(terminals, { runHook });
+    const result = await server.runCli(["run", "--", "npm", "test"], ctx);
+    expect(runHook.mock.calls.map(([hook]) => hook.command).sort()).toEqual([
+      "sh allow.sh",
+      "sh broken.sh",
+      "sh rewrite.sh",
+      "sh slow.sh",
+    ]);
+    expect(result.exitCode).toBe(0);
+    expect(terminals.create.mock.calls[0]?.[0].title).toBe("npm test");
+  });
+
+  it("LIVE-15: a hook runs in a shell with the input on stdin, and one that runs too long is stopped", async () => {
+    const input = JSON.stringify({ tool_input: { command: "npm test" } });
+    const blocked = await runHookCommand(
+      { command: "cat; echo nope >&2; exit 2", input, cwd: home, projectDir: home },
+      GUARD_TIMEOUT_MS,
+    );
+    expect(blocked).toEqual({ exitCode: 2, stdout: input, stderr: "nope\n" });
+    const started = Date.now();
+    const slow = await runHookCommand(
+      { command: "sleep 10", input, cwd: home, projectDir: home },
+      100,
+    );
+    expect(slow).toBeNull();
+    expect(Date.now() - started).toBeLessThan(2000);
   });
 });
