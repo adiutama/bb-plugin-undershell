@@ -271,6 +271,11 @@ export function fakeSdk(w: World) {
       list: vi.fn(async ({ projectId }: { projectId?: string } = {}) =>
         w.environments.filter((e) => projectId === undefined || e.projectId === projectId),
       ),
+      get: vi.fn(async ({ environmentId }: { environmentId: string }) => {
+        const found = w.environments.find((e) => e.id === environmentId);
+        if (!found) throw Object.assign(new Error("Environment not found"), { status: 404 });
+        return found;
+      }),
     },
     projects: { list: vi.fn(async () => w.projects) },
     hosts: {

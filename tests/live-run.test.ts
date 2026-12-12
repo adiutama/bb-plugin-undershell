@@ -3,19 +3,23 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { GuardHost } from "../lib/live-guards";
 import {
   DISCOVERY_TIMEOUT_MS,
   GUARD_TIMEOUT_MS,
   guardDenial,
   type HookRunner,
+  readSettingsFile,
   runHookCommand,
 } from "../lib/live-guards";
 import { AGENT_OUTPUT_MAX_BYTES, rtkFilterFor } from "../lib/live-run";
 import { HOOK_COMMAND } from "../lib/live-setup";
 import { terminalText } from "../lib/terminal-text";
 import type { LiveOptions } from "../server";
+import { thread } from "./fixtures/fake-bb";
 import {
   disposeServers,
+  type ServerOptions,
   servicesMachine,
   servicesWorld,
   startServer,
@@ -75,9 +79,26 @@ const noHooks: HookRunner = async () => {
   throw new Error("no hook should run");
 };
 
-async function runServer(terminals: ReturnType<typeof terminalsFor>, live: LiveOptions = {}) {
-  const server = await startServer(servicesWorld(), servicesMachine(), {
-    live: { pollMs: 0, rtk: async () => null, home, runHook: noHooks, ...live },
+/** What a run test changes: the live options, and the hooks the thread's host (host_1) replays. */
+type RunOptions = LiveOptions & { runHook?: HookRunner };
+
+/** A host's guard replay (LIVE-15) over `home`, its hooks run by `runHook`. */
+const guardsIn = (home: string, runHook: HookRunner = noHooks): GuardHost => ({
+  home,
+  runHook,
+  readSettings: readSettingsFile,
+});
+
+async function runServer(
+  terminals: ReturnType<typeof terminalsFor>,
+  { runHook, ...live }: RunOptions = {},
+  w = servicesWorld(),
+  options: ServerOptions = {},
+) {
+  const server = await startServer(w, servicesMachine(), {
+    guards: { host_1: guardsIn(home, runHook) },
+    ...options,
+    live: { pollMs: 0, rtk: async () => null, home, ...live },
   });
   for (const [name, fn] of Object.entries(terminals)) {
     server.harness.sdk.stub(`terminals.${name}`, fn as any);
@@ -282,21 +303,19 @@ describe("live output: run checks the user's other guards", () => {
     expect(terminals.create).not.toHaveBeenCalled();
   });
 
-  it("LIVE-15: reads the project's .claude/settings.json and settings.local.json", async () => {
+  it("LIVE-15: reads only the user-level files, never a project's hook files", async () => {
     const project = join(home, "work", "kai");
     await hooksFile(join(project, ".claude", "settings.json"), [bashHook("sh project.sh")]);
     await hooksFile(join(project, ".claude", "settings.local.json"), [bashHook("sh local.sh")]);
-    const runHook = hookRunner({ "sh local.sh": { exitCode: 2, stdout: "", stderr: "local" } });
+    await hooksFile(join(project, ".codex", "hooks.json"), [bashHook("sh codex-project.sh")]);
+    await hooksFile(join(home, ".claude", "settings.json"), [bashHook("sh user.sh")]);
+    const runHook = hookRunner({});
     const terminals = terminalsFor(["ok\n"], 0);
     const server = await runServer(terminals, { runHook });
     const cwd = join(project, "apps", "api");
     const result = await server.runCli(["run", "--", "npm", "test"], { threadId: "thr_map", cwd });
-    expect(runHook.mock.calls.map(([hook]) => hook.command).sort()).toEqual([
-      "sh local.sh",
-      "sh project.sh",
-    ]);
-    expect(result.exitCode).toBe(2);
-    expect(result.stderr).toContain("local");
+    expect(runHook.mock.calls.map(([hook]) => hook.command)).toEqual(["sh user.sh"]);
+    expect(result.exitCode).toBe(0);
   });
 
   it("LIVE-15: skips its own hook and hooks for other tools; a hook that allows, rewrites, fails or times out does not block", async () => {
@@ -379,18 +398,71 @@ describe("live output: run checks the user's other guards", () => {
     }
   });
 
+  /** A world whose thread thr_remote runs in env_remote, on host_2. */
+  const remoteWorld = () => {
+    const w = servicesWorld();
+    w.threads.push(
+      thread({ id: "thr_remote", environmentId: "env_remote", permissionMode: "full" }),
+    );
+    return w;
+  };
+
+  it("LIVE-15: replays the hooks of the thread's environment's host, not the server's", async () => {
+    const remoteHome = await mkdtemp(join(tmpdir(), "undershell-remote-"));
+    try {
+      await hooksFile(join(home, ".claude", "settings.json"), [bashHook("sh server.sh")]);
+      await hooksFile(join(remoteHome, ".codex", "hooks.json"), [bashHook("sh remote.sh")]);
+      const serverHooks = hookRunner({
+        "sh server.sh": { exitCode: 2, stdout: "", stderr: "server" },
+      });
+      const remoteHooks = hookRunner({
+        "sh remote.sh": { exitCode: 2, stdout: "", stderr: "remote" },
+      });
+      const terminals = terminalsFor(["ok\n"], 0);
+      const server = await runServer(terminals, { runHook: serverHooks }, remoteWorld(), {
+        guards: { host_1: guardsIn(home, serverHooks), host_2: guardsIn(remoteHome, remoteHooks) },
+      });
+      const result = await server.runCli(["run", "--", "npm", "test"], {
+        threadId: "thr_remote",
+        cwd: "/home/me/repo",
+      });
+      expect(serverHooks).not.toHaveBeenCalled();
+      expect(remoteHooks.mock.calls.map(([hook]) => [hook.command, hook.cwd])).toEqual([
+        ["sh remote.sh", "/home/me/repo"],
+      ]);
+      expect(result.exitCode).toBe(2);
+      expect(result.stderr).toContain("remote");
+      expect(terminals.create).not.toHaveBeenCalled();
+    } finally {
+      await rm(remoteHome, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["offline", "hangs"] as const)(
+    "LIVE-15: when the thread's host is %s, the check does not block",
+    async (state) => {
+      const terminals = terminalsFor(["ok\n"], 0);
+      const server = await runServer(terminals, { guardCallTimeoutMs: 50 }, remoteWorld(), {
+        hosts: { host_2: state },
+      });
+      const result = await server.runCli(["run", "--", "npm", "test"], {
+        threadId: "thr_remote",
+        cwd: "/home/me/repo",
+      });
+      expect(result.exitCode).toBe(0);
+      expect(terminals.create).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("LIVE-15: a hook runs in a shell with the input on stdin, and one that runs too long is stopped", async () => {
     const input = JSON.stringify({ tool_input: { command: "npm test" } });
     const blocked = await runHookCommand(
-      { command: "cat; echo nope >&2; exit 2", input, cwd: home, projectDir: home },
+      { command: "cat; echo nope >&2; exit 2", input, cwd: home },
       GUARD_TIMEOUT_MS,
     );
     expect(blocked).toEqual({ exitCode: 2, stdout: input, stderr: "nope\n" });
     const started = Date.now();
-    const slow = await runHookCommand(
-      { command: "sleep 10", input, cwd: home, projectDir: home },
-      100,
-    );
+    const slow = await runHookCommand({ command: "sleep 10", input, cwd: home }, 100);
     expect(slow).toBeNull();
     expect(Date.now() - started).toBeLessThan(2000);
   });

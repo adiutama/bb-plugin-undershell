@@ -15,7 +15,7 @@ import {
   runsUnsandboxed,
   SANDBOXED,
 } from "./lib/live-commands";
-import { guardDenial, type HookRunner, readSettingsFile, runHookCommand } from "./lib/live-guards";
+import { threadGuardDenial } from "./lib/live-guard-call";
 import { NO_THREAD, type RtkPipe, rtkPipe, runLive } from "./lib/live-run";
 import { setUpHooks } from "./lib/live-setup";
 import { SERVICE_NAME, UpServers } from "./lib/live-up";
@@ -37,14 +37,14 @@ const environmentOption = {
 
 /** What the live-output commands (ADR 202612120650) reach outside bb; tests replace them. */
 export interface LiveOptions {
-  /** The home whose agent settings `setup` changes and `run` reads the other hooks from. */
+  /** The home whose agent settings `setup` changes. */
   home?: string;
   /** How often `run` reads its terminal's output while nothing new came, in ms. */
   pollMs?: number;
   /** `rtk pipe -f <filter>` (LIVE-11). */
   rtk?: RtkPipe;
-  /** Runs one of the user's other hooks for `run` (LIVE-15). */
-  runHook?: HookRunner;
+  /** How long `run` waits for the host's answer on the user's other hooks (LIVE-15). */
+  guardCallTimeoutMs?: number;
 }
 
 /** LIVE-2: what `run --help` tells the agent before it waits. */
@@ -62,12 +62,8 @@ export async function createPlugin(
   commandsOptions: CommandsOptions = {},
   liveOptions: LiveOptions = {},
 ) {
-  const services = new Services(
-    bb.sdk,
-    bb.hosts.experimental_client({ contract: hostContract }),
-    bb.hosts,
-    options,
-  );
+  const hostClient = bb.hosts.experimental_client({ contract: hostContract });
+  const services = new Services(bb.sdk, hostClient, bb.hosts, options);
   bb.onDispose(() => services.dispose());
   bb.rpc.register(servicesContract, {
     "services.list": () => services.list(),
@@ -148,14 +144,13 @@ export async function createPlugin(
             if (!(await runsUnsandboxed(ctx.threadId, permissionModeOf))) {
               return { exitCode: 2, stderr: SANDBOXED.run };
             }
-            // LIVE-15: another of the user's guards may still deny it.
-            const denial = await guardDenial({
-              command,
-              cwd: ctx.cwd,
-              home: liveOptions.home ?? homedir(),
-              runHook: liveOptions.runHook ?? runHookCommand,
-              readSettings: readSettingsFile,
-            });
+            // LIVE-15: another of the user's guards, on the thread's host, may still deny it.
+            const denial = await threadGuardDenial(
+              bb.sdk,
+              hostClient,
+              { threadId: ctx.threadId, command, cwd: ctx.cwd },
+              liveOptions.guardCallTimeoutMs,
+            );
             if (denial !== null) return { exitCode: 2, stderr: denial };
             return runLive(
               { command, threadId: ctx.threadId, cwd: ctx.cwd, signal: ctx.signal },

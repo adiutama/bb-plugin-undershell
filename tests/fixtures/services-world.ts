@@ -5,6 +5,7 @@
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { experimental_createHostEntryHarness } from "@get-bb/plugin-sdk/testing/host";
 import { createHostEntry } from "../../lib/host-entry";
+import { type GuardHost, readSettingsFile } from "../../lib/live-guards";
 import { createPlugin, type LiveOptions } from "../../server";
 import { fakeSdk, thread, type World, world } from "./fake-bb";
 import { agentEnv, type FakeFile, fakeHost, type Machine, machine } from "./fake-host";
@@ -245,7 +246,21 @@ export interface ServerOptions {
   scanTimeoutMs?: number;
   /** The live-output commands' home, terminals poll and `rtk` (ADR 202612120650). */
   live?: LiveOptions;
+  /**
+   * Each host's guard replay for `run` (LIVE-15), by id; a host not here reads
+   * a home that does not exist, so no hook of the user's ever runs.
+   */
+  guards?: Record<string, GuardHost>;
 }
+
+/** A host's guard replay with no hooks to find: its home does not exist. */
+export const NO_GUARDS: GuardHost = {
+  home: "/nonexistent/undershell-test-home",
+  runHook: async () => {
+    throw new Error("no hook should run");
+  },
+  readSettings: readSettingsFile,
+};
 
 /**
  * The plugin's server over `w`, with `m` as host_1 (where bb runs), as the
@@ -266,7 +281,9 @@ export async function startServer(w: World, m: Machine, options: ServerOptions =
       if (typeof state === "string") throw new Error(`unexpected state ${state}`);
       const fake = fakeHost(state);
       fakes.set(hostId, fake);
-      entry = experimental_createHostEntryHarness(createHostEntry(fake.host));
+      entry = experimental_createHostEntryHarness(
+        createHostEntry(fake.host, options.guards?.[hostId] ?? NO_GUARDS),
+      );
       entries.set(hostId, entry);
     }
     return entry;

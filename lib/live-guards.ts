@@ -1,11 +1,12 @@
 // The user's other guards, re-checked by `bb undershell run` (LIVE-15, ADR
-// 202612120936): the `PreToolUse` Bash hooks of Claude Code's user and project
-// settings and of Codex's hooks file, given the inner command as the agent's
-// Bash tool input. Only their verdict counts, never their rewrites.
+// 202612120936, 202612121011): the `PreToolUse` Bash hooks of the user-level
+// Claude Code settings and Codex hooks file, read and run by the host entry on
+// the host of the calling thread's environment, given the inner command as the
+// agent's Bash tool input. Only their verdict counts, never their rewrites.
 import { spawn } from "node:child_process";
 import { constants } from "node:fs";
-import { type FileHandle, open, stat } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { type FileHandle, open } from "node:fs/promises";
+import { join } from "node:path";
 import { HOOK_COMMAND } from "./live-setup";
 
 /** LIVE-15: how long one hook may take before it is stopped; it then does not block. */
@@ -22,7 +23,6 @@ export interface GuardHook {
   command: string;
   input: string;
   cwd: string | undefined;
-  projectDir: string | undefined;
 }
 
 /** How a hook ended; null when it could not start or ran out of time. */
@@ -30,13 +30,8 @@ export type HookRun = { exitCode: number | null; stdout: string; stderr: string 
 
 export type HookRunner = (hook: GuardHook, timeoutMs: number) => Promise<HookRun>;
 
-/** The settings files whose hooks count, by the folder they are in (LIVE-15). */
-const GUARD_FILES = [
-  { in: "home", file: ".claude/settings.json" },
-  { in: "project", file: ".claude/settings.json" },
-  { in: "project", file: ".claude/settings.local.json" },
-  { in: "home", file: ".codex/hooks.json" },
-] as const;
+/** LIVE-15: the user-level files whose hooks count, in the home; a project's are never read. */
+const GUARD_FILES = [".claude/settings.json", ".codex/hooks.json"] as const;
 
 type Json = Record<string, unknown>;
 
@@ -120,39 +115,9 @@ async function withinTime<T>(work: Promise<T>, ms: number, fallback: T): Promise
   }
 }
 
-const isFolder = (path: string) =>
-  stat(path).then(
-    (found) => found.isDirectory(),
-    () => false,
-  );
-
-/**
- * The project the folder is in, as Claude Code finds its settings: the
- * nearest folder up from it that has a `.claude` folder, short of the home
- * (whose `.claude` holds the user's settings); null when there is none.
- */
-async function projectOf(cwd: string | undefined, home: string): Promise<string | null> {
-  let folder = cwd;
-  while (folder && folder !== home && folder !== dirname(folder)) {
-    if (await isFolder(join(folder, ".claude"))) return folder;
-    folder = dirname(folder);
-  }
-  return null;
-}
-
 /** LIVE-15: every other Bash hook, in the order the files are listed, each once. */
-async function guardCommands(
-  home: string,
-  project: string | null,
-  read: SettingsReader,
-): Promise<string[]> {
-  const folders = { home, project } as const;
-  const configs = await Promise.all(
-    GUARD_FILES.map(({ in: base, file }) => {
-      const folder = folders[base];
-      return folder === null ? null : readJson(join(folder, file), read);
-    }),
-  );
+async function guardCommands(home: string, read: SettingsReader): Promise<string[]> {
+  const configs = await Promise.all(GUARD_FILES.map((file) => readJson(join(home, file), read)));
   return [...new Set(configs.flatMap(bashHookCommands))];
 }
 
@@ -186,21 +151,16 @@ function denialOf(run: HookRun): string | null {
   return run.exitCode === 0 ? jsonDenial(run.stdout) : null;
 }
 
-export interface GuardCheck {
-  command: string;
-  cwd: string | undefined;
+/** LIVE-15: where a host finds the user's hooks, and how it reads and runs them. */
+export interface GuardHost {
   home: string;
   runHook: HookRunner;
   readSettings: SettingsReader;
 }
 
-/** LIVE-15: the hooks to replay and the project they run for, found within DISCOVERY_TIMEOUT_MS; none past it. */
-async function discover(check: GuardCheck) {
-  const found = async () => {
-    const project = await projectOf(check.cwd, check.home);
-    return { project, commands: await guardCommands(check.home, project, check.readSettings) };
-  };
-  return withinTime(found(), DISCOVERY_TIMEOUT_MS, { project: null, commands: [] });
+export interface GuardCheck extends GuardHost {
+  command: string;
+  cwd: string | undefined;
 }
 
 /**
@@ -209,16 +169,15 @@ async function discover(check: GuardCheck) {
  * GUARD_TIMEOUT_MS; the first denial, in the files' order, counts.
  */
 export async function guardDenial(check: GuardCheck): Promise<string | null> {
-  const { project, commands } = await discover(check);
+  const commands = await withinTime(
+    guardCommands(check.home, check.readSettings),
+    DISCOVERY_TIMEOUT_MS,
+    [],
+  );
   const input = bashToolInput(check.command, check.cwd);
   const runs = await Promise.all(
     commands.map((command) =>
-      check
-        .runHook(
-          { command, input, cwd: check.cwd, projectDir: project ?? check.cwd },
-          GUARD_TIMEOUT_MS,
-        )
-        .catch(() => null),
+      check.runHook({ command, input, cwd: check.cwd }, GUARD_TIMEOUT_MS).catch(() => null),
     ),
   );
   const denied = runs.findIndex((run) => denialOf(run) !== null);
@@ -232,7 +191,7 @@ export const runHookCommand: HookRunner = (hook, timeoutMs) =>
     const child = spawn("sh", ["-c", hook.command], {
       cwd: hook.cwd,
       detached: true,
-      env: { ...process.env, CLAUDE_PROJECT_DIR: hook.projectDir ?? hook.cwd ?? "" },
+      env: { ...process.env, CLAUDE_PROJECT_DIR: hook.cwd ?? "" },
       stdio: ["pipe", "pipe", "pipe"],
     });
     let stdout = "";
