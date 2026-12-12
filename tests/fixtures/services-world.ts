@@ -55,7 +55,14 @@ export function servicesWorld(overrides: Partial<World> = {}): World {
         status: "ready",
       },
     ],
-    threads: [thread({ id: "thr_map", title: "Map all page URLs", environmentId: "env_wt" })],
+    threads: [
+      thread({
+        id: "thr_map",
+        title: "Map all page URLs",
+        environmentId: "env_wt",
+        permissionMode: "full",
+      }),
+    ],
     ...overrides,
   });
 }

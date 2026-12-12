@@ -16,6 +16,8 @@ export interface FakeThread {
   updatedAt?: number;
   visibility?: "visible" | "hidden";
   deletedAt?: number | null;
+  /** bb's `executionOptions.permissionMode`; unknown (no options) unless set (LIVE-14). */
+  permissionMode?: "full" | "auto" | "accept-edits";
 }
 
 /** A thread event as `threads.events.list` returns it. */
@@ -209,6 +211,18 @@ export function fakeSdk(w: World) {
         const found = w.threads.find((t) => t.id === threadId);
         if (!found) throw Object.assign(new Error("Thread not found"), { status: 404 });
         return listedThread(w, found);
+      }),
+      defaultExecutionOptions: vi.fn(async ({ threadId }: { threadId: string }) => {
+        const found = w.threads.find((t) => t.id === threadId);
+        if (!found) throw Object.assign(new Error("Thread not found"), { status: 404 });
+        if (!found.permissionMode) return null;
+        return {
+          model: "claude-opus-5-5",
+          permissionMode: found.permissionMode,
+          reasoningLevel: "high",
+          serviceTier: "default",
+          source: "client/turn/requested",
+        };
       }),
     },
     terminals: {

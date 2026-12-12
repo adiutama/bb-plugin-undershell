@@ -9,7 +9,7 @@ import { type BbPluginApi, cliCommand, defineCli, PluginCliError } from "@get-bb
 import { Commands, type CommandsOptions } from "./lib/commands";
 import { commandsContract } from "./lib/commands-contract";
 import { hostContract } from "./lib/host-contract";
-import { hookDecision } from "./lib/live-commands";
+import { hookDecision, type PermissionModeOf } from "./lib/live-commands";
 import { type RtkPipe, rtkPipe, runLive, type ShellRun, shellRun } from "./lib/live-run";
 import { setUpHooks } from "./lib/live-setup";
 import { SERVICE_NAME, UpServers } from "./lib/live-up";
@@ -86,6 +86,8 @@ export async function createPlugin(
   });
 
   const upServers = new UpServers(bb.sdk.terminals);
+  const permissionModeOf: PermissionModeOf = async (threadId) =>
+    (await bb.sdk.threads.defaultExecutionOptions({ threadId }))?.permissionMode ?? null;
 
   bb.cli.register(
     defineCli({
@@ -192,7 +194,7 @@ export async function createPlugin(
         setup: cliCommand({
           summary: "Install the hook that runs agents' long commands live in bb terminals",
           description:
-            "Adds a PreToolUse Bash hook to ~/.claude/settings.json and ~/.codex/hooks.json, keeping everything else in them. In a bb thread, the hook sends each Bash command that is not quick (ls, cat, grep, git status, …) to `bb undershell run`, so it runs in the thread's terminal. Outside bb it does nothing. Running it again changes nothing.",
+            "Adds a PreToolUse Bash hook to ~/.claude/settings.json and ~/.codex/hooks.json, keeping everything else in them. In a bb thread running in Full Access, the hook sends each Bash command that is not quick (ls, cat, grep, git status, …) to `bb undershell run`, so it runs in the thread's terminal; in a sandboxed thread it lets commands run in the sandbox. Outside bb it does nothing. Running it again changes nothing.",
           options: {
             "dry-run": { type: "boolean", description: "Print the change without writing it" },
             remove: { type: "boolean", description: "Take the hook out" },
@@ -209,14 +211,18 @@ export async function createPlugin(
         hook: cliCommand({
           summary: "The PreToolUse hook `setup` installs: send long Bash commands to `run`",
           description:
-            "Reads a Claude Code or Codex PreToolUse hook input (pass it with --input-stdin). In a bb thread, a Bash command that is not on the quick list is denied with the exact `bb undershell run -- <command>` to run instead; anything else, or any error, lets the command run unchanged.",
+            "Reads a Claude Code or Codex PreToolUse hook input (pass it with --input-stdin). In a bb thread running in Full Access (unsandboxed), a Bash command that is not on the quick list is denied with the exact `bb undershell run -- <command>` to run instead; anything else, or any error, lets the command run unchanged.",
           options: {
             input: { type: "string", description: "The hook's input JSON", placeholder: "json" },
           },
-          run(input, ctx) {
+          async run(input, ctx) {
             // LIVE-3: fail open; whatever goes wrong lets the command run.
             try {
-              const denial = hookDecision(input.options.input ?? "", ctx.threadId);
+              const denial = await hookDecision(
+                input.options.input ?? "",
+                ctx.threadId,
+                permissionModeOf,
+              );
               return { exitCode: 0, stdout: denial ? `${JSON.stringify(denial)}\n` : "" };
             } catch {
               return { exitCode: 0 };

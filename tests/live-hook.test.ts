@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { isQuick, runCommandFor } from "../lib/live-commands";
+import type { FakeThread } from "./fixtures/fake-bb";
 import {
   disposeServers,
   servicesMachine,
@@ -21,8 +22,14 @@ const hookInput = (command: unknown) =>
     cwd: "/Users/me/kai",
   });
 
-async function hook(command: unknown, threadId: string | null = "thr_map") {
-  const server = await startServer(servicesWorld(), servicesMachine());
+async function hook(
+  command: unknown,
+  threadId: string | null = "thr_map",
+  permissionMode: FakeThread["permissionMode"] | null = "full",
+) {
+  const w = servicesWorld();
+  for (const t of w.threads) t.permissionMode = permissionMode ?? undefined;
+  const server = await startServer(w, servicesMachine());
   return server.runCli(["hook", "--input", hookInput(command)], threadId ? { threadId } : {});
 }
 
@@ -150,6 +157,31 @@ describe("live output: the hook", () => {
     ["a command that is not a string", 42, "thr_map"],
   ])("LIVE-3: lets %s run unchanged", async (_name, command, threadId) => {
     const result = await hook(command, threadId);
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout ?? "").toBe("");
+  });
+
+  it.each([
+    ["Accept Edits", "accept-edits"],
+    ["Approve for me", "auto"],
+    ["unknown", null],
+  ] as const)(
+    "LIVE-14: lets a long command run where the agent runs it when the thread's mode is %s",
+    async (_name, mode) => {
+      const result = await hook("npm test", "thr_map", mode);
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout ?? "").toBe("");
+    },
+  );
+
+  it("LIVE-14: lets the command run when bb cannot say the thread's mode", async () => {
+    const server = await startServer(servicesWorld(), servicesMachine());
+    server.harness.sdk.stub("threads.defaultExecutionOptions", (async () => {
+      throw Object.assign(new Error("boom"), { status: 500 });
+    }) as any);
+    const result = await server.runCli(["hook", "--input", hookInput("npm test")], {
+      threadId: "thr_map",
+    });
     expect(result.exitCode).toBe(0);
     expect(result.stdout ?? "").toBe("");
   });

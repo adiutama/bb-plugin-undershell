@@ -175,23 +175,38 @@ function commandIn(input: string): string | null {
 }
 
 /**
- * LIVE-3: whether the command is left to run as it is. A part that goes
- * through `bb undershell` is quick by its first word (LIVE-4), so it lets
- * only itself run, never the parts around it.
+ * LIVE-3: whether the command is left to run as it is: when it is quick. A
+ * part that goes through `bb undershell` is quick by its first word (LIVE-4),
+ * so it lets only itself run, never the parts around it.
  */
-function letsRun(command: string | null, threadId: string | undefined): boolean {
-  if (!threadId || command === null) return true;
-  return isQuick(command);
+const letsRun = (command: string): boolean => isQuick(command);
+
+/** LIVE-14: reads the calling thread's `executionOptions.permissionMode`; null when bb has none. */
+export type PermissionModeOf = (threadId: string) => Promise<string | null>;
+
+/** LIVE-14: the only mode whose agent shell runs unsandboxed, so the only one a command is redirected in. */
+const UNSANDBOXED_MODE = "full";
+
+/** LIVE-14: the thread runs unsandboxed; false when its mode is anything else or can't be read. */
+async function runsUnsandboxed(threadId: string, modeOf: PermissionModeOf): Promise<boolean> {
+  const mode = await modeOf(threadId).catch(() => null);
+  return mode === UNSANDBOXED_MODE;
 }
 
 /**
- * LIVE-3: the hook's answer to a `PreToolUse` Bash call, the same for Claude
- * Code and Codex: a denial that gives the `run` command, or null to let the
- * command run unchanged. It never rewrites.
+ * LIVE-3, LIVE-14: the hook's answer to a `PreToolUse` Bash call, the same
+ * for Claude Code and Codex: a denial that gives the `run` command, or null to
+ * let the command run unchanged. It never rewrites, and it redirects only in a
+ * thread whose shell is unsandboxed, so a sandboxed command stays sandboxed.
  */
-export function hookDecision(input: string, threadId: string | undefined): HookDenial | null {
+export async function hookDecision(
+  input: string,
+  threadId: string | undefined,
+  modeOf: PermissionModeOf,
+): Promise<HookDenial | null> {
   const command = commandIn(input);
-  if (command === null || letsRun(command, threadId)) return null;
+  if (!threadId || command === null || letsRun(command)) return null;
+  if (!(await runsUnsandboxed(threadId, modeOf))) return null;
   return {
     hookSpecificOutput: {
       hookEventName: "PreToolUse",
