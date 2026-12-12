@@ -47,7 +47,20 @@ export const request = (seq: number, createdAt: number): FakeEvent => ({
   seq,
   createdAt,
   type: "client/turn/requested",
-  data: { requestId: `req-${seq}`, input: [{ type: "text", text: "do it" }] },
+  data: { requestId: `req-${seq}`, initiator: "user", input: [{ type: "text", text: "do it" }] },
+});
+
+/** A notice bb sends as `req-<seq>`, such as a child thread finishing; bb shows it as no message. */
+export const notice = (seq: number, createdAt: number): FakeEvent => ({
+  seq,
+  createdAt,
+  type: "client/turn/requested",
+  data: {
+    requestId: `req-${seq}`,
+    initiator: "system",
+    systemMessageKind: "child-completed",
+    input: [{ type: "text", text: "[bb system]\n\n@thread:thr_child completed" }],
+  },
 });
 
 /** bb starts turn `turnId`; turn and item events after it are scoped to it. */
@@ -73,9 +86,14 @@ export const accepted = (
   data: { clientRequestId: `req-${requestSeq}` },
 });
 
-/** A request that starts turn `t<seq>`: the request, the turn's start and its acceptance, at `seq` to `seq + 2`. */
-export const turn = (seq: number, createdAt: number, turnId = `t${seq}`): FakeEvent[] => [
-  request(seq, createdAt),
+/** A request (or `notice`) that starts turn `t<seq>`: it, the turn's start and its acceptance, at `seq` to `seq + 2`. */
+export const turn = (
+  seq: number,
+  createdAt: number,
+  turnId = `t${seq}`,
+  first = request,
+): FakeEvent[] => [
+  first(seq, createdAt),
   turnStarted(seq + 1, createdAt, turnId),
   accepted(seq + 2, createdAt, turnId, seq),
 ];

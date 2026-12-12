@@ -26,6 +26,7 @@ import {
   commandOutcome,
   foldEvents,
   NO_TURNS,
+  type PendingRequest,
   type RawEvent,
   type SlimEvent,
   slimEvent,
@@ -91,9 +92,10 @@ export const MIGRATIONS = [
   // another message's seq. The tables only cache bb's events: empty them and
   // reset every thread's cursor, so each thread is read again once.
   "DELETE FROM command_rows; DELETE FROM command_threads",
-  // CMD-6, CMD-7: a steer moved the link and ended the turn. A row keeps its
-  // turn, a thread its newest turn and the requests not yet accepted. Emptied,
-  // so each thread is read again once.
+  // CMD-6, CMD-7: a steer moved the link and ended the turn, and a turn a
+  // system notice started linked to a request bb shows as no message. A row
+  // keeps its turn, a thread its newest turn and the requests not yet
+  // accepted. Emptied, so each thread is read again once.
   `DELETE FROM command_rows;
   ALTER TABLE command_rows ADD COLUMN turn_id TEXT;
   DROP TABLE command_threads;
@@ -107,6 +109,8 @@ export const MIGRATIONS = [
     turn_id TEXT,
     turn_opened INTEGER NOT NULL,
     turn_request_seq INTEGER,
+    turn_system INTEGER NOT NULL,
+    turn_reply_seq INTEGER,
     pending_requests TEXT NOT NULL,
     read_updated_at INTEGER NOT NULL
   )`,
@@ -185,6 +189,8 @@ interface StoredState {
   turn_id: string | null;
   turn_opened: number;
   turn_request_seq: number | null;
+  turn_system: number;
+  turn_reply_seq: number | null;
   pending_requests: string;
   read_updated_at: number;
 }
@@ -242,6 +248,8 @@ function stateOf(row: StoredState): ThreadState {
       turnId: row.turn_id,
       opened: row.turn_opened === 1,
       requestSeq: row.turn_request_seq,
+      system: row.turn_system === 1,
+      replySeq: row.turn_reply_seq,
       pending: pendingOf(row.pending_requests),
     },
     readUpdatedAt: row.read_updated_at,
@@ -249,18 +257,24 @@ function stateOf(row: StoredState): ThreadState {
 }
 
 /** The stored requests not yet accepted; none when the text is not what the index wrote. */
-function pendingOf(text: string): Record<string, number> {
+function pendingOf(text: string): Record<string, PendingRequest> {
   try {
     const parsed: unknown = JSON.parse(text);
     if (typeof parsed !== "object" || parsed === null) return {};
     return Object.fromEntries(
-      Object.entries(parsed).filter(
-        (entry): entry is [string, number] => typeof entry[1] === "number",
+      Object.entries(parsed).filter((entry): entry is [string, PendingRequest] =>
+        isPendingRequest(entry[1]),
       ),
     );
   } catch {
     return {};
   }
+}
+
+function isPendingRequest(value: unknown): value is PendingRequest {
+  if (typeof value !== "object" || value === null) return false;
+  const { seq, system } = value as Record<string, unknown>;
+  return typeof seq === "number" && typeof system === "boolean";
 }
 
 /** What one read of a thread found: events oldest first, and how far back it got. */
@@ -868,6 +882,7 @@ export class Commands {
     const records = [...new Map([...olderFold.records, ...newerFold.records]).values()];
     const state = nextState(before, read, newerFold, olderFold, updatedAt);
     const newTurn = before !== undefined && state.turns.turnId !== before.turns.turnId;
+    const relinked = new Map([...olderFold.relinked, ...newerFold.relinked]);
     const upsert = db.prepare(
       `INSERT OR REPLACE INTO command_rows (thread_id, item_id, created_at, started_seq,
         started_at, completed_seq, completed_at, command, cwd, status, approval_status,
@@ -876,13 +891,24 @@ export class Commands {
     );
     const saveState = db.prepare(
       `INSERT OR REPLACE INTO command_threads (thread_id, newest_seq, oldest_seq, reached_at,
-        complete, last_message_seq, turn_id, turn_opened, turn_request_seq, pending_requests,
-        read_updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        complete, last_message_seq, turn_id, turn_opened, turn_request_seq, turn_system,
+        turn_reply_seq, pending_requests, read_updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    const turnRows = db.prepare(
+      "SELECT item_id FROM command_rows WHERE thread_id = ? AND turn_id = ?",
+    );
+    const relink = db.prepare(
+      "UPDATE command_rows SET message_seq = ?, rev = ? WHERE thread_id = ? AND item_id = ?",
     );
     db.transaction(() => {
       // A new turn ends the old turn's unfinished commands (CMD-7): send them again.
       if (newTurn) this.touchRows(threadId, "unfinished");
+      // A later reply moves the link of the turn's rows read before (CMD-6).
+      for (const [turnId, link] of relinked) {
+        const ids = turnRows.all(threadId, turnId) as { item_id: string }[];
+        for (const { item_id } of ids) relink.run(link, ++this.rev, threadId, item_id);
+      }
       for (const r of records) {
         upsert.run(
           threadId,
@@ -914,6 +940,8 @@ export class Commands {
         state.turns.turnId,
         state.turns.opened ? 1 : 0,
         state.turns.requestSeq,
+        state.turns.system ? 1 : 0,
+        state.turns.replySeq,
         JSON.stringify(state.turns.pending),
         state.readUpdatedAt,
       );
