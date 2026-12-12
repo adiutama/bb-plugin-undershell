@@ -50,8 +50,8 @@ function separatorAt(command: string, at: number): string | null {
   return SEPARATOR.exec(command)?.[0] ?? null;
 }
 
-/** Command substitution runs a command inside a word, out of the quick list's sight. */
-const SUBSTITUTION = /\$\(|`/;
+/** Command and process substitution run a command inside a word, out of the quick list's sight. */
+const SUBSTITUTION = /\$\(|`|[<>]\(/;
 
 const QUOTES: Readonly<Record<string, string>> = { "'": "'", '"': '"' };
 

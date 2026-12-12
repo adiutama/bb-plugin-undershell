@@ -74,6 +74,8 @@ describe("live output: the quick list", () => {
     "ls & npm test",
     "echo $(npm test)",
     "echo `npm test`",
+    "cat <(npm test)",
+    "echo hi > >(npm test)",
     "",
   ])("LIVE-4: %s is not quick", (command) => {
     expect(isQuick(command)).toBe(false);
