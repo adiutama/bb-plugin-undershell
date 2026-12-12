@@ -457,14 +457,17 @@ describe("commands page", () => {
       [commandThread({ id: "thr_1" })],
       [commandRow({ itemId: "c1", createdAt: NOW - MIN, truncated: true, durationMs: null })],
     );
+    // As bb records it: the head, bb's marker, the tail; `truncatedAt` is when bb drops the rest.
+    const marker =
+      "\n\n[... output truncated by retention policy; showing beginning and end ...]\n\n";
     fake.outputs.set("thr_1/c1", {
       outcome: "output",
-      text: "HEAD-PART\nTAIL-PART",
+      text: `HEAD-PART\n${marker}TAIL-PART`,
       truncation: {
         originalLength: 5020,
         retainedHeadLength: 10,
         retainedTailLength: 9,
-        truncatedAt: 10,
+        truncatedAt: NOW + 7 * DAY,
       },
     });
     await mountCommands(fake);
