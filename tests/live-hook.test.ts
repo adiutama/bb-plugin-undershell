@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
-import { isQuick, runCommandFor } from "../lib/live-commands";
+import { hookDecision, isQuick, runCommandFor } from "../lib/live-commands";
 import { shellWord } from "../lib/shell-words";
 import type { FakeThread } from "./fixtures/fake-bb";
 import {
@@ -293,6 +293,27 @@ describe("live output: the quick list", () => {
     "",
   ])("LIVE-4: %s is not quick", (command) => {
     expect(isQuick(command)).toBe(false);
+  });
+
+  it("LIVE-3, LIVE-4: a very long command is read to the end, never through the error path that lets it run", async () => {
+    const lists = `git branch ${"-l ".repeat(12_000)}`;
+    const longLine = `echo ${"a".repeat(100_000)}`;
+    const modeOf = async () => "full";
+    const decide = (command: string) => hookDecision(hookInput(command), "thr_map", modeOf);
+    expect(isQuick(lists)).toBe(true);
+    expect(isQuick(`${lists}; npm test`)).toBe(false);
+    expect(isQuick(longLine)).toBe(true);
+    expect(isQuick(`npm test ${"a ".repeat(50_000)}`)).toBe(false);
+    expect(await decide(lists)).toBeNull();
+    expect(await decide(longLine)).toBeNull();
+    for (const command of [
+      `${lists}; npm test`,
+      `${longLine}; npm test`,
+      `bb >|f undershell run -- 'x'; npm test ${"a ".repeat(50_000)}`,
+    ]) {
+      const denial = await decide(command);
+      expect(denial?.hookSpecificOutput.permissionDecision).toBe("deny");
+    }
   });
 
   it("LIVE-4: a pipe, ; or && inside quotes does not split the command", () => {

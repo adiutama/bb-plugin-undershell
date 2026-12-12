@@ -83,12 +83,17 @@ function branchWord(arg: string): BranchWord {
   return arg.startsWith("-") ? "other" : "pattern";
 }
 
-/** `git branch`'s words from `at` on, each read as git does; the value a listing option takes is no word of its own. */
-function branchWords(args: readonly string[], at = 0): BranchWord[] {
-  const arg = args[at];
-  if (arg === undefined) return [];
-  const next = BRANCH_TAKES_VALUE.has(arg) ? at + 2 : at + 1;
-  return [branchWord(arg), ...branchWords(args, next)];
+/**
+ * `git branch`'s words, each read as git does; the value a listing option
+ * takes is no word of its own. A loop, not a call per word, so no command is
+ * long enough to make the hook fail, which would let it run (LIVE-3).
+ */
+function branchWords(args: readonly string[]): BranchWord[] {
+  const words: BranchWord[] = [];
+  for (let at = 0; at < args.length; at += BRANCH_TAKES_VALUE.has(args[at] ?? "") ? 2 : 1) {
+    words.push(branchWord(args[at] ?? ""));
+  }
+  return words;
 }
 
 /** LIVE-4: `git branch` only lists: every option is a listing one, and a pattern comes only with one that makes it list. */
