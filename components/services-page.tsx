@@ -20,6 +20,7 @@ import {
 import { toast } from "sonner";
 import { CopyButton, copy } from "@/components/copy";
 import { ConfirmDialog } from "@/components/dialogs";
+import { DrawerGrip, useDrawerSize } from "@/components/drawer-grip";
 import { EmptyPane } from "@/components/empty-pane";
 import { LiveOutput } from "@/components/live-output";
 import { OpenTerminalButton } from "@/components/open-terminal";
@@ -1031,6 +1032,7 @@ function LogDrawer({
   const scroller = useRef<HTMLPreElement>(null);
   const atEnd = useRef(true);
   const [wrap, setWrap] = useWrapPreference();
+  const size = useDrawerSize();
   const text = log.kind === "log" ? log.text : "";
   // biome-ignore lint/correctness/useExhaustiveDependencies: follows each new text.
   useLayoutEffect(() => {
@@ -1047,8 +1049,13 @@ function LogDrawer({
   return (
     <section
       aria-label="Log"
-      className="flex h-[42%] min-h-[180px] shrink-0 flex-col border-t border-foreground/8 bg-background"
+      style={size.style}
+      className={cn(
+        "flex shrink-0 flex-col border-t border-foreground/8 bg-background",
+        size.className,
+      )}
     >
+      <DrawerGrip />
       <div
         data-drawer-header=""
         className="flex min-h-12 shrink-0 flex-wrap items-center gap-x-3.5 gap-y-1 py-2 pl-5 pr-2.5"

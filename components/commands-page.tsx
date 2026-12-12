@@ -18,7 +18,9 @@ import {
   useSyncExternalStore,
 } from "react";
 import { toast } from "sonner";
-import { CopyButton, copy } from "@/components/copy";
+import { CommandLine } from "@/components/command-line";
+import { copy } from "@/components/copy";
+import { DrawerGrip, useDrawerSize } from "@/components/drawer-grip";
 import { LiveOutput, RunningTime } from "@/components/live-output";
 import { LivePill } from "@/components/live-pill";
 import { OpenTerminalButton } from "@/components/open-terminal";
@@ -923,6 +925,7 @@ function CommandDrawer({
 }) {
   const recorded = output.outcome === "output" ? output : null;
   const [wrap, setWrap] = useWrapPreference();
+  const size = useDrawerSize();
   const when = [
     formatTime(row.createdAt, now),
     ...(row.durationMs === null ? [] : [formatDuration(row.durationMs)]),
@@ -930,8 +933,13 @@ function CommandDrawer({
   return (
     <section
       aria-label="Output"
-      className="flex h-[42%] min-h-[180px] shrink-0 flex-col border-t border-foreground/8 bg-background"
+      style={size.style}
+      className={cn(
+        "flex shrink-0 flex-col border-t border-foreground/8 bg-background",
+        size.className,
+      )}
     >
+      <DrawerGrip />
       <div
         data-drawer-header=""
         className="flex min-h-12 shrink-0 flex-wrap items-center gap-x-3.5 gap-y-1 py-2 pl-5 pr-2.5"
@@ -998,22 +1006,8 @@ function CommandDrawer({
           </Button>
         </span>
       </div>
-      {/* CMD-13: the exact command, whole, wrapped, selectable, to copy. */}
-      <div className="flex shrink-0 items-start gap-2 pb-2 pl-5 pr-2.5">
-        <span
-          aria-hidden="true"
-          className={cn("select-none font-mono text-[12px] leading-[1.55]", SUBTLE)}
-        >
-          $
-        </span>
-        <code
-          data-command=""
-          className="max-h-[30vh] min-w-0 flex-1 cursor-text select-text overflow-y-auto whitespace-pre-wrap break-all font-mono text-[12px] leading-[1.55] text-foreground/[0.88]"
-        >
-          {row.command}
-        </code>
-        <CopyButton label="Copy command" onCopy={() => copy(row.command, "the command")} />
-      </div>
+      {/* CMD-13: the exact command, on one line, to expand, read and copy. */}
+      <CommandLine key={rowKey(row)} command={row.command} />
       {live ? (
         <LiveOutput terminalId={live.id} active={visible} wrap={wrap} />
       ) : (

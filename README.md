@@ -56,11 +56,14 @@ and MCP calls are not listed.
   the environment or the project.
 - Click a row (or press Enter on it; ↑ and ↓ move between rows) to open a
   drawer with the exit code, the time and how long it took, `project ›
-  environment`, the folder, the exact command to select or copy, and the output
+  environment`, the folder, the exact command on one line (point at it to read
+  it whole, **›** to show it whole and wrapped, or copy it), and the output
   bb recorded, read when you open it. Where bb cut a long output, the drawer
   says so at the cut, and **Copy recorded output** copies what was kept.
   **Open in thread** follows the same link as the thread cell. Esc or **×**
-  closes it.
+  closes it. Drag the drawer's top edge (or focus it and press ↑ or ↓) to
+  make it taller or shorter; double-click it to reset. Both views share the
+  height, and it is remembered.
 - The first load reads the last 7 days, newest threads first, and shows rows as
   they come; the line above the table says how far it got ("Checking more
   threads… (412/1,316)"). A thread that couldn't be read is counted there, with

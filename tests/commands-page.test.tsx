@@ -267,6 +267,80 @@ describe("commands page", () => {
     expect(slot.inspection.experimental_clipboardWrites).toEqual([{ text: long }]);
   });
 
+  it("CMD-13: the drawer shows the command on one line, cut with an ellipsis; the expander shows it whole, wrapped, while the drawer shows that row", async () => {
+    const long = `node scripts/build.mjs --target ${"x".repeat(200)}`;
+    const fake = new FakeCommands(
+      [commandThread({ id: "thr_1" })],
+      [
+        commandRow({ itemId: "c1", createdAt: NOW - MIN, command: long }),
+        commandRow({ itemId: "c2", createdAt: NOW - 2 * MIN, command: "pwd" }),
+      ],
+    );
+    const { slot } = await mountCommands(fake);
+    fireEvent.click(row("c1"));
+    await advance(5);
+    const command = () => drawer().querySelector<HTMLElement>("[data-command]")!;
+    const expander = () => within(drawer()).getByRole("button", { name: "Show the whole command" });
+    expect(command()).toHaveTextContent(long);
+    expect(command()).toHaveClass("truncate");
+    expect(command()).toHaveClass("select-text");
+    expect(command()).toHaveAttribute("title", long);
+    expect(expander()).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(expander());
+    expect(expander()).toHaveAttribute("aria-expanded", "true");
+    expect(command()).not.toHaveClass("truncate");
+    expect(command()).toHaveClass("whitespace-pre-wrap", "break-all");
+    // Copy gives it whole either way.
+    fireEvent.click(within(drawer()).getByRole("button", { name: "Copy command" }));
+    await advance(5);
+    expect(slot.inspection.experimental_clipboardWrites).toEqual([{ text: long }]);
+    // Another row starts on one line again.
+    fireEvent.click(row("c2"));
+    await advance(5);
+    expect(expander()).toHaveAttribute("aria-expanded", "false");
+    expect(command()).toHaveClass("truncate");
+  });
+
+  it("CMD-26: the drawer's top edge sets its height: ↑ and ↓ by 24 px, kept between 150 px and the view less 150 px; double-click resets to 42%; kept across reloads", async () => {
+    const first = await mountCommands();
+    fireEvent.click(row("c2", "thr_2"));
+    await advance(5);
+    const grip = () => within(drawer()).getByRole("separator", { name: "Resize the output" });
+    const view = drawer().parentElement as HTMLElement;
+    Object.defineProperty(view, "clientHeight", { configurable: true, value: 1000 });
+    const height = () => drawer().style.getPropertyValue("--drawer-height");
+    expect(height()).toBe("");
+    expect(drawer()).toHaveClass("h-[42%]");
+    expect(grip()).toHaveAttribute("tabindex", "0");
+    fireEvent.keyDown(grip(), { key: "ArrowUp" });
+    expect(height()).toBe("444px");
+    fireEvent.keyDown(grip(), { key: "ArrowDown" });
+    fireEvent.keyDown(grip(), { key: "ArrowDown" });
+    expect(height()).toBe("396px");
+    for (let i = 0; i < 40; i++) fireEvent.keyDown(grip(), { key: "ArrowUp" });
+    expect(height()).toBe("850px");
+    for (let i = 0; i < 60; i++) fireEvent.keyDown(grip(), { key: "ArrowDown" });
+    expect(height()).toBe("150px");
+    // Dragged: follows the pointer.
+    // jsdom has no PointerEvent; a MouseEvent carries the same clientY.
+    const pointer = (type: string, clientY: number) =>
+      new MouseEvent(type, { bubbles: true, button: 0, clientY });
+    fireEvent(grip(), pointer("pointerdown", 600));
+    fireEvent(window, pointer("pointermove", 500));
+    fireEvent(window, pointer("pointerup", 500));
+    fireEvent(window, pointer("pointermove", 300));
+    expect(height()).toBe("250px");
+    // A reload keeps it.
+    first.slot.unmount();
+    await mountCommands();
+    fireEvent.click(row("c2", "thr_2"));
+    await advance(5);
+    expect(height()).toBe("250px");
+    fireEvent.doubleClick(grip());
+    expect(height()).toBe("");
+    expect(drawer()).toHaveClass("h-[42%]");
+  });
+
   it("CMD-6: the thread cell shows the thread's title, archived and hidden threads too, as a link to the request that started the command's turn; following it does not select the row", async () => {
     const fake = sample()
       .thread(commandThread({ id: "thr_arch", title: "Contract quick-add", archived: true }))

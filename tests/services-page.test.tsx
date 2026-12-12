@@ -15,6 +15,7 @@ import {
   SERVICES_REFRESH_MS,
   useServicesPolling,
 } from "../components/services-page";
+import { DRAWER_HEIGHT_STORAGE_KEY } from "../hooks/useDrawerHeight";
 import { WRAP_STORAGE_KEY } from "../hooks/useWrapPreference";
 import { ServicesStore } from "../lib/services-store";
 import { VIEW_STORAGE_KEY } from "../lib/view-store";
@@ -514,6 +515,22 @@ describe("services page", () => {
         "This process has no log file: its standard output is not a file.",
       ),
     ).toBeVisible();
+  });
+
+  it("SVC-37: the Services drawer has the resize handle, and the height Commands set", async () => {
+    localStorage.setItem(DRAWER_HEIGHT_STORAGE_KEY, "320");
+    await mountServices();
+    await screen.findByRole("table", { name: "Services" });
+    fireEvent.click(row(33438));
+    const grip = within(drawer()).getByRole("separator", { name: "Resize the output" });
+    expect(drawer().style.getPropertyValue("--drawer-height")).toBe("320px");
+    Object.defineProperty(drawer().parentElement, "clientHeight", {
+      configurable: true,
+      value: 900,
+    });
+    fireEvent.keyDown(grip, { key: "ArrowUp" });
+    expect(drawer().style.getPropertyValue("--drawer-height")).toBe("344px");
+    expect(localStorage.getItem(DRAWER_HEIGHT_STORAGE_KEY)).toBe("344");
   });
 
   it("SVC-36: the log tail wraps by default, with the Wrap toggle and choice Commands shares", async () => {
