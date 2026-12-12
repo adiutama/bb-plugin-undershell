@@ -1317,24 +1317,22 @@ describe("live output: the hook", () => {
     expect(isQuick(`/x/fixture-wish -lc ${singleQuoted(run)}`)).toBe(false);
   });
 
-  it("LIVE-3, LIVE-4: a run longer than 4,000 characters that is not single-quoted is told to quote it", async () => {
-    const long = `npm test ${"a ".repeat(2_500)}`;
-    for (const command of [`bb undershell run -- ${long}`, `bb undershell run -- "${long}"`]) {
+  it("LIVE-3, LIVE-4: a long command holding a run that is not the suggested one gets the split reason, and nothing nests", async () => {
+    const long = "a".repeat(4_100);
+    for (const command of [
+      `bb undershell run -- "${long}"; bb undershell run -- x`,
+      `bb undershell run -- "${long}"; sleep 0`,
+      `bb undershell run -- 'echo' ${long}`,
+      `bb undershell run -- echo ${long}`,
+    ]) {
       expect(isQuick(command)).toBe(false);
       const reason: string = JSON.parse((await hook(command)).stdout ?? "").hookSpecificOutput
         .permissionDecisionReason;
-      expect(reason).toMatch(/longer than 4,000 characters/);
-      expect(reason).toContain("bb undershell run -- '<command>'");
-      expect(reason).toMatch(/single-quoted as one word/);
-      expect(reason).not.toMatch(/run each bb undershell run call/i);
-      // LIVE-2 and LIVE-16 hold for this reason too.
-      expect(reason).toMatch(/keeps running/);
-      expect(reason).toMatch(/do not run it through bb undershell run/i);
+      expect(reason).toMatch(/run each bb undershell run call as its own command/i);
+      expect(reason).not.toMatch(/Run this instead/);
+      expect(reason).not.toMatch(/single-quoted as one word/);
+      expect(reason).not.toContain(runCommandFor(command));
     }
-    // The single-quoted run with a part after it that isn't quick still gets the split reason.
-    const reason: string = JSON.parse((await hook(`${runCommandFor(long)}; npm test`)).stdout ?? "")
-      .hookSpecificOutput.permissionDecisionReason;
-    expect(reason).toMatch(/run each bb undershell run call as its own command/i);
   });
 
   it("LIVE-3: never suggests a run that wraps a bb undershell run", async () => {
