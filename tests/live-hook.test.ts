@@ -234,6 +234,15 @@ describe("live output: the quick list", () => {
     "git log --ext-diff",
     "git diff --textconv",
     "git -C app show --ext-diff",
+    // R7-W1: an option after an operand counts, as GNU tools read it, though BSD tools take it as an operand.
+    "tail server.log -f",
+    "tail server.log --follow",
+    "find . -name x -delete",
+    "rg foo src --pre ./x",
+    "printf x -v y",
+    "git branch feat -d",
+    "git log main --output=out",
+    "sed -n 1p f -e 'w out'",
     // A redirection with no target, or one that stores its file descriptor in a variable.
     "ls >",
     "ls > | wc -l",
@@ -365,6 +374,46 @@ describe("live output: the quick list", () => {
   it("LIVE-4: a pipe, ; or && inside quotes does not split the command", () => {
     expect(isQuick("grep 'a; npm test' file")).toBe(true);
     expect(isQuick('echo "x && npm test"')).toBe(true);
+  });
+
+  it("LIVE-4: sed reads its options only before its first operand, so no quick sed writes a file with this machine's sed", () => {
+    // BSD sed (macOS) stops reading options at the first operand; GNU sed reads them anywhere.
+    const commands = [
+      "sed -n 'w out' -e 1p f",
+      "sed -n 'w out' --expression=1p f",
+      "sed -n 1p -e 'w out' f",
+      "sed -n 1p f -e 'w out'",
+      "sed 'w out' -n f",
+      "sed -n -- 'w out' f",
+      "sed -n -e 1p f",
+      "sed -n 1p f",
+      "sed -n -- 1p f",
+      "sed -ne 1p -e '$p' f",
+    ];
+    const bsd = spawnSync("/usr/bin/sed", ["--version"]).status !== 0;
+    for (const command of commands) {
+      const root = mkdtempSync(join(tmpdir(), "undershell-sed-"));
+      try {
+        writeFileSync(join(root, "f"), "a\nb\n");
+        spawnSync("/bin/sh", ["-c", command], {
+          cwd: root,
+          env: { PATH: "/usr/bin:/bin" },
+          timeout: 5000,
+        });
+        const wrote = existsSync(join(root, "out"));
+        if (isQuick(command)) expect(wrote, command).toBe(false);
+        // The case the check once missed: BSD sed runs the operand as its script.
+        if (bsd && command === commands[0]) expect(wrote, command).toBe(true);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+    expect(commands.filter((command) => isQuick(command))).toEqual([
+      "sed -n -e 1p f",
+      "sed -n 1p f",
+      "sed -n -- 1p f",
+      "sed -ne 1p -e '$p' f",
+    ]);
   });
 
   it("LIVE-4: a command it can't read as plain words, quoted words and separators is not quick", () => {

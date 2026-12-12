@@ -78,45 +78,52 @@ const SED_QUIET = /^(?:-[Er]*n[nEr]*e?|--quiet|--silent)$/;
 /** LIVE-4: `-e` alone or ending a cluster of flags: the next word is a script. */
 const SED_TAKES_SCRIPT = /^-[nEr]*e$/;
 
-/** What a word of `sed`'s is: a script given with `-e`, a flag, an operand, or anything else. */
-interface SedWord {
-  kind: "script" | "flag" | "operand" | "other";
-  text: string;
+/** One of `sed`'s options: the word, and the script an `-e` takes as the word after it. */
+interface SedOption {
+  word: string;
+  script?: string;
 }
 
-/** What `sed`'s word at `at` is; an `-e` takes the word after it as its script. */
-function sedWord(args: readonly string[], at: number): SedWord {
-  const arg = args[at] ?? "";
-  if (SED_TAKES_SCRIPT.test(arg)) return { kind: "script", text: args[at + 1] ?? "" };
-  if (SED_FLAGS.test(arg)) return { kind: "flag", text: arg };
-  return { kind: arg.startsWith("-") ? "other" : "operand", text: arg };
-}
-
-/** `sed`'s words, each read as sed does, in a loop so no command is too long to read (LIVE-3). */
-function sedWords(args: readonly string[]): SedWord[] {
-  const words: SedWord[] = [];
-  for (let at = 0; at < args.length; at += SED_TAKES_SCRIPT.test(args[at] ?? "") ? 2 : 1) {
-    words.push(sedWord(args, at));
-  }
-  return words;
+/** `sed`'s options and operands: options end at the first word that is not one, or at `--`. */
+interface SedCall {
+  options: SedOption[];
+  operands: readonly string[];
 }
 
 /**
- * LIVE-4: `sed` only prints: it is quieted with `-n`, takes no option but
- * flags and `-e`, and its scripts (the `-e` ones, else its first operand) are
- * addresses and `p` only. Anything else (`-i` in any spelling, `-f`, `w`, `e`,
- * `r`, `s`) is not quick.
+ * `sed`'s words, read as POSIX and BSD sed read them: options only up to the
+ * first operand or `--`, so a word after it is an operand even when it looks
+ * like an option. A loop so no command is too long to read (LIVE-3).
+ */
+function sedCall(args: readonly string[]): SedCall {
+  const options: SedOption[] = [];
+  let at = 0;
+  for (let arg = args[at] ?? ""; arg.startsWith("-") && arg !== "-"; arg = args[at] ?? "") {
+    if (arg === "--") return { options, operands: args.slice(at + 1) };
+    const takesScript = SED_TAKES_SCRIPT.test(arg);
+    options.push(takesScript ? { word: arg, script: args[at + 1] ?? "" } : { word: arg });
+    at += takesScript ? 2 : 1;
+  }
+  return { options, operands: args.slice(at) };
+}
+
+/**
+ * LIVE-4: `sed` only prints: before its first operand it is quieted with
+ * `-n` and takes no option but flags and `-e`; no operand looks like an
+ * option, which GNU sed would still read as one; and its scripts (the `-e`
+ * ones, else its first operand) are addresses and `p` only. Anything else
+ * (`-i` in any spelling, `-f`, `w`, `e`, `r`, `s`) is not quick.
  */
 function sedPrints(args: readonly string[]): boolean {
-  const words = sedWords(args);
-  const given = words.filter(({ kind }) => kind === "script");
-  const scripts =
-    given.length > 0 ? given : words.filter(({ kind }) => kind === "operand").slice(0, 1);
+  const { options, operands } = sedCall(args);
+  const given = options.flatMap(({ script }) => (script === undefined ? [] : [script]));
+  const scripts = given.length > 0 ? given : operands.slice(0, 1);
   return (
-    args.some((arg) => SED_QUIET.test(arg)) &&
-    !words.some(({ kind }) => kind === "other") &&
+    options.some(({ word }) => SED_QUIET.test(word)) &&
+    options.every(({ word, script }) => script !== undefined || SED_FLAGS.test(word)) &&
+    !operands.some((operand) => operand.startsWith("-")) &&
     scripts.length > 0 &&
-    scripts.every(({ text }) => SED_PRINTS.test(text))
+    scripts.every((script) => SED_PRINTS.test(script))
   );
 }
 
