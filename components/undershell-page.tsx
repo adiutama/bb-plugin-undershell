@@ -42,7 +42,7 @@ export function UndershellPage(_props: PluginNavPanelProps) {
 }
 
 /**
- * CMD-1, SVC-1: the title bar's switch, "Commands · Services 3". The number
+ * CMD-1, SVC-1: the title bar's switch, "Commands | Services 3". The number
  * of listed services, when above zero, sits on the Services switch.
  */
 export function ViewSwitch(_props: PluginNavPanelProps) {
@@ -50,13 +50,19 @@ export function ViewSwitch(_props: PluginNavPanelProps) {
   const store = servicesStoreFor(useSdk());
   const { list } = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const count = list ? serviceCount(list.groups) : 0;
+  // A segmented switch: the view shown is raised out of the track.
   const item = (shown: boolean) =>
     cn(
-      "flex h-7 items-center gap-1.5 rounded-md px-2 text-[12.5px] outline-none focus-visible:ring-1 focus-visible:ring-ring",
-      shown ? "text-foreground" : "text-muted-foreground hover:text-foreground",
+      "flex h-6 items-center gap-1.5 rounded-[5px] px-2.5 text-[12.5px] outline-none transition-colors focus-visible:ring-1 focus-visible:ring-ring",
+      shown
+        ? "bg-background text-foreground shadow-[0_0_0_1px_var(--border),0_1px_2px_rgb(0_0_0/0.06)]"
+        : "text-muted-foreground hover:text-foreground",
     );
   return (
-    <fieldset aria-label="View" className="m-0 flex min-w-0 items-center gap-0.5 border-0 p-0">
+    <fieldset
+      aria-label="View"
+      className="m-0 flex min-w-0 items-center gap-0.5 rounded-md border-0 bg-foreground/[0.06] p-0.5"
+    >
       <button
         type="button"
         aria-pressed={view === "commands"}
@@ -65,9 +71,6 @@ export function ViewSwitch(_props: PluginNavPanelProps) {
       >
         Commands
       </button>
-      <span aria-hidden="true" className="text-[var(--subtle-foreground)]">
-        ·
-      </span>
       <button
         type="button"
         aria-pressed={view === "services"}

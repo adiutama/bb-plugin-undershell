@@ -268,24 +268,8 @@ export function CommandsView({ store, visible }: { store: CommandsStore; visible
       >
         <header className={cn(BAND_CLASS, "flex items-center gap-1.5 pl-4 pr-3")}>
           <WhereMenu where={where} projects={projects} onChange={setWhere} />
-          <Button
-            variant="ghost"
-            size="sm"
-            aria-pressed={failed}
-            className={TOOLBAR_BUTTON_CLASS}
-            onClick={() => setFailed((on) => !on)}
-          >
-            Failed
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            aria-pressed={running}
-            className={TOOLBAR_BUTTON_CLASS}
-            onClick={() => setRunning((on) => !on)}
-          >
-            Running
-          </Button>
+          <FilterToggle label="Failed" on={failed} onToggle={() => setFailed((on) => !on)} />
+          <FilterToggle label="Running" on={running} onToggle={() => setRunning((on) => !on)} />
           {threadId !== null ? (
             <ThreadChip thread={threads.get(threadId)} onRemove={() => setThreadId(null)} />
           ) : null}
@@ -447,6 +431,37 @@ function WhereMenu({
         </DropdownMenuRadioGroup>
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+/** CMD-10: a filter chip, outlined while off, filled and checked while on. */
+function FilterToggle({
+  label,
+  on,
+  onToggle,
+}: {
+  label: string;
+  on: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <Button
+      variant="ghost"
+      size="sm"
+      aria-pressed={on}
+      data-filter-toggle=""
+      className={cn(
+        TOOLBAR_BUTTON_CLASS,
+        "gap-1 rounded-full border",
+        on
+          ? "border-foreground/25 bg-state-active text-foreground"
+          : "border-foreground/12 text-muted-foreground",
+      )}
+      onClick={onToggle}
+    >
+      {on ? <Icon name="Check" aria-hidden="true" /> : null}
+      {label}
+    </Button>
   );
 }
 

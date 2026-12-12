@@ -15,7 +15,7 @@ commands, newest first. Each row is one command an agent ran; selecting it
 opens a drawer with the full command and its output, like Services.
 
 ```
-┌ Undershell   Commands · Services 3 ─────────────────────────────────────── [⌕ Find          ] ┐
+┌ Undershell   (Commands|Services 3) ─────────────────────────────────────── [⌕ Find          ] ┐
 │  [Where: everywhere ▾] [Failed] [Running]                    ◌ Checking more threads… (412/1,316) │
 │  Time    Command                          Thread                          Project          Exit  │
 │  10:42   npm run check                    Fold other-machine rows, then…  bb-plugin-unde…  0   ⋯ │

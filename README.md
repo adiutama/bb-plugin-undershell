@@ -23,7 +23,8 @@ Upgrading from Terminal Hub? Run `bb plugin uninstall terminal-hub` first.
 
 bb builds the page on install. An **Undershell** entry appears in the rail; it
 opens the Commands view the first time, and after that the view you last
-showed. Switch views from its title bar: **Commands · Services 3**.
+showed. Switch views from its title bar: **Commands** | **Services 3**; the
+view shown is raised.
 
 ## Use
 
