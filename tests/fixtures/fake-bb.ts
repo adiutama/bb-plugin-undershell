@@ -38,6 +38,17 @@ export interface FakeEnvironment {
   status: string;
 }
 
+export interface FakeTerminal {
+  id: string;
+  title: string;
+  environmentId?: string | null;
+  /** The thread it belongs to, for a thread terminal (LIVE-12). */
+  threadId?: string | null;
+  status?: "starting" | "running" | "exited" | "disconnected";
+  exitCode?: number | null;
+  createdAt?: number;
+}
+
 export interface World {
   projects: { id: string; name: string }[];
   environments: FakeEnvironment[];
@@ -45,7 +56,9 @@ export interface World {
   /** `system.config().primaryHostId`: the host bb runs on; host_1 unless set. */
   localHostId?: string | null;
   /** bb's terminals, by `BB_TERMINAL_SESSION_ID`, with the environment each is in; none unless set. */
-  terminals?: { id: string; title: string; environmentId?: string | null }[];
+  terminals?: FakeTerminal[];
+  /** Each terminal's output so far, one chunk per string, by terminal id (LIVE-8, LIVE-9). */
+  terminalOutput?: Record<string, string[]>;
   /** `hosts.list()`, in bb's order; host_1 "desk-mac" and host_2 "lima-strata" unless set. */
   hosts?: { id: string; name: string }[];
   /** Each thread's events, by thread id. */
@@ -204,9 +217,41 @@ export function fakeSdk(w: World) {
         if (!found) throw Object.assign(new Error("Terminal not found"), { status: 404 });
         return { ...found };
       }),
-      list: vi.fn(async ({ scope }: { scope: { kind: "environment"; environmentId: string } }) => ({
-        sessions: (w.terminals ?? []).filter((t) => t.environmentId === scope.environmentId),
-      })),
+      list: vi.fn(
+        async ({
+          scope,
+        }: {
+          scope:
+            | { kind: "environment"; environmentId: string }
+            | { kind: "thread"; threadId: string };
+        }) => ({
+          sessions: (w.terminals ?? [])
+            .filter((t) =>
+              scope.kind === "thread"
+                ? t.threadId === scope.threadId
+                : t.environmentId === scope.environmentId,
+            )
+            .map((t) => ({ status: "running", createdAt: 0, ...t })),
+        }),
+      ),
+      output: vi.fn(
+        async ({ terminalId, sinceSeq = 0 }: { terminalId: string; sinceSeq?: number }) => {
+          const found = w.terminals?.find((t) => t.id === terminalId);
+          if (!found) throw Object.assign(new Error("Terminal not found"), { status: 404 });
+          const chunks = w.terminalOutput?.[terminalId] ?? [];
+          return {
+            chunks: chunks.slice(sinceSeq).map((text, i) => ({
+              dataBase64: Buffer.from(text, "utf8").toString("base64"),
+              seq: sinceSeq + i,
+            })),
+            nextSeq: chunks.length,
+            status: found.status ?? "running",
+            exitCode: found.exitCode ?? null,
+            closeReason: null,
+            truncated: false,
+          };
+        },
+      ),
     },
     environments: {
       list: vi.fn(async ({ projectId }: { projectId?: string } = {}) =>

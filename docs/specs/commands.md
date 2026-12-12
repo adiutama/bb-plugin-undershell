@@ -67,3 +67,4 @@ opens a drawer with the full command and its output, like Services.
 - **CMD-21** Commands are shown, copied and searched exactly as bb recorded them; nothing is masked. A token passed on a command line shows here as it does in the thread. (ADR 202612110819)
 - **CMD-22** A command recorded as `bb undershell run -- <command>` (after CMD-5's unwrapping) is shown, copied and found as `<command>`, unquoted, as LIVE-7 says. (ADR 202612120650)
 - **CMD-23** A denied command that is the attempt the hook redirected (LIVE-13) is not listed; CMD-7's "denied" applies to every other denied command. (ADR 202612120650)
+- **CMD-24** A running command run through `bb undershell run` and linked to its terminal (LIVE-12) shows "live" and its running time in the Exit cell, and its drawer shows the terminal's output with Open thread, as LIVE-8 says; otherwise CMD-7 and CMD-13 apply. Nothing in the view stops it (CMD-14). (ADR 202612120650)
