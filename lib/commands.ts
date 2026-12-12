@@ -18,16 +18,19 @@ import type {
 } from "./commands-contract";
 import { COMMANDS_WINDOW_MS } from "./commands-contract";
 import {
+  backwardEdge,
   COMMAND_EVENT_TYPES,
   type CommandRecord,
   commandDuration,
   commandFolder,
   commandOutcome,
   foldEvents,
+  NO_TURNS,
   type RawEvent,
   type SlimEvent,
   slimEvent,
   type Truncation,
+  type TurnLog,
   unwrapCommand,
 } from "./commands-item";
 import { environmentInfos, environmentName } from "./environments";
@@ -88,6 +91,25 @@ export const MIGRATIONS = [
   // another message's seq. The tables only cache bb's events: empty them and
   // reset every thread's cursor, so each thread is read again once.
   "DELETE FROM command_rows; DELETE FROM command_threads",
+  // CMD-6, CMD-7: a steer moved the link and ended the turn. A row keeps its
+  // turn, a thread its newest turn and the requests not yet accepted. Emptied,
+  // so each thread is read again once.
+  `DELETE FROM command_rows;
+  ALTER TABLE command_rows ADD COLUMN turn_id TEXT;
+  DROP TABLE command_threads;
+  CREATE TABLE command_threads (
+    thread_id TEXT PRIMARY KEY,
+    newest_seq INTEGER NOT NULL,
+    oldest_seq INTEGER,
+    reached_at INTEGER,
+    complete INTEGER NOT NULL,
+    last_message_seq INTEGER,
+    turn_id TEXT,
+    turn_opened INTEGER NOT NULL,
+    turn_request_seq INTEGER,
+    pending_requests TEXT NOT NULL,
+    read_updated_at INTEGER NOT NULL
+  )`,
 ];
 
 /** What the index read of a thread, kept across restarts (CMD-16). */
@@ -101,7 +123,8 @@ interface ThreadState {
   /** Read back to the thread's first event. */
   complete: boolean;
   lastMessageSeq: number | null;
-  lastRequestSeq: number | null;
+  /** The newest turn and the requests not yet accepted (CMD-6, CMD-7). */
+  turns: TurnLog;
   /** The thread's `updatedAt` when it was last read. */
   readUpdatedAt: number;
 }
@@ -147,6 +170,7 @@ interface StoredRow {
   exit_code: number | null;
   duration_ms: number | null;
   message_seq: number | null;
+  turn_id: string | null;
   truncated: number;
   rev: number;
 }
@@ -158,7 +182,10 @@ interface StoredState {
   reached_at: number | null;
   complete: number;
   last_message_seq: number | null;
-  last_request_seq: number | null;
+  turn_id: string | null;
+  turn_opened: number;
+  turn_request_seq: number | null;
+  pending_requests: string;
   read_updated_at: number;
 }
 
@@ -199,6 +226,7 @@ function recordOf(row: StoredRow): CommandRecord {
     exitCode: row.exit_code,
     durationMs: row.duration_ms,
     messageSeq: row.message_seq,
+    turnId: row.turn_id,
     truncated: row.truncated === 1,
   };
 }
@@ -210,9 +238,29 @@ function stateOf(row: StoredState): ThreadState {
     reachedAt: row.reached_at,
     complete: row.complete === 1,
     lastMessageSeq: row.last_message_seq,
-    lastRequestSeq: row.last_request_seq,
+    turns: {
+      turnId: row.turn_id,
+      opened: row.turn_opened === 1,
+      requestSeq: row.turn_request_seq,
+      pending: pendingOf(row.pending_requests),
+    },
     readUpdatedAt: row.read_updated_at,
   };
+}
+
+/** The stored requests not yet accepted; none when the text is not what the index wrote. */
+function pendingOf(text: string): Record<string, number> {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (typeof parsed !== "object" || parsed === null) return {};
+    return Object.fromEntries(
+      Object.entries(parsed).filter(
+        (entry): entry is [string, number] => typeof entry[1] === "number",
+      ),
+    );
+  } catch {
+    return {};
+  }
 }
 
 /** What one read of a thread found: events oldest first, and how far back it got. */
@@ -227,12 +275,14 @@ interface ThreadRead {
   newestSeq: number;
 }
 
-/** The thread's state after a read: cursors moved, message and request seqs from the newest events. */
+type FoldEnd = { lastMessageSeq: number | null; turns: TurnLog };
+
+/** The thread's state after a read: cursors moved, message seq and turns from the newest events. */
 function nextState(
   before: ThreadState | undefined,
   read: ThreadRead,
-  newerFold: { lastMessageSeq: number | null; lastRequestSeq: number | null },
-  olderFold: { lastMessageSeq: number | null; lastRequestSeq: number | null },
+  newerFold: FoldEnd,
+  olderFold: FoldEnd,
   updatedAt: number,
 ): ThreadState {
   const latest = before ? newerFold : olderFold;
@@ -242,7 +292,7 @@ function nextState(
     reachedAt: read.back ? read.back.reachedAt : (before?.reachedAt ?? null),
     complete: read.back ? read.back.complete : (before?.complete ?? false),
     lastMessageSeq: latest.lastMessageSeq,
-    lastRequestSeq: latest.lastRequestSeq,
+    turns: latest.turns,
     readUpdatedAt: updatedAt,
   };
 }
@@ -409,7 +459,7 @@ export class Commands {
     const thread = this.listing?.threads.get(row.thread_id);
     const turn = {
       turnActive: thread?.turnActive ?? false,
-      lastRequestSeq: this.states.get(row.thread_id)?.lastRequestSeq ?? null,
+      turnId: this.states.get(row.thread_id)?.turns.turnId ?? null,
     };
     return {
       threadId: row.thread_id,
@@ -773,21 +823,23 @@ export class Commands {
   }
 
   /**
-   * CMD-15: events before `beforeSeq`, newest first, until the turn request
-   * older than `since` (so every command read also has its message), or the
+   * CMD-15: events before `beforeSeq`, newest first, until a request older
+   * than `since` with the request that started every turn read so far read
+   * too (so every command read also has its message, CMD-6), or the
    * thread's first event. Returned oldest first.
    */
   private async readOlder(threadId: string, beforeSeq: number | null, since: number) {
     const slim: SlimEvent[] = [];
+    const isEdge = backwardEdge(since);
     let newestSeq = 0;
     for (let cursor = beforeSeq; ; ) {
       const page = await this.page(threadId, "desc", cursor === null ? {} : { beforeSeq: cursor });
       newestSeq = Math.max(newestSeq, page[0]?.seq ?? 0);
       for (const raw of page) {
         const event = slimEvent(raw);
-        if (event) slim.push(event);
-        const edge = event?.kind === "message" && event.request && raw.createdAt < since;
-        if (edge) {
+        if (!event) continue;
+        slim.push(event);
+        if (isEdge(event)) {
           const back = { oldestSeq: raw.seq, reachedAt: raw.createdAt, complete: false };
           return { events: slim.reverse(), back, newestSeq };
         }
@@ -805,27 +857,28 @@ export class Commands {
   private store(threadId: string, read: ThreadRead, updatedAt: number): void {
     const db = this.db();
     const before = this.states.get(threadId);
-    const ids = [...read.older, ...read.newer].flatMap((e) => (e.kind === "message" ? [] : [e]));
-    const known = this.storedRecords(threadId, [...new Set(ids.map((e) => e.item.id))]);
-    const olderFold = foldEvents(read.older, known, { lastMessageSeq: null, lastRequestSeq: null });
+    const ids = [...read.older, ...read.newer].flatMap((e) => ("item" in e ? [e.item.id] : []));
+    const known = this.storedRecords(threadId, [...new Set(ids)]);
+    const olderFold = foldEvents(read.older, known, { lastMessageSeq: null, turns: NO_TURNS });
     const merged = new Map([...known, ...olderFold.records]);
     const newerFold = foldEvents(read.newer, merged, {
       lastMessageSeq: before?.lastMessageSeq ?? null,
-      lastRequestSeq: before?.lastRequestSeq ?? null,
+      turns: before?.turns ?? NO_TURNS,
     });
     const records = [...new Map([...olderFold.records, ...newerFold.records]).values()];
     const state = nextState(before, read, newerFold, olderFold, updatedAt);
-    const newTurn = before !== undefined && state.lastRequestSeq !== before.lastRequestSeq;
+    const newTurn = before !== undefined && state.turns.turnId !== before.turns.turnId;
     const upsert = db.prepare(
       `INSERT OR REPLACE INTO command_rows (thread_id, item_id, created_at, started_seq,
         started_at, completed_seq, completed_at, command, cwd, status, approval_status,
-        exit_code, duration_ms, message_seq, truncated, rev)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        exit_code, duration_ms, message_seq, turn_id, truncated, rev)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     const saveState = db.prepare(
       `INSERT OR REPLACE INTO command_threads (thread_id, newest_seq, oldest_seq, reached_at,
-        complete, last_message_seq, last_request_seq, read_updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        complete, last_message_seq, turn_id, turn_opened, turn_request_seq, pending_requests,
+        read_updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     db.transaction(() => {
       // A new turn ends the old turn's unfinished commands (CMD-7): send them again.
@@ -846,6 +899,7 @@ export class Commands {
           r.exitCode,
           r.durationMs,
           r.messageSeq,
+          r.turnId,
           r.truncated ? 1 : 0,
           ++this.rev,
         );
@@ -857,7 +911,10 @@ export class Commands {
         state.reachedAt,
         state.complete ? 1 : 0,
         state.lastMessageSeq,
-        state.lastRequestSeq,
+        state.turns.turnId,
+        state.turns.opened ? 1 : 0,
+        state.turns.requestSeq,
+        JSON.stringify(state.turns.pending),
         state.readUpdatedAt,
       );
     })();

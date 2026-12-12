@@ -42,13 +42,43 @@ const commandItem = (spec: CommandSpec, status: string) => ({
   approvalStatus: spec.approvalStatus ?? null,
 });
 
-/** The user's request that starts a turn. */
+/** A request sent to the thread, as `req-<seq>`; bb accepts it into a turn later, or never. */
 export const request = (seq: number, createdAt: number): FakeEvent => ({
   seq,
   createdAt,
   type: "client/turn/requested",
-  data: { input: [{ type: "text", text: "do it" }] },
+  data: { requestId: `req-${seq}`, input: [{ type: "text", text: "do it" }] },
 });
+
+/** bb starts turn `turnId`; turn and item events after it are scoped to it. */
+export const turnStarted = (seq: number, createdAt: number, turnId: string): FakeEvent => ({
+  seq,
+  createdAt,
+  type: "turn/started",
+  scope: { kind: "turn", turnId },
+  data: {},
+});
+
+/** bb accepts the request sent at `requestSeq` into turn `turnId`. */
+export const accepted = (
+  seq: number,
+  createdAt: number,
+  turnId: string,
+  requestSeq: number,
+): FakeEvent => ({
+  seq,
+  createdAt,
+  type: "turn/input/accepted",
+  scope: { kind: "turn", turnId },
+  data: { clientRequestId: `req-${requestSeq}` },
+});
+
+/** A request that starts turn `t<seq>`: the request, the turn's start and its acceptance, at `seq` to `seq + 2`. */
+export const turn = (seq: number, createdAt: number, turnId = `t${seq}`): FakeEvent[] => [
+  request(seq, createdAt),
+  turnStarted(seq + 1, createdAt, turnId),
+  accepted(seq + 2, createdAt, turnId, seq),
+];
 
 /** The agent's completed message. */
 export const said = (seq: number, createdAt: number): FakeEvent => ({
