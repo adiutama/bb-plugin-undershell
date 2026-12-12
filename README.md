@@ -178,25 +178,34 @@ In Codex, open `/hooks`, review the newly added hook, and trust it before
 it can run. [Codex hook documentation](https://learn.chatgpt.com/docs/hooks#review-and-trust-hooks)
 
 In a bb thread running in **Full Access**, the hook denies each Bash command
-that is not quick (`ls`, `cat`, `head`, `tail` without `-f`, `wc`, `grep`,
-`rg` without `--pre`, `find` without `-exec`, `-ok` or `-delete`, `sed -n`, `pwd`, `echo`, `printf` without `-v`, `which`, `bb`, and
-`git status`, `diff`, `log`, `show`, `branch`, `rev-parse` without
-`--ext-diff` or `--textconv`, also as
-`git -C <folder> …`, alone or piped together, and writing to a file with `>`
-or `>>`) with the exact `bb undershell run -- …` to run instead, and the agent
-runs that. The quick list also includes `cd`, so the folder it moves to is the
-one the agent's next command starts in. An `echo` of the last exit code
-(`ls; echo "exit=$?"`) is quick, and so is a `bb undershell run -- '…'`
-followed only by quick parts. For a command that already holds a
-`bb undershell run`, the hook never suggests wrapping it in another: it asks
-the agent to run each call on its own. A command with any other `$`, a
-backtick, a backslash or parentheses outside single
-quotes is never quick, since the check can't see what it would run, and nor
-is a `tail`, `sed`, `printf` or `git` call with a brace, glob or leading `~`
-in an argument, since bash expands those after the check. The check reads
-the words the shell builds, so a redirection is never taken for a folder or
-a subcommand. It never
-rewrites a command, so it does not race other hooks such as `rtk`.
+that is not quick with the exact `bb undershell run -- …` to run instead, and
+the agent runs that. Quick commands only read or print: `ls`, `cat`, `head`,
+`tail` without `-f`, `wc`, `grep`, `rg` without `--pre` or `--pre-glob`,
+`find` without `-exec`, `-execdir`, `-ok`, `-okdir`, `-delete`, `-fprint`,
+`-fprint0`, `-fprintf` or `-fls`, `sed -n`, `pwd`, `echo`, `printf` without
+`-v`, `which`, `bb`, and `git status`, `diff`, `log`, `show`, `rev-parse` and
+`branch` in its listing forms (`git branch -a`, `git branch --list feat`; not
+`git branch new` or `git branch -d old`), without `--ext-diff` or
+`--textconv`, also as `git -C <folder> …`. They may be piped or chained
+together, and any part may write its output to a file with `>` or `>>`
+(`printf 'done\n' >> notes.txt`). The quick list also includes `cd`, so the
+folder it moves to is the one the agent's next command starts in; `export` and
+`source` are not on it, since neither lasts past the command. An `echo` of the
+last exit code (`ls; echo "exit=$?"`) is quick, and so is a
+`bb undershell run -- '…'` followed only by quick parts. For a command that
+already holds a `bb undershell run`, the hook never suggests wrapping it in
+another: it asks the agent to run each call on its own.
+
+The check reads the words the shell builds, so a redirection is never taken
+for a folder or a subcommand, and it reads only the redirections bash and zsh
+read the same way: `<`, `>` and `>>` after an optional one-digit file
+descriptor (`2>/dev/null`), `>&` with one digit or `-` (`2>&1`), and `&>`.
+A command with any other redirection (`>|`, `>!`, `<<`, `<<<`, `&>>`, …), any
+other `$`, a backtick, a backslash or parentheses outside single quotes is
+never quick, since the check can't see what it would run, and nor is a
+`tail`, `sed`, `printf` or `git` call with a brace, glob or leading `~` in an
+argument, since bash expands those after the check. It never rewrites a
+command, so it does not race other hooks such as `rtk`.
 
 - **Commands run without interactive pagers or editors by default.** `run`
   sets `PAGER` and `GIT_PAGER` to `cat`, and `EDITOR`, `VISUAL` and `GIT_EDITOR` to `true`.
