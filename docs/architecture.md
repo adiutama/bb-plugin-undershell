@@ -96,31 +96,54 @@ page (Commands view shown)
 ```
 
 - bb has no query across threads, so `lib/commands.ts` lists every thread
-  (CMD-3), then reads each one's `item/started`, `item/completed` and
-  `client/turn/requested` events. The first read of a thread goes newest first
-  until the turn request older than the window's start (CMD-15), so every
-  command read also has its message (CMD-6); later reads go after the newest
-  seq read (CMD-16). Threads not updated since the window's start are skipped:
-  a thread's `updatedAt` is never earlier than its last event.
+  (CMD-3), then reads each one's `item/started` and `item/completed` (commands
+  and agent messages), `client/turn/requested`, `turn/started` and
+  `turn/input/accepted` events. Threads not updated since the window's start
+  are skipped: a thread's `updatedAt` is never earlier than its last event.
+- A command belongs to the turn bb scoped its event to (`scope.turnId`). The
+  request that started a turn is the one bb accepted into it before anything
+  else of that turn (a command, message or other acceptance), unless the
+  request was sent to steer that same turn; a request accepted later is a
+  steer and never becomes the link. A command links to its turn's request
+  (CMD-6). A turn a system notice started, or no request at all, links to
+  its latest top-level agent reply instead, the final one once the turn ends,
+  and to the thread only until its first reply; each later reply relinks the
+  turn's rows already stored. Otherwise a command keeps the link it got
+  when it started.
+- The first read of a thread goes newest first until a request older than
+  the window's start (CMD-15), but only once every turn met on the way (by a
+  command, acceptance or reply) has had its `turn/started` read, and the
+  request that started it too, so every command read also has its link
+  (CMD-6); it walks past steers. Later reads go after the newest seq read
+  (CMD-16), oldest first, carrying the newest turn and the requests not yet
+  accepted from the read before.
 - The plugin's SQLite (`bb.storage.database()`) holds, per thread, the
   cursors (newest seq, oldest seq and the time reached, whether read to its
-  first event, its last message and turn request) and, per command, what the
-  row needs, never its output: outputs reach 250 KB, so the drawer reads one
-  with `commands.output`. A thread bb no longer lists is deleted with its rows.
+  first event, its last message), its newest turn (id, whether what started
+  it is known, its request, whether it links to its reply, its latest reply)
+  and the requests read and not yet accepted (the newest 20), and, per
+  command, what the row needs, its turn and its link, never its output:
+  outputs reach 250 KB, so the drawer reads one with `commands.output`. A
+  thread bb no longer lists is deleted with its rows. The tables only cache
+  bb's events: when how a row is read changes, a new migration empties them
+  and every thread is read again once.
 - bb's `thread:changed` only marks a thread dirty (and the thread list stale
   for status, title, archive and environment changes). Threads are read only
   within 5 s of a `commands.sync`, so nothing is read while no page shows the
   view (CMD-17).
 - Every row and thread view gets a rev when written or changed; the cursor
   holds the last revs the page has, so each answer carries only changes. A
-  thread whose turn ends or whose environment path changes gets its rows'
-  revs bumped, since their Exit (CMD-7) or folder (CMD-9) reads differently.
+  command is running while its thread is active and its turn is the thread's
+  newest (CMD-7), so the thread going active or idle, or a new turn starting,
+  bumps the revs of its unfinished rows; a steer stays in the turn. A changed
+  environment path bumps all its rows' revs (CMD-9), and a relink the rows it
+  moves (CMD-6).
   A cursor from another window or another server run starts over (`reset`).
 
 | File | Role |
 | --- | --- |
 | `lib/commands-contract.ts` | The RPC methods (`commands.sync`, `.retry`, `.output`), their schemas, and the window length; the page imports only its types. |
-| `lib/commands-item.ts` | Pure: which events are commands and messages (CMD-2), folding events into command records with their message (CMD-6), unwrapping (CMD-5), outcome (CMD-7), folder (CMD-9), duration (CMD-13). |
+| `lib/commands-item.ts` | Pure: which events are commands, messages and turn events (CMD-2), folding them into command records with their link and turn (CMD-6), where a backward read can stop (CMD-15), unwrapping (CMD-5), outcome (CMD-7), folder (CMD-9), duration (CMD-13). |
 | `lib/commands.ts` | The index: thread list and scope, dirty set, reading queue and concurrency, SQLite cursors and rows, deltas, progress and retry (CMD-19), output. |
 
 ### The page side
