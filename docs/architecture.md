@@ -221,7 +221,8 @@ agent Bash call ──► PreToolUse hook (timeout 10 s): [ -z "$BB_THREAD_ID" ]
                       └─► server.ts `hook` ──► lib/live-commands.ts hookDecision: allow, or, when quick (LIVE-4)
                                                  is false and threads.defaultExecutionOptions says `full` (LIVE-14),
                                                  deny with "bb undershell run -- <command>" (LIVE-3)
-agent runs that ──► server.ts `run` ──► lib/live-guards.ts guardDenial: the user's other Bash hooks (LIVE-15)
+agent runs that ──► server.ts `run` ──► lib/live-guard-call.ts ──► host entry `guards` on the thread's host
+                                         ──► lib/live-guards.ts guardDenial: the user's other Bash hooks (LIVE-15)
                                     ──► lib/live-run.ts ──► bb.sdk.terminals.create (thread scope,
                                                              title = command, /bin/sh → bash/zsh -lc `cd <cwd> || exit 1⏎<command>`)
                                          polls terminals.output until exited ──► rtk pipe -f / last 64 KB
@@ -264,13 +265,27 @@ Services page ──► a process's BB_TERMINAL_SESSION_ID ──► the same Li
   on 2026-12-12 against threads of one project in `full` and `auto`), and only
   `full` runs the agent's shell unsandboxed. Any other answer, or none, makes
   the hook let the command run and `run` and `up` start nothing.
-- **`run` re-checks the other guards itself** (LIVE-15): it runs every other
-  Bash hook of the four settings files at once, with the inner command as a
-  Claude-shaped Bash `PreToolUse` input on stdin, `CLAUDE_PROJECT_DIR` set,
-  and each stopped (its process group killed) after 5 s. The project is the
-  nearest folder up from the command's folder that has a `.claude` folder.
-  The files are read on the server's host, so a thread on another host is
-  checked only against the server host's user hooks.
+- **The quick check is an allowlist** (LIVE-4): a command is read only as
+  blanks, the separators, single-quoted text, double-quoted text with no `$`,
+  backtick or backslash, and plain characters (`<`, `>`, `&` only as
+  redirections). Anything else is not quick, so a shell feature the check
+  doesn't model costs a redirect, never an escape. The exact
+  `bb undershell run -- '<command>'` the hook suggests, bare or in Codex's
+  `<shell> -lc` wrapper, is quick before any of that, so the hook never denies
+  its own suggestion. Two tests hold this: every suggested command is quick,
+  and for any command classified quick, bash (with stubs for every program)
+  runs nothing but quick-list commands.
+- **`run` re-checks the other guards on the thread's host** (LIVE-15, ADR
+  202612121011): the server finds the host of the calling thread's
+  environment and calls the host entry's `guards` there (`lib/host-call.ts`,
+  the same time-limited call Services scans with, 10 s). The host entry reads
+  `~/.claude/settings.json` and `~/.codex/hooks.json` in its own home, opened
+  without blocking and read only when regular files, within 2 s, and runs
+  every other Bash hook at once, with the inner command as a Claude-shaped
+  Bash `PreToolUse` input on stdin, `CLAUDE_PROJECT_DIR` set to the command's
+  folder, and each stopped (its process group killed) after 5 s. A project's
+  hook files are never read. Any failure to reach the host lets the command
+  run. Without a thread `run` starts nothing (LIVE-1).
 - **`up` keeps the terminals it started in memory**, by environment and name,
   and serialises calls for the same name, so two at once start one server. A
   terminal merely titled with the name is not taken for the server. After a
@@ -282,7 +297,9 @@ Services page ──► a process's BB_TERMINAL_SESSION_ID ──► the same Li
 | `lib/live-commands.ts` | The quick list (LIVE-4), the hook's decision and reason (LIVE-2, LIVE-3, LIVE-14, LIVE-16), the `run` command for a command and reading it back (LIVE-7), a terminal's title for a command. |
 | `lib/shell-words.ts` | Pure: reading and writing single shell words (CMD-5, LIVE-3, LIVE-7). |
 | `lib/live-run.ts` | `run`: the terminal, waiting, the rtk filter table and the 64 KB tail (LIVE-1, LIVE-2, LIVE-11). |
-| `lib/live-guards.ts` | `run`'s check of the user's other `PreToolUse` Bash hooks, and running one with a timeout (LIVE-15). |
+| `lib/live-guards.ts` | On the host: `run`'s check of the user's other `PreToolUse` Bash hooks, and running one with a timeout (LIVE-15). |
+| `lib/live-guard-call.ts` | On the server: asking the host of the calling thread's environment for that check, failing open (LIVE-15). |
+| `lib/host-call.ts` | A call to one host's host entry with a time limit, shared by Services and `run`. |
 | `lib/live-up.ts` | `up`: the reuse check and the terminal's start command with the record (LIVE-6). |
 | `lib/live-setup.ts` | `setup`: adding and removing the hook in each agent's settings (LIVE-5). |
 | `lib/terminal-text.ts` | Pure: a terminal's chunks decoded, escapes dropped, rewritten lines as they last read. |

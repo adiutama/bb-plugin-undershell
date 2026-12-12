@@ -178,8 +178,10 @@ In a bb thread running in **Full Access**, the hook denies each Bash command
 that is not quick (`ls`, `cat`, `head`, `tail` without `-f`, `wc`, `grep`,
 `rg`, `find`, `sed -n`, `pwd`, `echo`, `which`, `bb`, and `git status`,
 `diff`, `log`, `show`, `branch`, `rev-parse`, alone or piped together) with
-the exact `bb undershell run -- …` to run instead, and the agent runs that. It
-never rewrites a command, so it does not race other hooks such as `rtk`.
+the exact `bb undershell run -- …` to run instead, and the agent runs that. A
+command with a `$`, a backtick, a backslash or parentheses outside single
+quotes is never quick, since the check can't see what it would run. It never
+rewrites a command, so it does not race other hooks such as `rtk`.
 
 - **Sandboxed threads keep their sandbox.** A bb terminal runs outside the
   agent's sandbox, so in Accept Edits and Approve for me (or when bb can't say
@@ -188,13 +190,16 @@ never rewrites a command, so it does not race other hooks such as `rtk`.
   the agent runs the command directly or starts the server detached. Run the
   thread in Full Access for live output.
 - **Your other guards still apply.** Before it starts a command, `run` gives
-  it to your other `PreToolUse` Bash hooks (`~/.claude/settings.json`, the
-  project's `.claude/settings.json` and `settings.local.json`,
-  `~/.codex/hooks.json`) as the agent's Bash call, and refuses it with that
-  hook's reason when one denies it. A hook that fails or takes over 5 s does
-  not block. Your Claude Code `permissions` rules are not re-checked; the
-  hook's message and the skill tell agents not to route a command one of them
+  it to your other user-level `PreToolUse` Bash hooks (`~/.claude/settings.json`
+  and `~/.codex/hooks.json`, on the machine the thread's environment is on) as
+  the agent's Bash call, and refuses it with that hook's reason when one
+  denies it. A hook that fails or takes over 5 s does not block, and neither
+  does a machine that doesn't answer. A project's own hook files are not
+  re-checked, and neither are your Claude Code `permissions` rules; the hook's
+  message and the skill tell agents not to route a command one of them
   blocked.
+- `run` works only from a bb thread: called without one, it starts nothing
+  and exits 2.
 - Outside bb the hook does nothing, and if anything fails, or it takes over
   10 s, it lets the command run. Each redirected command costs the agent one
   extra tool call, and each Bash call about 0.15 s for the hook.
