@@ -180,7 +180,7 @@ describe("commands: how a command reads", () => {
     expect(view.row("quoted").command).toBe(secret);
   });
 
-  it("CMD-6: a command's message is the agent's last message before it, else the turn's request", async () => {
+  it("CMD-6: a command's message is the request that started its turn, not the agent's message before it", async () => {
     const w = commandsWorld();
     w.events = {
       thr_1: [
@@ -194,13 +194,22 @@ describe("commands: how a command reads", () => {
     const view = page();
     await view.settle();
     expect(view.row("first").messageSeq).toBe(1);
-    expect(view.row("second").messageSeq).toBe(4);
-    // Read later, after the newest seq read: the message comes from what was read before.
+    // The agent spoke mid-turn: bb folds that message away, so the link is the request.
+    expect(view.row("second").messageSeq).toBe(1);
+    // Read later, after the newest seq read: the request comes from what was read before.
     w.events.thr_1?.push(...ran(7, T + 4, { id: "third", command: "date", exitCode: 0 }));
     emit("thread:changed", { entity: "thread", id: "thr_1", changes: ["events-appended"] });
     await view.settle();
-    expect(view.row("third").messageSeq).toBe(4);
+    expect(view.row("third").messageSeq).toBe(1);
     expect(view.row("third").seq).toBe(7);
+    // A new turn: its commands link to its own request.
+    w.events.thr_1?.push(
+      request(9, T + 5),
+      ...ran(10, T + 6, { id: "fourth", command: "whoami", exitCode: 0 }),
+    );
+    emit("thread:changed", { entity: "thread", id: "thr_1", changes: ["events-appended"] });
+    await view.settle();
+    expect(view.row("fourth").messageSeq).toBe(9);
   });
 
   it("CMD-7: the outcome is the exit code, else running, no result recorded, denied, or the status", () => {

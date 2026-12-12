@@ -399,8 +399,8 @@ export function commandPlace(thread: CommandThread | undefined): string {
 const PERSONAL_PROJECT = "proj_personal";
 
 /**
- * CMD-6: bb's app route to the message that ran the command, as bb builds a
- * message link; the thread itself when no message precedes it.
+ * CMD-6: bb's app route to the request that started the command's turn, as
+ * bb builds a message link; the thread itself when no request precedes it.
  */
 export function messageHref(
   row: Pick<CommandRow, "threadId" | "messageSeq">,

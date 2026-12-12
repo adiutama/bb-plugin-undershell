@@ -37,8 +37,8 @@ export const commandRowSchema = z.object({
   /** CMD-13: `durationMs` when recorded, else from start to completion; null when unknown. */
   durationMs: z.number().nullable(),
   /**
-   * CMD-6: the seq of the message that ran it, for `@thread:<threadId>#msg=<seq>`;
-   * null when its thread has no message before it.
+   * CMD-6: the seq of the request that started its turn, for the thread link's
+   * `#msg=<seq>`; null when none was read before it.
    */
   messageSeq: z.number().int().nullable(),
   /** CMD-13: bb cut its recorded output ("Copy recorded output"). */

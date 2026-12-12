@@ -64,7 +64,7 @@ export interface CommandRecord {
   approvalStatus: string | null;
   exitCode: number | null;
   durationMs: number | null;
-  /** CMD-6: the seq of the message that ran it. */
+  /** CMD-6: the seq of the request that started its turn. */
   messageSeq: number | null;
   truncated: boolean;
 }
@@ -181,9 +181,9 @@ export interface Fold {
 
 /**
  * Folds events, oldest first, into command records. `known` holds what was
- * stored of the commands they touch. A command's message is the last message
- * at or before its start (CMD-6); `lastMessageSeq` is the one before the
- * first event.
+ * stored of the commands they touch. A command's message is the request that
+ * started its turn, the last one at or before its start (CMD-6); `start`
+ * holds the messages before the first event.
  */
 export function foldEvents(
   events: readonly SlimEvent[],
@@ -200,7 +200,7 @@ export function foldEvents(
       continue;
     }
     const previous = records.get(event.item.id) ?? known.get(event.item.id);
-    records.set(event.item.id, applyCommandEvent(previous, event, lastMessageSeq));
+    records.set(event.item.id, applyCommandEvent(previous, event, lastRequestSeq));
   }
   return { records, lastMessageSeq, lastRequestSeq };
 }

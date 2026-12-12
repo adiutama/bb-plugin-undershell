@@ -39,9 +39,8 @@ and MCP calls are not listed.
   it for the full date), the command on one line (point at it to read it
   whole; Codex's `bash -lc '…'` or `bash -lc "…"` wrapper is taken off), the
   thread's title, archived threads and side chats included (a link that opens
-  the thread at the message that ran the command; point at it for `project ›
-  environment`), the project, and the
-  exit code, red when not 0. A command still going shows **running**; one
+  the thread at the request that started the command's turn; point at it for
+  `project › environment`), the project, and the exit code, red when not 0. A command still going shows **running**; one
   whose turn ended without a result shows **no result recorded**; one you
   denied shows **denied**.
 - **Where** narrows to a project or one of its environments; **Failed** (exit
