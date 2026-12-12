@@ -1,6 +1,6 @@
 # Keep bare git diff, show and log -p quick, though they run configured diff helpers
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-12
 - Supersedes: none
 - Superseded by: none
