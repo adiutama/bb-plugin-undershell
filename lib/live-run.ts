@@ -63,13 +63,6 @@ function lastBytes(text: string): string {
 /** rtk's compact output, or null when rtk is missing, has no such filter, or fails. */
 export type RtkPipe = (filter: string, input: string) => Promise<string | null>;
 
-/** Runs a command in a shell of its own, its output and errors as one stream. */
-export type ShellRun = (
-  command: string,
-  cwd: string | undefined,
-  signal: AbortSignal | undefined,
-) => Promise<{ exitCode: number; output: string }>;
-
 /** LIVE-11: the output for the agent: rtk's when the runner has a filter and rtk works, else the tail. */
 async function agentOutput(command: string, text: string, rtk: RtkPipe): Promise<string> {
   const filter = rtkFilterFor(command);
@@ -96,7 +89,7 @@ export interface RunTerminals {
 
 export interface RunInput {
   command: string;
-  threadId: string | undefined;
+  threadId: string;
   cwd: string | undefined;
   signal: AbortSignal | undefined;
 }
@@ -104,7 +97,6 @@ export interface RunInput {
 export interface RunDeps {
   terminals: RunTerminals;
   rtk: RtkPipe;
-  shell: ShellRun;
   pollMs: number;
 }
 
@@ -121,7 +113,7 @@ const sleep = (ms: number, signal: AbortSignal | undefined) =>
 const EXIT_UNKNOWN = 1;
 
 /** LIVE-1, LIVE-2: waits for the terminal's command, reading its output; stops waiting, and leaves it running, on abort. */
-async function waitInTerminal(input: RunInput & { threadId: string }, deps: RunDeps) {
+async function waitInTerminal(input: RunInput, deps: RunDeps) {
   const { id } = await deps.terminals.create({
     cols: 120,
     rows: 32,
@@ -142,14 +134,13 @@ async function waitInTerminal(input: RunInput & { threadId: string }, deps: RunD
   return { exitCode: EXIT_UNKNOWN, raw };
 }
 
-/** LIVE-1: runs the command, in the thread's terminal when there is a thread; its exit code and the agent's output. */
+/** LIVE-1: what `run` says when it is called with no thread, so it starts nothing. */
+export const NO_THREAD =
+  "run starts commands in a bb thread's terminal, and this call has no bb thread (BB_THREAD_ID is not set), so it started nothing. Run the command directly.\n";
+
+/** LIVE-1: runs the command in the thread's terminal; its exit code and the agent's output. */
 export async function runLive(input: RunInput, deps: RunDeps) {
-  const { exitCode, raw } = input.threadId
-    ? await waitInTerminal({ ...input, threadId: input.threadId }, deps)
-    : await deps.shell(input.command, input.cwd, input.signal).then((ran) => ({
-        exitCode: ran.exitCode,
-        raw: ran.output,
-      }));
+  const { exitCode, raw } = await waitInTerminal(input, deps);
   const stdout = await agentOutput(input.command, terminalText(raw), deps.rtk);
   return { exitCode, stdout };
 }
@@ -172,17 +163,3 @@ function pipeThrough(program: string, args: string[], input: string): Promise<st
 /** LIVE-11: `rtk pipe -f <filter>`, when rtk is on PATH. */
 export const rtkPipe: RtkPipe = (filter, input) =>
   pipeThrough("rtk", ["pipe", "-f", filter], input);
-
-/** LIVE-1: the command in `sh -c`, outside bb. */
-export const shellRun: ShellRun = (command, cwd, signal) =>
-  new Promise((resolve) => {
-    const child = spawn("sh", ["-c", command], { cwd, signal, stdio: ["ignore", "pipe", "pipe"] });
-    let output = "";
-    const add = (data: string) => {
-      output = (output + data).slice(-HELD_MAX_CHARS);
-    };
-    child.stdout.setEncoding("utf8").on("data", add);
-    child.stderr.setEncoding("utf8").on("data", add);
-    child.on("error", (cause) => resolve({ exitCode: 127, output: `${output}${cause.message}\n` }));
-    child.on("close", (code) => resolve({ exitCode: code ?? EXIT_UNKNOWN, output }));
-  });

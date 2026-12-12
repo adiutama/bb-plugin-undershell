@@ -126,15 +126,18 @@ describe("live output: run", () => {
     expect(ran.status).not.toBe(0);
   });
 
-  it("LIVE-1: without a thread, runs the command in its own shell, with the same result", async () => {
+  it("LIVE-1: without a thread, starts nothing, says to run the command directly, and exits 2", async () => {
     const terminals = terminalsFor([], 0);
-    const shell = vi.fn(async () => ({ exitCode: 2, output: "\x1b[1mfailed\x1b[0m\n" }));
-    const server = await runServer(terminals, { shell });
+    const runHook = vi.fn<HookRunner>(async () => null);
+    await hooksFile(join(home, ".claude", "settings.json"), [bashHook("sh guard.sh")]);
+    const server = await runServer(terminals, { runHook });
     const result = await server.runCli(["run", "--", "npm", "test"], { cwd: "/Users/me/kai" });
-    expect(shell).toHaveBeenCalledWith("npm test", "/Users/me/kai", undefined);
-    expect(terminals.create).not.toHaveBeenCalled();
     expect(result.exitCode).toBe(2);
-    expect(result.stdout).toBe("failed\n");
+    expect(result.stderr).toMatch(/no bb thread/i);
+    expect(result.stderr).toMatch(/run (the command|it) directly/i);
+    expect(result.stdout ?? "").toBe("");
+    expect(terminals.create).not.toHaveBeenCalled();
+    expect(runHook).not.toHaveBeenCalled();
   });
 
   it("LIVE-2: when the caller is cut off, the command keeps running in its terminal", async () => {

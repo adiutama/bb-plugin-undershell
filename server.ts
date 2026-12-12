@@ -16,7 +16,7 @@ import {
   SANDBOXED,
 } from "./lib/live-commands";
 import { guardDenial, type HookRunner, runHookCommand } from "./lib/live-guards";
-import { type RtkPipe, rtkPipe, runLive, type ShellRun, shellRun } from "./lib/live-run";
+import { NO_THREAD, type RtkPipe, rtkPipe, runLive } from "./lib/live-run";
 import { setUpHooks } from "./lib/live-setup";
 import { SERVICE_NAME, UpServers } from "./lib/live-up";
 import { Services, type ServicesOptions } from "./lib/services";
@@ -43,15 +43,13 @@ export interface LiveOptions {
   pollMs?: number;
   /** `rtk pipe -f <filter>` (LIVE-11). */
   rtk?: RtkPipe;
-  /** A shell of its own, for `run` outside a thread (LIVE-1). */
-  shell?: ShellRun;
   /** Runs one of the user's other hooks for `run` (LIVE-15). */
   runHook?: HookRunner;
 }
 
 /** LIVE-2: what `run --help` tells the agent before it waits. */
 const RUN_DESCRIPTION =
-  "Runs the command in a new terminal of the calling bb thread, so the user can watch it live: the thread's terminal titled with the command. Waits for it to end, prints its output (made compact by rtk for test runners and type checkers, else its last 64 KB), and exits with its exit code. If the wait is cut off (Ctrl-C, or a tool timeout), the command keeps running in that terminal: give the Bash tool a longer timeout for a long command. Only in a thread running in Full Access: in a sandboxed thread it starts nothing and exits 2, and you run the command directly. Outside a bb thread, it runs the command in its own shell. Quote a command with pipes, `&&` or redirects as one argument: bb undershell run -- 'npm test 2>&1 | tail -5'.";
+  "Runs the command in a new terminal of the calling bb thread, so the user can watch it live: the thread's terminal titled with the command. Waits for it to end, prints its output (made compact by rtk for test runners and type checkers, else its last 64 KB), and exits with its exit code. If the wait is cut off (Ctrl-C, or a tool timeout), the command keeps running in that terminal: give the Bash tool a longer timeout for a long command. Only in a thread running in Full Access: in a sandboxed thread it starts nothing and exits 2, and you run the command directly. Outside a bb thread it starts nothing and exits 2. Quote a command with pipes, `&&` or redirects as one argument: bb undershell run -- 'npm test 2>&1 | tail -5'.";
 
 export default function plugin(bb: BbPluginApi) {
   return createPlugin(bb);
@@ -144,8 +142,10 @@ export async function createPlugin(
                 hint: "Pass it after --: bb undershell run -- npm test",
               });
             }
+            // LIVE-1: with no thread there is no terminal to run it in.
+            if (!ctx.threadId) return { exitCode: 2, stderr: NO_THREAD };
             // LIVE-17: a terminal would take a sandboxed thread's command out of its sandbox.
-            if (ctx.threadId && !(await runsUnsandboxed(ctx.threadId, permissionModeOf))) {
+            if (!(await runsUnsandboxed(ctx.threadId, permissionModeOf))) {
               return { exitCode: 2, stderr: SANDBOXED.run };
             }
             // LIVE-15: another of the user's guards may still deny it.
@@ -161,7 +161,6 @@ export async function createPlugin(
               {
                 terminals: bb.sdk.terminals,
                 rtk: liveOptions.rtk ?? rtkPipe,
-                shell: liveOptions.shell ?? shellRun,
                 pollMs: liveOptions.pollMs ?? 500,
               },
             );
