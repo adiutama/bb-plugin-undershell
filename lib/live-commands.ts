@@ -51,6 +51,75 @@ const PREPROCESSES = /^--pre(?:-glob)?(?:=|$)/;
 /** LIVE-4: `git`'s options that run an external diff or text conversion program. */
 const GIT_RUNS: ReadonlySet<string> = new Set(["--ext-diff", "--textconv"]);
 
+/** LIVE-4: `git`'s `--output`, which writes its output to a file, the file after `=` or as the next word. */
+const GIT_WRITES = /^--output(?:=|$)/;
+
+/** LIVE-4: a `git` option the quick list leaves out. */
+const gitLeavesOut = (arg: string): boolean => GIT_RUNS.has(arg) || GIT_WRITES.test(arg);
+
+/** LIVE-4: one `sed` address: a line number, `$`, or `/re/` with no flag after it. */
+const SED_ADDRESS = String.raw`(?:\d+|\$|/(?:[^/\\]|\\.)*/)`;
+
+/**
+ * LIVE-4: a `sed` script that only prints: `p` commands, split by `;`, each
+ * after at most an address or a range of two, and `!`. No two blank runs
+ * touch, so a long script is read in one pass.
+ */
+const SED_PRINTS = new RegExp(
+  String.raw`^(?:[ \t]*(?:${SED_ADDRESS}(?:[ \t]*,[ \t]*${SED_ADDRESS})?[ \t]*)?(?:![ \t]*)?p[ \t]*(?:;|$))+$`,
+);
+
+/** LIVE-4: `sed`'s options that only quiet it or pick its regex syntax, alone or in a cluster. */
+const SED_FLAGS = /^(?:-[nEr]+|--quiet|--silent|--regexp-extended)$/;
+
+/** LIVE-4: the `sed` options that quiet it, so it prints only what its script prints. */
+const SED_QUIET = /^(?:-[Er]*n[nEr]*e?|--quiet|--silent)$/;
+
+/** LIVE-4: `-e` alone or ending a cluster of flags: the next word is a script. */
+const SED_TAKES_SCRIPT = /^-[nEr]*e$/;
+
+/** What a word of `sed`'s is: a script given with `-e`, a flag, an operand, or anything else. */
+interface SedWord {
+  kind: "script" | "flag" | "operand" | "other";
+  text: string;
+}
+
+/** What `sed`'s word at `at` is; an `-e` takes the word after it as its script. */
+function sedWord(args: readonly string[], at: number): SedWord {
+  const arg = args[at] ?? "";
+  if (SED_TAKES_SCRIPT.test(arg)) return { kind: "script", text: args[at + 1] ?? "" };
+  if (SED_FLAGS.test(arg)) return { kind: "flag", text: arg };
+  return { kind: arg.startsWith("-") ? "other" : "operand", text: arg };
+}
+
+/** `sed`'s words, each read as sed does, in a loop so no command is too long to read (LIVE-3). */
+function sedWords(args: readonly string[]): SedWord[] {
+  const words: SedWord[] = [];
+  for (let at = 0; at < args.length; at += SED_TAKES_SCRIPT.test(args[at] ?? "") ? 2 : 1) {
+    words.push(sedWord(args, at));
+  }
+  return words;
+}
+
+/**
+ * LIVE-4: `sed` only prints: it is quieted with `-n`, takes no option but
+ * flags and `-e`, and its scripts (the `-e` ones, else its first operand) are
+ * addresses and `p` only. Anything else (`-i` in any spelling, `-f`, `w`, `e`,
+ * `r`, `s`) is not quick.
+ */
+function sedPrints(args: readonly string[]): boolean {
+  const words = sedWords(args);
+  const given = words.filter(({ kind }) => kind === "script");
+  const scripts =
+    given.length > 0 ? given : words.filter(({ kind }) => kind === "operand").slice(0, 1);
+  return (
+    args.some((arg) => SED_QUIET.test(arg)) &&
+    !words.some(({ kind }) => kind === "other") &&
+    scripts.length > 0 &&
+    scripts.every(({ text }) => SED_PRINTS.test(text))
+  );
+}
+
 /** `printf -v <name>` sets a variable instead of printing, the name apart or attached. */
 const ASSIGNS = /^-v/;
 
@@ -133,14 +202,14 @@ const QUICK: Readonly<Record<string, QuickTest>> = {
   grep: always,
   rg: unexpanded((args) => !args.some((arg) => PREPROCESSES.test(arg))),
   find: unexpanded((args) => !args.some((arg) => FIND_ACTIONS.has(arg))),
-  sed: asWritten((args) => args.includes("-n")),
+  sed: asWritten(sedPrints),
   pwd: always,
   echo: always,
   printf: asWritten((args) => !args.some((arg) => ASSIGNS.test(arg))),
   which: always,
   bb: always,
   cd: always,
-  git: asWritten((args) => quickGit(args) && !args.some((arg) => GIT_RUNS.has(arg))),
+  git: asWritten((args) => quickGit(args) && !args.some(gitLeavesOut)),
 };
 
 /** LIVE-4: the last exit code, the one expansion a quick command may hold, and only in this program's part. */
@@ -442,7 +511,7 @@ const runLines = (command: string): readonly string[] => [
 
 /** LIVE-2, LIVE-3: the reason's opening for a command that holds a `run` call, which no suggested `run` wraps. */
 const SPLIT_LINES: readonly string[] = [
-  `Undershell runs long commands in a bb terminal, so the user can watch them live. This command already holds a ${RUN_CALL}, and the hook never wraps one in another: run each ${RUN_CALL} call as its own command, and the rest through ${RUN_PREFIX}'<the rest>'.`,
+  `Undershell runs long commands in a bb terminal, so the user can watch them live. This command may hold a ${RUN_CALL}, and the hook never wraps one in another: run each ${RUN_CALL} call as its own command, and the rest through ${RUN_PREFIX}'<the rest>'.`,
   "Each runs in this thread's terminal titled with its command and returns the output and exit code when it ends.",
 ];
 

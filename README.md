@@ -182,18 +182,22 @@ that is not quick with the exact `bb undershell run -- …` to run instead, and
 the agent runs that. Quick commands only read or print: `ls`, `cat`, `head`,
 `tail` without `-f`, `wc`, `grep`, `rg` without `--pre` or `--pre-glob`,
 `find` without `-exec`, `-execdir`, `-ok`, `-okdir`, `-delete`, `-fprint`,
-`-fprint0`, `-fprintf` or `-fls`, `sed -n`, `pwd`, `echo`, `printf` without
-`-v`, `which`, `bb`, and `git status`, `diff`, `log`, `show`, `rev-parse` and
-`branch` in its listing forms (`git branch -a`, `git branch --list feat`; not
-`git branch new` or `git branch -d old`), without `--ext-diff` or
-`--textconv`, also as `git -C <folder> …`. They may be piped or chained
+`-fprint0`, `-fprintf` or `-fls`, `sed -n` that only prints (addresses and
+`p`, as in `sed -n '10,20p' f`; not `-i`, `-f`, or a script with `w`, `e`,
+`r` or `s`), `pwd`, `echo`, `printf` without `-v`, `which`, `bb`, and
+`git status`, `diff`, `log`, `show`, `rev-parse` and `branch` in its listing
+forms (`git branch -a`, `git branch --list feat`; not `git branch new` or
+`git branch -d old`), without `--ext-diff`, `--textconv` or `--output`, also
+as `git -C <folder> …`. A bare `git diff`, `show` or `log -p` stays quick
+even when your git config sets a diff or text-conversion helper, since that
+helper is your own configuration. They may be piped or chained
 together, and any part may write its output to a file with `>` or `>>`
 (`printf 'done\n' >> notes.txt`). The quick list also includes `cd`, so the
 folder it moves to is the one the agent's next command starts in; `export` and
 `source` are not on it, since neither lasts past the command. An `echo` of the
 last exit code (`ls; echo "exit=$?"`) is quick, and so is a
 `bb undershell run -- '…'` followed only by quick parts. For a command that
-already holds a `bb undershell run`, the hook never suggests wrapping it in
+may hold a `bb undershell run`, the hook never suggests wrapping it in
 another: it asks the agent to run each call on its own.
 
 The check reads the words the shell builds, so a redirection is never taken

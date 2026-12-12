@@ -126,6 +126,17 @@ describe("live output: the quick list", () => {
     "ls 1>&2",
     "ls 2>&-",
     "ls >&-",
+    // sed that only prints: -n, and a script of addresses and p.
+    "sed -n '10,20p' f",
+    "sed -n '/foo/p' f",
+    "sed -n '$p' f",
+    "sed -n 5p",
+    "sed -n '1p;3p' f",
+    "sed -n '/a/,/b/p' f",
+    "sed -n '3!p' f",
+    "sed -nE '/a|b/p' f",
+    "sed -n -e 1p -e '$p' f",
+    "sed --quiet 2p f",
     // git branch in its listing forms.
     "git branch",
     "git branch -vv",
@@ -249,6 +260,38 @@ describe("live output: the quick list", () => {
     "ls &>|f",
     "ls 2>&-x",
     "ls 2>&1x",
+    // M6-W2: sed that writes, runs a program, reads another file, or anything else but printing.
+    "sed -n -i '' 's/a/b/p' f",
+    "sed -n -i.bak 1p f",
+    "sed -ni 1p f",
+    "sed -in 1p f",
+    "sed -n --in-place 1p f",
+    "sed -n 1p f -i",
+    "sed -n -I '' 1p f",
+    "sed -n 'w out' f",
+    "sed -n '1W out' f",
+    "sed -n '1e npm test' f",
+    "sed -n 's/a/b/w out' f",
+    "sed -n 's/a/b/e' f",
+    "sed -n 's/a/b/p' f",
+    "sed -n '1r other' f",
+    "sed -n '1R other' f",
+    "sed -n -f script.sed f",
+    "sed -n --file=script.sed f",
+    "sed -n -s 1p f",
+    "sed -n '1d' f",
+    "sed -n '1p;1w out' f",
+    "sed -n -e 1p -e 'w out' f",
+    "sed -n -e",
+    "sed -n",
+    "sed -n '\\%a%p' f",
+    "sed -n '/a/Ip' f",
+    "sed 1p f",
+    // M6-N1: git writing its own output to a file.
+    "git log --output=out",
+    "git diff --output out",
+    "git show HEAD --output=out",
+    "git -C app log -p --output=out",
     // R5-W3a: git branch that creates, deletes, renames, copies or configures a branch.
     "git branch feat",
     "git branch -d old",
@@ -304,6 +347,9 @@ describe("live output: the quick list", () => {
     expect(isQuick(`${lists}; npm test`)).toBe(false);
     expect(isQuick(longLine)).toBe(true);
     expect(isQuick(`npm test ${"a ".repeat(50_000)}`)).toBe(false);
+    expect(isQuick(`sed -n '${"1 , 2 ! p ;".repeat(10_000)}' f`)).toBe(true);
+    expect(isQuick(`sed -n '/${"a".repeat(100_000)}' f`)).toBe(false);
+    expect(isQuick(`sed -n '${" ".repeat(100_000)}' f`)).toBe(false);
     expect(await decide(lists)).toBeNull();
     expect(await decide(longLine)).toBeNull();
     for (const command of [
@@ -463,6 +509,11 @@ const ESCAPES = [
   "ls &>>log npm test",
   "git branch -a",
   "git branch feat",
+  "sed -n '10,20p' app.log",
+  "sed -n -i '' 's/a/b/p' app.log",
+  "sed -n 'w out' app.log",
+  "git log --output=out",
+  "git diff --output out",
   "bb >|f undershell run -- 'x'; npm test",
   "bb >!f undershell run -- 'x'; npm test",
   "bb <<<x undershell run -- 'x'; npm test",
@@ -794,6 +845,7 @@ describe("live output: the hook", () => {
       expect(reason, command).not.toMatch(/Run this instead/);
       expect(reason).not.toContain(runCommandFor(command));
       expect(reason).toMatch(/run each bb undershell run call as its own command/i);
+      expect(reason).toMatch(/This command may hold a bb undershell run/);
       expect(reason).toContain("bb undershell run -- '<the rest>'");
       // LIVE-2 and LIVE-16 hold for this reason too.
       expect(reason).toMatch(/keeps running/);
