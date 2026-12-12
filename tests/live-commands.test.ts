@@ -47,6 +47,10 @@ describe("live output: Commands", () => {
     expect(routedCommand("bb undershell run -- npm test | cat")).toBeNull();
     expect(routedCommand("bb undershell run -- 'npm test' && ls")).toBeNull();
     expect(routedCommand("bb undershell run -- 'npm test' extra")).toBeNull();
+    // A line break ends the wrapper's call: the CLI got only the words before it.
+    expect(routedCommand("bb undershell run -- npm\ntest")).toBeNull();
+    expect(routedCommand("bb undershell run -- npm\ttest")).toBe("npm test");
+    expect(isRedirectedAttempt("npm test", "bb undershell run -- npm\ntest")).toBe(false);
     expect(unwrapCommand("bb undershell run -- npm test | cat")).toBe(
       "bb undershell run -- npm test | cat",
     );

@@ -61,9 +61,14 @@ function literalDoubleQuotedWord(word: string): string | null {
   return /[$`]/.test(unescaped) ? null : doubleQuotedWord(word);
 }
 
-/** Words the shell reads as written, joined by one space as a passthrough CLI joins them; null for any other. */
+/**
+ * Words the shell reads as written, split on spaces and tabs and joined by one
+ * space as a passthrough CLI joins them; null for any other, and for any line
+ * break, which ends the call there.
+ */
 function plainWords(text: string): string | null {
-  const words = text.trim().split(/\s+/);
+  if (/[\r\n]/.test(text)) return null;
+  const words = text.trim().split(/[ \t]+/);
   return words.every((word) => PLAIN_WORD.test(word)) ? words.join(" ") : null;
 }
 
