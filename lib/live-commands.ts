@@ -8,7 +8,8 @@ type QuickTest = (args: readonly string[]) => boolean;
 
 const always: QuickTest = () => true;
 
-const FOLLOW_FLAGS: ReadonlySet<string> = new Set(["-f", "-F", "--follow"]);
+/** `tail` follows with `-f` or `-F`, alone or in a cluster of short flags, or any `--follow…`. */
+const FOLLOWS = /^-[^-\s]*[fF]|^--follow(?:=|$)/;
 
 const QUICK_GIT: ReadonlySet<string> = new Set([
   "status",
@@ -24,7 +25,7 @@ const QUICK: Readonly<Record<string, QuickTest>> = {
   ls: always,
   cat: always,
   head: always,
-  tail: (args) => !args.some((arg) => FOLLOW_FLAGS.has(arg)),
+  tail: (args) => !args.some((arg) => FOLLOWS.test(arg)),
   wc: always,
   grep: always,
   rg: always,
