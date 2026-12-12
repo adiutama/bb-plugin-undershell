@@ -1,0 +1,180 @@
+// Which agent commands run live in a bb terminal (ADR 202612120650): the quick
+// list a command must be on to stay in the agent's own shell (LIVE-4), the
+// `bb undershell run` command the hook redirects the rest to (LIVE-3), and how
+// a routed command reads back (LIVE-7). Pure: strings in, plain values out.
+import { shellArgument, unquoteArgument } from "./shell-words";
+
+type QuickTest = (args: readonly string[]) => boolean;
+
+const always: QuickTest = () => true;
+
+const FOLLOW_FLAGS: ReadonlySet<string> = new Set(["-f", "-F", "--follow"]);
+
+const QUICK_GIT: ReadonlySet<string> = new Set([
+  "status",
+  "diff",
+  "log",
+  "show",
+  "branch",
+  "rev-parse",
+]);
+
+/** LIVE-4: the quick list, by first word; the test reads the words after it. */
+const QUICK: Readonly<Record<string, QuickTest>> = {
+  ls: always,
+  cat: always,
+  head: always,
+  tail: (args) => !args.some((arg) => FOLLOW_FLAGS.has(arg)),
+  wc: always,
+  grep: always,
+  rg: always,
+  find: always,
+  sed: (args) => args.includes("-n"),
+  pwd: always,
+  echo: always,
+  which: always,
+  bb: always,
+  git: (args) => QUICK_GIT.has(args[0] ?? ""),
+};
+
+/**
+ * What separates a command's parts, outside quotes: a pipe, `;`, `&&`, `||`,
+ * a line break, or `&` sending a part to the background (not `2>&1` or `&>`).
+ */
+const SEPARATOR = /\|\||&&|\||;|\n|(?<![<>])&(?!>)/y;
+
+/** The separator starting at `at`, else null. */
+function separatorAt(command: string, at: number): string | null {
+  SEPARATOR.lastIndex = at;
+  return SEPARATOR.exec(command)?.[0] ?? null;
+}
+
+/** Command substitution runs a command inside a word, out of the quick list's sight. */
+const SUBSTITUTION = /\$\(|`/;
+
+const QUOTES: Readonly<Record<string, string>> = { "'": "'", '"': '"' };
+
+/** The command's parts and words, split outside quotes; quotes are dropped from the words. */
+function commandParts(command: string): string[][] {
+  const parts: string[][] = [[]];
+  let word: string | null = null;
+  let quote: string | null = null;
+  const endWord = () => {
+    if (word !== null) parts.at(-1)?.push(word);
+    word = null;
+  };
+  for (let i = 0; i < command.length; i++) {
+    const char = command.charAt(i);
+    if (quote) {
+      if (char === quote) quote = null;
+      else word = (word ?? "") + char;
+      continue;
+    }
+    const separator = separatorAt(command, i);
+    if (separator) {
+      endWord();
+      parts.push([]);
+      i += separator.length - 1;
+    } else if (QUOTES[char]) {
+      quote = QUOTES[char] ?? null;
+      word = word ?? "";
+    } else if (/\s/.test(char)) {
+      endWord();
+    } else {
+      word = (word ?? "") + char;
+    }
+  }
+  endWord();
+  return parts;
+}
+
+function quickPart(words: readonly string[]): boolean {
+  const [first, ...args] = words;
+  const test = first === undefined ? undefined : QUICK[first];
+  return test?.(args) ?? false;
+}
+
+/** LIVE-4: every part of the command is on the quick list, and nothing runs inside a word. */
+export function isQuick(command: string): boolean {
+  if (SUBSTITUTION.test(command)) return false;
+  const parts = commandParts(command);
+  return parts.every((words) => words.length > 0 && quickPart(words));
+}
+
+const RUN_PREFIX = "bb undershell run -- ";
+
+/** LIVE-3: the exact command the hook gives the agent to run instead. */
+export function runCommandFor(command: string): string {
+  return `${RUN_PREFIX}${shellArgument(command)}`;
+}
+
+/** LIVE-1, LIVE-12: a terminal's title for a command, on one line. */
+export function terminalTitleFor(command: string): string {
+  return command.replace(/\s+/g, " ").trim();
+}
+
+/** LIVE-7: the command a recorded `bb undershell run -- <command>` ran; null for any other. */
+export function routedCommand(recorded: string): string | null {
+  if (!recorded.startsWith(RUN_PREFIX)) return null;
+  const argument = recorded.slice(RUN_PREFIX.length).trim();
+  return argument === "" ? null : unquoteArgument(argument);
+}
+
+/** LIVE-3: a command that already goes through `bb undershell`. */
+const THROUGH_UNDERSHELL = /^\s*bb\s+undershell(?:\s|$)/;
+
+/** What the hook tells the agent (LIVE-2, LIVE-3). */
+function denyReason(command: string): string {
+  const title = terminalTitleFor(command);
+  return [
+    `Undershell runs long commands in a bb terminal, so the user can watch them live. Run this instead: ${runCommandFor(command)}`,
+    `It runs in this thread's terminal titled "${title}" and returns the output and exit code when it ends.`,
+    "If your wait is cut off (a tool timeout), the command keeps running in that terminal; give the Bash tool a longer timeout for a long command.",
+  ].join("\n");
+}
+
+export interface HookDenial {
+  hookSpecificOutput: {
+    hookEventName: "PreToolUse";
+    permissionDecision: "deny";
+    permissionDecisionReason: string;
+  };
+}
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** The Bash command in the hook's input; null when there is none. */
+function commandIn(input: string): string | null {
+  try {
+    const data: unknown = JSON.parse(input);
+    const toolInput = isObject(data) ? data.tool_input : null;
+    const command = isObject(toolInput) ? toolInput.command : null;
+    return typeof command === "string" ? command : null;
+  } catch {
+    return null;
+  }
+}
+
+/** LIVE-3: whether the command is left to run as it is. */
+function letsRun(command: string | null, threadId: string | undefined): boolean {
+  if (!threadId || command === null) return true;
+  return THROUGH_UNDERSHELL.test(command) || isQuick(command);
+}
+
+/**
+ * LIVE-3: the hook's answer to a `PreToolUse` Bash call, the same for Claude
+ * Code and Codex: a denial that gives the `run` command, or null to let the
+ * command run unchanged. It never rewrites.
+ */
+export function hookDecision(input: string, threadId: string | undefined): HookDenial | null {
+  const command = commandIn(input);
+  if (command === null || letsRun(command, threadId)) return null;
+  return {
+    hookSpecificOutput: {
+      hookEventName: "PreToolUse",
+      permissionDecision: "deny",
+      permissionDecisionReason: denyReason(command),
+    },
+  };
+}

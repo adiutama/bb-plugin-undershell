@@ -1,0 +1,127 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { isQuick, runCommandFor } from "../lib/live-commands";
+import {
+  disposeServers,
+  servicesMachine,
+  servicesWorld,
+  startServer,
+} from "./fixtures/services-world";
+
+afterEach(async () => {
+  await disposeServers();
+});
+
+/** The hook's stdin, as Claude Code and Codex send it for a Bash call. */
+const hookInput = (command: unknown) =>
+  JSON.stringify({
+    session_id: "s1",
+    hook_event_name: "PreToolUse",
+    tool_name: "Bash",
+    tool_input: { command },
+    cwd: "/Users/me/kai",
+  });
+
+async function hook(command: unknown, threadId: string | null = "thr_map") {
+  const server = await startServer(servicesWorld(), servicesMachine());
+  return server.runCli(["hook", "--input", hookInput(command)], threadId ? { threadId } : {});
+}
+
+describe("live output: the quick list", () => {
+  it.each([
+    "ls -la",
+    "cat package.json",
+    "head -20 README.md",
+    "tail -n 50 log.txt",
+    "wc -l lib/*.ts",
+    'grep -rn "foo|bar" lib',
+    "rg useSdk components",
+    "find . -name '*.ts'",
+    "sed -n 1,40p lib/commands.ts",
+    "pwd",
+    "echo hi",
+    "which node",
+    "bb status",
+    "git status --short",
+    "git diff docs",
+    "git log --oneline -5",
+    "git show HEAD",
+    "git branch -a",
+    "git rev-parse HEAD",
+    "git status && git diff | head -40",
+    "ls; pwd",
+    "cat a.txt || echo missing",
+    "cat a.txt 2>&1 | head",
+  ])("LIVE-4: %s is quick", (command) => {
+    expect(isQuick(command)).toBe(true);
+  });
+
+  it.each([
+    "npm test",
+    "tail -f server.log",
+    "tail -F server.log",
+    "sed -i s/a/b/ file",
+    "git commit -m wip",
+    "git push",
+    "git status && npm test",
+    "ls | xargs npm test",
+    "cat package.json; npm run build",
+    "pnpm vitest run",
+    "ls & npm test",
+    "echo $(npm test)",
+    "echo `npm test`",
+    "",
+  ])("LIVE-4: %s is not quick", (command) => {
+    expect(isQuick(command)).toBe(false);
+  });
+
+  it("LIVE-4: a pipe, ; or && inside quotes does not split the command", () => {
+    expect(isQuick("grep 'a; npm test' file")).toBe(true);
+    expect(isQuick('echo "x && npm test"')).toBe(true);
+  });
+});
+
+describe("live output: the hook", () => {
+  it("LIVE-3: denies a command that is not quick, with the exact run command and how to wait", async () => {
+    const result = await hook("npm test");
+    expect(result.exitCode).toBe(0);
+    const output = JSON.parse(result.stdout ?? "");
+    expect(output.hookSpecificOutput.hookEventName).toBe("PreToolUse");
+    expect(output.hookSpecificOutput.permissionDecision).toBe("deny");
+    const reason: string = output.hookSpecificOutput.permissionDecisionReason;
+    expect(reason).toContain("bb undershell run -- npm test");
+    // LIVE-2: what the agent needs to know before it waits.
+    expect(reason).toContain('terminal titled "npm test"');
+    expect(reason).toMatch(/keeps running/);
+    expect(reason).toMatch(/longer (Bash )?timeout/i);
+    expect(output.hookSpecificOutput).not.toHaveProperty("updatedInput");
+  });
+
+  it("LIVE-3: quotes a command with shell syntax as one argument, so it runs whole", async () => {
+    const command = "npm test 2>&1 | tail -5";
+    const result = await hook(command);
+    const reason = JSON.parse(result.stdout ?? "").hookSpecificOutput.permissionDecisionReason;
+    expect(reason).toContain(runCommandFor(command));
+    expect(runCommandFor(command)).toBe("bb undershell run -- 'npm test 2>&1 | tail -5'");
+    expect(runCommandFor("echo 'it'")).toBe("bb undershell run -- 'echo '\\''it'\\'''");
+  });
+
+  it.each([
+    ["outside bb", "npm test", null],
+    ["a quick command", "git status", "thr_map"],
+    ["a command already through bb undershell", "bb undershell run -- npm test", "thr_map"],
+    ["a command that is not a string", 42, "thr_map"],
+  ])("LIVE-3: lets %s run unchanged", async (_name, command, threadId) => {
+    const result = await hook(command, threadId);
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout ?? "").toBe("");
+  });
+
+  it("LIVE-3: lets the command run when the hook's input is not what it expects", async () => {
+    const server = await startServer(servicesWorld(), servicesMachine());
+    for (const input of ["not json", "[]", "{}", JSON.stringify({ tool_input: null })]) {
+      const result = await server.runCli(["hook", "--input", input], { threadId: "thr_map" });
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout ?? "").toBe("");
+    }
+  });
+});

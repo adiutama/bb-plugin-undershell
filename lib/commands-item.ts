@@ -2,6 +2,7 @@
 // commands (CMD-2), how a command reads (CMD-5), how it ended (CMD-7), where it
 // ran (CMD-9), how long it took (CMD-13) and which message ran it (CMD-6).
 // Pure: events in, plain values out. lib/commands.ts reads and stores them.
+import { doubleQuotedWord, singleQuotedWord } from "./shell-words";
 
 /**
  * The event types the index reads; everything else in a thread is skipped.
@@ -440,22 +441,6 @@ export function backwardEdge(since: number): (event: SlimEvent) => boolean {
 }
 
 const SHELL_WRAP = /^(?:\/[\w.+-]+)*\/?(?:ba|z)?sh -lc (.+)$/s;
-
-/** A shell word made only of single-quoted parts and `\'`; null when it is anything else. */
-function singleQuotedWord(word: string): string | null {
-  const parts = word.match(/'[^']*'|\\'/g);
-  if (!parts || parts.join("") !== word) return null;
-  return parts.map((part) => (part === "\\'" ? "'" : part.slice(1, -1))).join("");
-}
-
-const DOUBLE_QUOTED = /^"((?:[^"\\]|\\[\s\S])*)"$/;
-
-/** A shell word that is one double-quoted string; `\"`, `\\`, `` \` `` and `\$` read as the character. */
-function doubleQuotedWord(word: string): string | null {
-  const quoted = DOUBLE_QUOTED.exec(word);
-  if (quoted?.[1] === undefined) return null;
-  return quoted[1].replace(/\\([\\"`$])/g, "$1");
-}
 
 /** CMD-5: `<shell> -lc '<command>'` or `"<command>"` (Codex) as `<command>`; anything else as recorded. */
 export function unwrapCommand(command: string): string {

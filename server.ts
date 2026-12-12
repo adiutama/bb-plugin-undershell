@@ -8,6 +8,7 @@ import { type BbPluginApi, cliCommand, defineCli, PluginCliError } from "@get-bb
 import { Commands, type CommandsOptions } from "./lib/commands";
 import { commandsContract } from "./lib/commands-contract";
 import { hostContract } from "./lib/host-contract";
+import { hookDecision } from "./lib/live-commands";
 import { Services, type ServicesOptions } from "./lib/services";
 import {
   formatServicesText,
@@ -95,6 +96,23 @@ export async function createPlugin(
                 ? `${JSON.stringify(servicesJson(listing), null, 2)}\n`
                 : formatServicesText(listing, Date.now()),
             };
+          },
+        }),
+        hook: cliCommand({
+          summary: "The PreToolUse hook `setup` installs: send long Bash commands to `run`",
+          description:
+            "Reads a Claude Code or Codex PreToolUse hook input (pass it with --input-stdin). In a bb thread, a Bash command that is not on the quick list is denied with the exact `bb undershell run -- <command>` to run instead; anything else, or any error, lets the command run unchanged.",
+          options: {
+            input: { type: "string", description: "The hook's input JSON", placeholder: "json" },
+          },
+          run(input, ctx) {
+            // LIVE-3: fail open; whatever goes wrong lets the command run.
+            try {
+              const denial = hookDecision(input.options.input ?? "", ctx.threadId);
+              return { exitCode: 0, stdout: denial ? `${JSON.stringify(denial)}\n` : "" };
+            } catch {
+              return { exitCode: 0 };
+            }
           },
         }),
       },

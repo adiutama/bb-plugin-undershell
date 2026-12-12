@@ -1,0 +1,32 @@
+// Reading and writing single shell words: Codex's `<shell> -lc '…'` wrapper
+// (CMD-5) and the command `bb undershell run --` takes (LIVE-3, LIVE-7).
+
+/** A shell word made only of single-quoted parts and `\'`; null when it is anything else. */
+export function singleQuotedWord(word: string): string | null {
+  const parts = word.match(/'[^']*'|\\'/g);
+  if (!parts || parts.join("") !== word) return null;
+  return parts.map((part) => (part === "\\'" ? "'" : part.slice(1, -1))).join("");
+}
+
+const DOUBLE_QUOTED = /^"((?:[^"\\]|\\[\s\S])*)"$/;
+
+/** A shell word that is one double-quoted string; `\"`, `\\`, `` \` `` and `\$` read as the character. */
+export function doubleQuotedWord(word: string): string | null {
+  const quoted = DOUBLE_QUOTED.exec(word);
+  if (quoted?.[1] === undefined) return null;
+  return quoted[1].replace(/\\([\\"`$])/g, "$1");
+}
+
+/** Words the shell reads as written: no quoting, globbing or operators. */
+const PLAIN_WORDS = /^[\w./:=@%+,-]+(?: [\w./:=@%+,-]+)*$/;
+
+/** The command as shell words that give it back whole: as written when plain, else single-quoted. */
+export function shellArgument(command: string): string {
+  if (PLAIN_WORDS.test(command)) return command;
+  return `'${command.replaceAll("'", "'\\''")}'`;
+}
+
+/** `'a'\''b'`, the way `shellArgument` quotes, reads back as one word; anything else as written. */
+export function unquoteArgument(argument: string): string {
+  return singleQuotedWord(argument) ?? argument;
+}
