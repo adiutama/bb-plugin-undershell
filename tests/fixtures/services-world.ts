@@ -5,7 +5,7 @@
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { experimental_createHostEntryHarness } from "@get-bb/plugin-sdk/testing/host";
 import { createHostEntry } from "../../lib/host-entry";
-import { createPlugin } from "../../server";
+import { createPlugin, type LiveOptions } from "../../server";
 import { fakeSdk, thread, type World, world } from "./fake-bb";
 import { agentEnv, type FakeFile, fakeHost, type Machine, machine } from "./fake-host";
 
@@ -236,6 +236,8 @@ export interface ServerOptions {
   beforeCall?: (call: { hostId: string; method: string }) => Promise<void> | undefined;
   now?: () => number;
   scanTimeoutMs?: number;
+  /** The live-output commands' home, terminals poll and `rtk` (ADR 202612120650). */
+  live?: LiveOptions;
 }
 
 /**
@@ -288,10 +290,12 @@ export async function startServer(w: World, m: Machine, options: ServerOptions =
     },
   });
   if (options.ensureTunnel) api.hosts.ensureSharedPortTunnel = options.ensureTunnel;
-  await createPlugin(api, {
-    now: options.now,
-    scanTimeoutMs: options.scanTimeoutMs,
-  });
+  await createPlugin(
+    api,
+    { now: options.now, scanTimeoutMs: options.scanTimeoutMs },
+    {},
+    options.live,
+  );
   disposers.push(async () => {
     await harness.lifecycle.dispose();
     for (const entry of entries.values()) await entry.experimental_dispose();

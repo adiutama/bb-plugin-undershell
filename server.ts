@@ -4,11 +4,13 @@
 // host entry on each host with environments scan, read and signal them there
 // (ADR 202612111332), keeps the Commands view's index of the commands agents
 // ran (ADR 202612110819), and hosts the `bb undershell` CLI command for agents.
+import { homedir } from "node:os";
 import { type BbPluginApi, cliCommand, defineCli, PluginCliError } from "@get-bb/plugin-sdk";
 import { Commands, type CommandsOptions } from "./lib/commands";
 import { commandsContract } from "./lib/commands-contract";
 import { hostContract } from "./lib/host-contract";
 import { hookDecision } from "./lib/live-commands";
+import { setUpHooks } from "./lib/live-setup";
 import { Services, type ServicesOptions } from "./lib/services";
 import {
   formatServicesText,
@@ -25,6 +27,12 @@ const environmentOption = {
   placeholder: "id",
 } as const;
 
+/** What the live-output commands (ADR 202612120650) reach outside bb; tests replace them. */
+export interface LiveOptions {
+  /** The home whose agent settings `setup` changes. */
+  home?: string;
+}
+
 export default function plugin(bb: BbPluginApi) {
   return createPlugin(bb);
 }
@@ -34,6 +42,7 @@ export async function createPlugin(
   bb: BbPluginApi,
   options: ServicesOptions = {},
   commandsOptions: CommandsOptions = {},
+  liveOptions: LiveOptions = {},
 ) {
   const services = new Services(
     bb.sdk,
@@ -96,6 +105,23 @@ export async function createPlugin(
                 ? `${JSON.stringify(servicesJson(listing), null, 2)}\n`
                 : formatServicesText(listing, Date.now()),
             };
+          },
+        }),
+        setup: cliCommand({
+          summary: "Install the hook that runs agents' long commands live in bb terminals",
+          description:
+            "Adds a PreToolUse Bash hook to ~/.claude/settings.json and ~/.codex/hooks.json, keeping everything else in them. In a bb thread, the hook sends each Bash command that is not quick (ls, cat, grep, git status, …) to `bb undershell run`, so it runs in the thread's terminal. Outside bb it does nothing. Running it again changes nothing.",
+          options: {
+            "dry-run": { type: "boolean", description: "Print the change without writing it" },
+            remove: { type: "boolean", description: "Take the hook out" },
+          },
+          async run(input) {
+            const { text, ok } = await setUpHooks({
+              home: liveOptions.home ?? homedir(),
+              remove: input.options.remove === true,
+              dryRun: input.options["dry-run"] === true,
+            });
+            return { exitCode: ok ? 0 : 1, stdout: text };
           },
         }),
         hook: cliCommand({
