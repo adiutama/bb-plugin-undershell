@@ -3,7 +3,7 @@
 // agent service record (ADR 202610180513), unless one with that name already
 // runs in the environment.
 import type { EnvironmentServices } from "./services-cli";
-import { shellWord } from "./shell-words";
+import { posixShellArgv, shellWord } from "./shell-words";
 
 /** The record's service names (SVC-26): what `--name` may be. */
 export const SERVICE_NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
@@ -14,7 +14,7 @@ export interface UpTerminals {
     cols: number;
     rows: number;
     scope: { kind: "thread"; threadId: string };
-    start: { mode: "command"; command: string };
+    start: { mode: "argv"; argv: string[] };
     title: string;
   }): Promise<{ id: string; title: string }>;
   list(args: {
@@ -87,7 +87,7 @@ export async function upServer(
     cols: 120,
     rows: 32,
     scope: { kind: "thread", threadId: input.threadId },
-    start: { mode: "command", command: upCommand(input) },
+    start: { mode: "argv", argv: posixShellArgv(upCommand(input)) },
     title: input.name,
   });
   return `Started ${input.name} in this thread's terminal "${terminal.title}" (${terminal.id}); the user can watch it there and in Undershell. It stops when that terminal closes. \`bb undershell services\` lists it once it listens on a port.\n`;

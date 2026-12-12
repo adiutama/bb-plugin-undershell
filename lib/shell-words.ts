@@ -37,3 +37,20 @@ export function shellWord(text: string): string {
 export function unquoteArgument(argument: string): string {
   return singleQuotedWord(argument) ?? argument;
 }
+
+/**
+ * A terminal's argv that runs `script` the way agents' shells do: in the
+ * user's shell when it is bash or zsh, else bash, as a login shell. A bb
+ * terminal's `command` start runs in the user's own shell, which may not read
+ * POSIX syntax (fish), so `/bin/sh` picks the shell on the terminal's host.
+ */
+export function posixShellArgv(script: string): string[] {
+  return [
+    "/bin/sh",
+    "-c",
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell parameter expansion, not a template.
+    'case "${SHELL##*/}" in bash|zsh) exec "$SHELL" -lc "$1" ;; *) exec bash -lc "$1" ;; esac',
+    "sh",
+    script,
+  ];
+}

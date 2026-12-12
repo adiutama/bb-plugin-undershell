@@ -3,7 +3,7 @@
 // it, and gives the agent its output made compact, and its exit code.
 import { spawn } from "node:child_process";
 import { terminalTitleFor } from "./live-commands";
-import { shellWord } from "./shell-words";
+import { posixShellArgv, shellWord } from "./shell-words";
 import { chunkDecoder, terminalText } from "./terminal-text";
 
 /** LIVE-11: the most of the output the agent gets without an rtk filter. */
@@ -83,7 +83,7 @@ export interface RunTerminals {
     cols: number;
     rows: number;
     scope: { kind: "thread"; threadId: string };
-    start: { mode: "command"; command: string };
+    start: { mode: "argv"; argv: string[] };
     title: string;
   }): Promise<{ id: string }>;
   output(args: { terminalId: string; sinceSeq?: number; signal?: AbortSignal }): Promise<{
@@ -130,7 +130,7 @@ async function waitInTerminal(input: RunInput & { threadId: string }, deps: RunD
     cols: 120,
     rows: 32,
     scope: { kind: "thread", threadId: input.threadId },
-    start: { mode: "command", command: inFolder(input.command, input.cwd) },
+    start: { mode: "argv", argv: posixShellArgv(inFolder(input.command, input.cwd)) },
     title: terminalTitleFor(input.command),
   });
   const decode = chunkDecoder();

@@ -39,7 +39,8 @@ describe("live output: up", () => {
     const args = create.mock.calls[0]?.[0];
     expect(args.scope).toEqual({ kind: "thread", threadId: "thr_map" });
     expect(args.title).toBe("web");
-    const command: string = args.start.command;
+    expect(args.start.argv.slice(0, 2)).toEqual(["/bin/sh", "-c"]);
+    const command: string = args.start.argv.at(-1);
     expect(command).toContain("AGENT_SERVICE_NAME=web");
     expect(command).toContain(
       'AGENT_SERVICE_RECORD="$HOME/.local/state/undershell/env_wt/web/services.json"',

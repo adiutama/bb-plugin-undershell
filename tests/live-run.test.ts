@@ -68,10 +68,10 @@ describe("live output: run", () => {
     const args = terminals.create.mock.calls[0]?.[0];
     expect(args.scope).toEqual({ kind: "thread", threadId: "thr_map" });
     expect(args.title).toBe("npm test");
-    expect(args.start).toEqual({
-      mode: "command",
-      command: "cd /Users/me/kai/apps/api && npm test",
-    });
+    // Through /bin/sh, so a fish user's terminal still reads the command as agents wrote it.
+    expect(args.start.mode).toBe("argv");
+    expect(args.start.argv.slice(0, 2)).toEqual(["/bin/sh", "-c"]);
+    expect(args.start.argv.at(-1)).toBe("cd /Users/me/kai/apps/api && npm test");
     expect(result.exitCode).toBe(3);
     expect(result.stdout).toBe("✓ one\n✗ two\n");
     expect(terminals.close).not.toHaveBeenCalled();
@@ -85,7 +85,7 @@ describe("live output: run", () => {
       cwd: "/Users/me/my repo",
     });
     const args = terminals.create.mock.calls[0]?.[0];
-    expect(args.start.command).toBe("cd '/Users/me/my repo' && npm test 2>&1 | tail -5");
+    expect(args.start.argv.at(-1)).toBe("cd '/Users/me/my repo' && npm test 2>&1 | tail -5");
     expect(args.title).toBe("npm test 2>&1 | tail -5");
   });
 

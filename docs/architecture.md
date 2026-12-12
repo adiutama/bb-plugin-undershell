@@ -221,7 +221,7 @@ agent Bash call ──► PreToolUse hook: [ -z "$BB_THREAD_ID" ] || bb undershe
                       └─► server.ts `hook` ──► lib/live-commands.ts hookDecision: allow, or deny with
                                                  "bb undershell run -- <command>" (LIVE-3, LIVE-4)
 agent runs that ──► server.ts `run` ──► lib/live-run.ts ──► bb.sdk.terminals.create (thread scope,
-                                                             title = command, `cd <cwd> && <command>`)
+                                                             title = command, /bin/sh → bash/zsh -lc `cd <cwd> && <command>`)
                                          polls terminals.output until exited ──► rtk pipe -f / last 64 KB
 Commands page ──► hooks/useLiveTerminals.ts: terminals.list per thread of a running routed row,
                   lib/live-output.ts linkTerminal (LIVE-12) ──► components/live-output.tsx LiveOutput
@@ -243,6 +243,11 @@ Services page ──► a process's BB_TERMINAL_SESSION_ID ──► the same Li
   answers only when its handler returns, so `run` cannot print once its caller
   is gone (LIVE-2): when `ctx.signal` aborts it stops reading and leaves the
   terminal running.
+- **Terminals start through `/bin/sh`**: a bb terminal's `command` start runs
+  in the user's own shell, which may be fish, so `run` and `up` start an argv
+  that hands the script to the user's bash or zsh (else bash) as a login
+  shell, as agents' own shells read it. Found by running `run` against bb
+  0.51 with fish as the login shell.
 - **`up` writes the agent service record from the terminal's own shell**, at
   `$HOME/.local/state/undershell/<environment>/<name>/services.json`, so the
   record is on the host the server runs on.
