@@ -235,13 +235,12 @@ export function CommandsView({ store, visible }: { store: CommandsStore; visible
       toast.error(`Could not retry: ${message(cause)}`);
     });
   };
-  // CMD-15: the 7 days before the oldest shown.
-  const oldest = rows.at(-1)?.createdAt ?? snapshot.since;
-  const canLoadOlder =
-    snapshot.since !== null && snapshot.earliest !== null && snapshot.since > snapshot.earliest;
-  const loadOlder = canLoadOlder
-    ? () => store.loadOlder((oldest ?? Date.now()) - COMMANDS_WINDOW_MS)
-    : null;
+  // CMD-15: the 7 days before the window's start, so an empty week never stalls it.
+  const { since, earliest } = snapshot;
+  const loadOlder =
+    since !== null && earliest !== null && since > earliest
+      ? () => store.loadOlder(since - COMMANDS_WINDOW_MS)
+      : null;
 
   return (
     <TooltipProvider delayDuration={300}>

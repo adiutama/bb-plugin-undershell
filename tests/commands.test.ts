@@ -372,7 +372,7 @@ describe("commands: reading threads", () => {
     expect([...view.threads.keys()].sort()).toEqual(["thr_middle", "thr_newest", "thr_older"]);
   });
 
-  it("CMD-15: Load older reads the 7 days before the oldest shown", async () => {
+  it("CMD-15: Load older reads the 7 days before the window's start", async () => {
     const w = commandsWorld();
     w.events = {
       thr_1: [
@@ -386,7 +386,7 @@ describe("commands: reading threads", () => {
     const view = new Page(call);
     await view.settle();
     expect(view.list().map((row) => row.itemId)).toEqual(["recent"]);
-    view.since = (view.list().at(-1)?.createdAt ?? NOW) - 7 * DAY - 2 * DAY;
+    view.since -= 7 * DAY;
     const answer = await view.settle();
     expect(view.list().map((row) => row.itemId)).toEqual(["recent", "older"]);
     expect(answer.progress).toMatchObject({ total: 1, read: 1 });
