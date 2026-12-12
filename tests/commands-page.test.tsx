@@ -483,8 +483,10 @@ describe("commands page", () => {
     expect(buttons.filter((text) => /^(run|re-?run|stop|kill)\b/i.test(text.trim()))).toEqual([]);
   });
 
-  it("CMD-15: rows show as they arrive; Load older reads the 7 days before the oldest shown, and is gone once nothing is older", async () => {
+  it("CMD-15: rows show as they arrive; each Load older reads the 7 days before the window's start, past empty weeks, and is gone once nothing is older", async () => {
     const fake = sample();
+    // 20 days old: more than 7 days past the oldest row shown.
+    fake.row(commandRow({ itemId: "c0", createdAt: NOW - 20 * DAY, command: "git init" }));
     fake.progress = { total: 3, read: 1, failed: [], reading: true };
     fake.earliest = NOW - 30 * DAY;
     await mountCommands(fake);
@@ -495,14 +497,21 @@ describe("commands page", () => {
     expect(loadOlder()).toBeDisabled();
     fake.progress = { total: 3, read: 3, failed: [], reading: false };
     await advance(COMMANDS_SYNC_MS);
-    const older = loadOlder();
-    if (!older) throw new Error("no Load older");
-    fireEvent.click(older);
-    await advance(5);
-    const oldest = NOW - 40 * MIN;
-    expect(fake.sinces.at(-1)).toBe(oldest - COMMANDS_WINDOW_MS);
+    const clickLoadOlder = async () => {
+      const older = loadOlder();
+      if (!older) throw new Error("no Load older");
+      fireEvent.click(older);
+      await advance(5);
+    };
+    await clickLoadOlder();
+    expect(fake.sinces.at(-1)).toBe(NOW - 2 * COMMANDS_WINDOW_MS);
+    // An empty week: the next click still moves the window back.
     expect(shownCommands()).toHaveLength(4);
-    fake.earliest = oldest - COMMANDS_WINDOW_MS;
+    await clickLoadOlder();
+    expect(fake.sinces.at(-1)).toBe(NOW - 3 * COMMANDS_WINDOW_MS);
+    expect(shownCommands()).toHaveLength(5);
+    expect(shownCommands().at(-1)).toBe("git init");
+    fake.earliest = NOW - 3 * COMMANDS_WINDOW_MS;
     await advance(COMMANDS_SYNC_MS);
     expect(loadOlder()).toBeNull();
   });

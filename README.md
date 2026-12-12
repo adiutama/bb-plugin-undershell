@@ -58,7 +58,8 @@ and MCP calls are not listed.
 - The first load reads the last 7 days, newest threads first, and shows rows as
   they come; the line above the table says how far it got ("Checking more
   threads… (412/1,316)"). A thread that couldn't be read is counted there, with
-  **Retry**. **Load older** at the end reads the 7 days before the oldest row.
+  **Retry**. **Load older** at the end reads the 7 days before those already
+  covered, even when they held no commands.
   An empty result ("No agent commands in the last 7 days.") is only claimed
   once every thread in scope has been read.
 - While the view shows, threads bb reports changed are read again within a
