@@ -29,6 +29,16 @@ export function unwrapShell(command: string): string {
   return singleQuotedWord(wrapped[1]) ?? doubleQuotedWord(wrapped[1]) ?? command;
 }
 
+/**
+ * LIVE-4: the script of `<shell> -lc '<script>'`, or of `"<script>"` when the
+ * shell expands nothing in it; null for anything else.
+ */
+export function literalShellScript(command: string): string | null {
+  const wrapped = SHELL_WRAP.exec(command);
+  if (!wrapped?.[1]) return null;
+  return singleQuotedWord(wrapped[1]) ?? literalDoubleQuotedWord(wrapped[1]);
+}
+
 /** Words the shell reads as written: no quoting, globbing or operators. */
 const PLAIN_WORDS = /^[\w./:=@%+,-]+(?: [\w./:=@%+,-]+)*$/;
 const PLAIN_WORD = /^[\w./:=@%+,-]+$/;

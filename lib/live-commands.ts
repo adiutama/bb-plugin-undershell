@@ -2,7 +2,13 @@
 // list a command must be on to stay in the agent's own shell (LIVE-4), the
 // `bb undershell run` command the hook redirects the rest to (LIVE-3), and how
 // a routed command reads back (LIVE-7). Pure: strings in, plain values out.
-import { cliArgument, shellArgument, unwrapShell } from "./shell-words";
+import {
+  cliArgument,
+  literalShellScript,
+  shellArgument,
+  singleQuotedWord,
+  unwrapShell,
+} from "./shell-words";
 
 type QuickTest = (args: readonly string[]) => boolean;
 
@@ -38,74 +44,64 @@ const QUICK: Readonly<Record<string, QuickTest>> = {
   git: (args) => QUICK_GIT.has(args[0] ?? ""),
 };
 
-/**
- * What separates a command's parts, outside quotes: a pipe, `;`, `&&`, `||`,
- * a line break, or `&` sending a part to the background (not `2>&1` or `&>`).
- */
-const SEPARATOR = /\|\||&&|\||;|\n|(?<![<>])&(?!>)/y;
-
-/** The separator starting at `at`, else null. */
-function separatorAt(command: string, at: number): string | null {
-  SEPARATOR.lastIndex = at;
-  return SEPARATOR.exec(command)?.[0] ?? null;
-}
-
-/** Command and process substitution run a command inside a word, out of the quick list's sight. */
-const SUBSTITUTION = /\$\(|`|[<>]\(/;
-
-const QUOTES: Readonly<Record<string, string>> = { "'": "'", '"': '"' };
-
-/** What a backslash escapes inside double quotes; before anything else it stays as written. */
-const DOUBLE_QUOTE_ESCAPES: ReadonlySet<string> = new Set(["\\", '"', "$", "`", "\n"]);
-
-/** The text a backslash at `at` stands for, inside `quote` (null outside quotes), and how many characters it takes. */
-function escapeAt(command: string, at: number, quote: string | null) {
-  const next = command.charAt(at + 1);
-  const escapes = quote === null || (quote === '"' && DOUBLE_QUOTE_ESCAPES.has(next));
-  return escapes ? { text: next, length: 2 } : { text: "\\", length: 1 };
-}
+/** What a quick command is made of (LIVE-4): each piece is a blank, a separator, or (part of) a word. */
+type PieceKind = "blank" | "separator" | "word";
 
 /**
- * The command's parts and words, split outside quotes; quotes are dropped from
- * the words, and a backslash outside single quotes takes the next character
- * as written.
+ * LIVE-4: the only pieces a quick command may be made of, tried in this order
+ * at each place: blanks; a pipe, `;`, `&&`, `||`, a line break or `&` between
+ * parts; single-quoted text with no line break; double-quoted text with no
+ * `$`, backtick, backslash or line break; and plain characters, with `<`, `>`
+ * and `&` only as redirections. Anything else (any `$`, backtick, backslash,
+ * parenthesis, `<(` or `>(`, a quote left open) makes the command not quick.
  */
-function commandParts(command: string): string[][] {
-  const parts: string[][] = [[]];
-  let word: string | null = null;
-  let quote: string | null = null;
-  const endWord = () => {
-    if (word !== null) parts.at(-1)?.push(word);
-    word = null;
-  };
-  for (let i = 0; i < command.length; i++) {
-    const char = command.charAt(i);
-    if (char === "\\" && quote !== "'") {
-      const escaped = escapeAt(command, i, quote);
-      word = (word ?? "") + escaped.text;
-      i += escaped.length - 1;
-      continue;
-    }
-    if (quote) {
-      if (char === quote) quote = null;
-      else word = (word ?? "") + char;
-      continue;
-    }
-    const separator = separatorAt(command, i);
-    if (separator) {
-      endWord();
-      parts.push([]);
-      i += separator.length - 1;
-    } else if (QUOTES[char]) {
-      quote = QUOTES[char] ?? null;
-      word = word ?? "";
-    } else if (/\s/.test(char)) {
-      endWord();
-    } else {
-      word = (word ?? "") + char;
-    }
+const PIECES: readonly { kind: PieceKind; pattern: RegExp }[] = [
+  { kind: "blank", pattern: /[ \t]+/y },
+  { kind: "separator", pattern: /\|\||&&|\||;|\n|&(?!>)/y },
+  { kind: "word", pattern: /'([^'\n]*)'/y },
+  { kind: "word", pattern: /"([^"$`\\\n]*)"/y },
+  { kind: "word", pattern: /((?:[\p{L}\p{N}_./:=@%+,*?~^[\]{}!#-]|[<>](?!\()&?|&>)+)/uy },
+];
+
+interface Piece {
+  kind: PieceKind;
+  /** A word piece's text, its quotes dropped. */
+  text: string;
+  length: number;
+}
+
+/** The piece at `at`; null when nothing a quick command is made of starts there. */
+function pieceAt(command: string, at: number): Piece | null {
+  for (const { kind, pattern } of PIECES) {
+    pattern.lastIndex = at;
+    const found = pattern.exec(command);
+    if (found) return { kind, text: found[1] ?? found[0], length: found[0].length };
   }
-  endWord();
+  return null;
+}
+
+/** The command as pieces; null when any of it is not one. */
+function piecesOf(command: string): Piece[] | null {
+  const pieces: Piece[] = [];
+  for (let at = 0; at < command.length; ) {
+    const piece = pieceAt(command, at);
+    if (piece === null) return null;
+    pieces.push(piece);
+    at += piece.length;
+  }
+  return pieces;
+}
+
+/** The parts the separators split the pieces into, each as its words; word pieces with no blank between them are one word. */
+function partsOf(pieces: readonly Piece[]): string[][] {
+  const parts: string[][] = [[]];
+  pieces.forEach((piece, at) => {
+    const words = parts.at(-1) ?? [];
+    if (piece.kind === "separator") parts.push([]);
+    if (piece.kind !== "word") return;
+    if (pieces[at - 1]?.kind === "word") words.push(`${words.pop() ?? ""}${piece.text}`);
+    else words.push(piece.text);
+  });
   return parts;
 }
 
@@ -115,14 +111,24 @@ function quickPart(words: readonly string[]): boolean {
   return test?.(args) ?? false;
 }
 
-/** LIVE-4: every part of the command is on the quick list, and nothing runs inside a word. */
-export function isQuick(command: string): boolean {
-  if (SUBSTITUTION.test(command)) return false;
-  const parts = commandParts(command);
-  return parts.every((words) => words.length > 0 && quickPart(words));
-}
-
 const RUN_PREFIX = "bb undershell run -- ";
+
+/** LIVE-3: the exact form the hook suggests, `bb undershell run -- '<command>'`, its one word single-quoted. */
+const isSuggestedRun = (command: string): boolean =>
+  command.startsWith(RUN_PREFIX) && singleQuotedWord(command.slice(RUN_PREFIX.length)) !== null;
+
+/**
+ * LIVE-4: the command is quick: the suggested `run` command (LIVE-3), bare or
+ * in Codex's `<shell> -lc` wrapper, or parts that are each on the quick list,
+ * read only from the pieces a quick command is made of.
+ */
+export function isQuick(command: string): boolean {
+  const trimmed = command.trim();
+  const script = literalShellScript(trimmed) ?? trimmed;
+  if (isSuggestedRun(script)) return true;
+  const pieces = piecesOf(script);
+  return pieces !== null && partsOf(pieces).every((words) => words.length > 0 && quickPart(words));
+}
 
 /** LIVE-3: the exact command the hook gives the agent to run instead. */
 export function runCommandFor(command: string): string {

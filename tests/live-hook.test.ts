@@ -1,5 +1,10 @@
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { isQuick, runCommandFor } from "../lib/live-commands";
+import { shellWord } from "../lib/shell-words";
 import type { FakeThread } from "./fixtures/fake-bb";
 import {
   disposeServers,
@@ -93,15 +98,170 @@ describe("live output: the quick list", () => {
     expect(isQuick('echo "x && npm test"')).toBe(true);
   });
 
-  it("LIVE-4: a backslash takes the next character as written, so an escaped quote opens no quote", () => {
-    expect(isQuick("echo it\\'s; npm test")).toBe(false);
-    expect(isQuick('echo a \\"; npm test')).toBe(false);
-    expect(isQuick("echo a\\; npm test")).toBe(true);
-    // Inside double quotes, \" does not close them.
-    expect(isQuick('echo "a \\" ; npm test"')).toBe(true);
+  it("LIVE-4: a command it can't read as plain words, quoted words and separators is not quick", () => {
+    for (const command of [
+      // A backslash, anywhere outside single quotes: an escape or a line joined back up.
+      "echo it\\'s; npm test",
+      'echo a \\"; npm test',
+      "echo a\\; npm test",
+      'echo "a \\" ; npm test"',
+      "tail --fol\\\nlow=name f",
+      "tail -\\\nf f",
+      // ANSI-C quoting, and any other $.
+      "echo $'\\'' ; npm test",
+      "echo $HOME",
+      'echo "$(npm test)"',
+      // Command and process substitution, quoted or not.
+      "echo `date`",
+      'echo "`date`"',
+      "cat <(printf ok)",
+      // A quote left open, and a line break inside a quoted word.
+      "echo 'open",
+      "echo 'a\nb'",
+      'echo "a\nb"',
+      // Parentheses: a subshell or a function, never a quick-list program.
+      "(npm test)",
+    ]) {
+      expect(isQuick(command), command).toBe(false);
+    }
     expect(isQuick("echo 'a\\'; npm test")).toBe(false);
+    // Inside single quotes anything goes but the quote itself.
+    expect(isQuick("grep '$(x) `y` \\z' file")).toBe(true);
   });
+
+  /** Commands that tripped earlier quick checks, and ones agents often write. */
+  const TRICKY = [
+    "npm test",
+    "echo $(printf ok)",
+    "cat <(printf ok)",
+    "echo `date`",
+    "echo $'\\'' ; npm test",
+    "tail --fol\\\nlow=name f",
+    "echo it's",
+    "printf '%s\\n' \"a b\" | sort",
+    "npm test 2>&1 | tail -5",
+    'for f in *.ts; do wc -l "$f"; done',
+    "cat <<'EOF'\nhello\nEOF",
+    "line one\nline two",
+    'echo "it\'s \\"quoted\\""',
+    "  npm run build  ",
+  ];
+
+  it.each(TRICKY)(
+    "LIVE-3, LIVE-4: the run command suggested for %j is quick, bare and as Codex wraps it",
+    (command) => {
+      const run = runCommandFor(command);
+      expect(isQuick(run)).toBe(true);
+      expect(isQuick(`/bin/bash -lc ${shellWord(run)}`)).toBe(true);
+      expect(isQuick(`/bin/zsh -lc ${doubleQuoted(run)}`)).toBe(true);
+    },
+  );
+
+  it("LIVE-4: a double-quoted wrapper the shell would expand is not read as the suggested form", () => {
+    expect(isQuick(`bash -lc "bb undershell run -- '$(npm test)'"`)).toBe(false);
+    expect(isQuick("bash -lc \"bb undershell run -- '`npm test`'\"")).toBe(false);
+  });
+
+  /** Ones meant to slip a second command past the quick check. */
+  const ESCAPES = [
+    ...TRICKY,
+    ...TRICKY.map(runCommandFor),
+    "echo $'\\'' ; ls",
+    "echo a\\; npm test",
+    "ls\nnpm test",
+    "ls & npm test",
+    "ls &>/dev/null; pwd",
+    "cat a 2>&1 | head",
+    "echo hi > >(npm test)",
+    "ls #; npm test",
+    "echo 'a;' \"b|c\" && pwd",
+    "git status; git log --oneline -1",
+    "tail -n 5 log.txt || cat log.txt",
+    "ls|wc -l",
+    "echo ''\"\"x",
+    "bb undershell run -- 'npm test'\\''x'",
+    "bb undershell run -- 'a'\\'' ; npm test ; '\\''b'",
+    "ls; { npm test; }",
+    "ls {a,b}",
+  ];
+
+  it.each(ESCAPES)(
+    "LIVE-4: when %j is quick, bash runs nothing but quick-list commands",
+    (command) => {
+      if (!isQuick(command)) return;
+      for (const words of runInBash(command)) expect(ranQuick(words), words.join(" ")).toBe(true);
+    },
+  );
 });
+
+/** The text as one double-quoted shell word. */
+const doubleQuoted = (text: string) => `"${text.replace(/[\\"$`]/g, "\\$&")}"`;
+
+/** A word as the quick check reads it whole: single-quoted, else double-quoted; null when neither holds it. */
+function quoted(word: string): string | null {
+  if (!/['\n]/.test(word)) return `'${word}'`;
+  return /["$`\\\n]/.test(word) ? null : `"${word}"`;
+}
+
+/** A program bash ran, by its words, is quick: written with plain quotes, or as `run`'s suggested form. */
+const ranQuick = (words: readonly string[]) =>
+  isQuick(words.map((word) => quoted(word) ?? "$unreadable").join(" ")) ||
+  isQuick(words.map(shellWord).join(" "));
+
+/**
+ * What bash runs for `command`, each program by its words: every
+ * quick-list program and any other command is a stub that writes its words to
+ * a log, so nothing really runs.
+ */
+function runInBash(command: string): string[][] {
+  const bin = mkdtempSync(join(tmpdir(), "undershell-quick-"));
+  try {
+    const log = join(bin, "ran.log");
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell parameter expansion, not a template.
+    const record = '#!/bin/sh\nprintf "%s\\0" "${0##*/}" "$@" >>"$LOG"; printf "\\036" >>"$LOG"\n';
+    for (const name of [
+      "ls",
+      "cat",
+      "head",
+      "tail",
+      "wc",
+      "grep",
+      "rg",
+      "find",
+      "sed",
+      "which",
+      "bb",
+      "git",
+    ]) {
+      writeFileSync(join(bin, name), record, { mode: 0o755 });
+    }
+    // Builtins and unknown commands record themselves the same way.
+    const prelude = [
+      'command_not_found_handle() { printf "%s\\0" "$@" >>"$LOG"; printf "\\036" >>"$LOG"; return 127; }',
+      'echo() { printf "%s\\0" echo "$@" >>"$LOG"; printf "\\036" >>"$LOG"; }',
+      'pwd() { printf "%s\\0" pwd "$@" >>"$LOG"; printf "\\036" >>"$LOG"; }',
+      "",
+    ].join("\n");
+    const bash = spawnSync("/bin/bash", ["-c", prelude + command], {
+      cwd: bin,
+      encoding: "utf8",
+      env: { PATH: bin, LOG: log },
+      timeout: 5000,
+    });
+    const text = existsSync(log) ? readFileSync(log, "utf8") : "";
+    const recorded = text
+      .split("\x1e")
+      .filter((line) => line !== "")
+      .map((line) => line.split("\0").slice(0, -1));
+    // bash before 4 has no command_not_found_handle: it says so on stderr.
+    const missing = [...bash.stderr.matchAll(/: ([^:\n]+): command not found/g)].map(([, name]) => [
+      name ?? "",
+    ]);
+    return [...recorded, ...missing];
+  } finally {
+    rmSync(bin, { recursive: true, force: true });
+  }
+}
 
 describe("live output: the hook", () => {
   it("LIVE-3: denies a command that is not quick, with the exact run command and how to wait", async () => {
