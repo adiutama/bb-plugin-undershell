@@ -113,7 +113,19 @@ function listedThread(w: World, t: FakeThread) {
   };
 }
 
+/** bb's most events per `threads.events.list` call (bb 0.51.0). */
+export const BB_EVENTS_PER_PAGE = 100;
+
+/** A request bb refuses, as the SDK throws it. */
+const invalidRequest = (message: string) =>
+  Object.assign(new Error(message), { status: 400, code: "invalid_request" });
+
 function threadList(w: World, args: ThreadListArgs = {}) {
+  // bb checks these and nothing more: it caps neither limit nor offset.
+  if (args.limit !== undefined && args.limit <= 0) throw invalidRequest("limit must be positive");
+  if (args.offset !== undefined && args.offset < 0) {
+    throw invalidRequest("offset must be non-negative");
+  }
   const offset = args.offset ?? 0;
   return w.threads
     .filter((t) => (args.archived ? t.archivedAt !== null : t.archivedAt === null))
@@ -123,6 +135,16 @@ function threadList(w: World, args: ThreadListArgs = {}) {
 }
 
 function eventList(w: World, args: EventsListArgs) {
+  for (const key of ["afterSeq", "beforeSeq", "limit"] as const) {
+    const value = args[key];
+    if (value !== undefined && !/^\d+$/.test(value)) throw invalidRequest(`Invalid ${key}`);
+  }
+  if (Number(args.limit) > BB_EVENTS_PER_PAGE) {
+    throw invalidRequest(`Thread event limit cannot exceed ${BB_EVENTS_PER_PAGE}`);
+  }
+  if (args.limit !== undefined && Number(args.limit) <= 0) {
+    throw invalidRequest("limit must be a positive integer");
+  }
   if (!w.threads.some((t) => t.id === args.threadId)) {
     throw Object.assign(new Error("Thread not found"), { status: 404 });
   }
@@ -132,7 +154,7 @@ function eventList(w: World, args: EventsListArgs) {
     .filter((e) => e.seq > after && e.seq < before)
     .filter((e) => !args.types || args.types.includes(e.type))
     .sort((a, b) => (args.order === "desc" ? b.seq - a.seq : a.seq - b.seq));
-  return matching.slice(0, Number(args.limit ?? 100)).map((e) => ({
+  return matching.slice(0, Number(args.limit ?? BB_EVENTS_PER_PAGE)).map((e) => ({
     id: `evt_${e.seq}`,
     scope: { kind: "thread" },
     threadId: args.threadId,

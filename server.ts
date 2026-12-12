@@ -52,7 +52,7 @@ export async function createPlugin(
       services.open(hostId, pid, startedAt, port),
   });
 
-  const commands = new Commands(bb.sdk, bb.storage, commandsOptions);
+  const commands = new Commands(bb.sdk, bb.storage, commandsOptions, bb.log);
   bb.onDispose(() => commands.dispose());
   bb.rpc.register(commandsContract, {
     "commands.sync": ({ since, cursor }) => commands.sync(since, cursor),
