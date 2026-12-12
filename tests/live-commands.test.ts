@@ -1,0 +1,311 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { isRedirectedAttempt, unwrapCommand } from "../lib/commands-item";
+import { narrowRows } from "../lib/commands-view";
+import {
+  hookDecision,
+  isDenyReason,
+  routedCommand,
+  runCommandFor,
+  terminalTitleFor,
+} from "../lib/live-commands";
+import { linkTerminal } from "../lib/live-output";
+import { singleQuoted } from "../lib/shell-words";
+import {
+  commandsWorld,
+  completed,
+  disposeCommands,
+  NOW,
+  ran,
+  startCommands,
+  started,
+  turn,
+} from "./fixtures/commands-world";
+import { commandRow, commandThread } from "./fixtures/fake-commands";
+
+afterEach(async () => {
+  await disposeCommands();
+});
+
+const T = NOW - 60 * 60 * 1000;
+
+/** The hook's denial, as bb records it: completed, no exit code, denied. */
+const denied = (seq: number, id: string, command: string) => {
+  const spec = { id, command, status: "declined", approvalStatus: "denied" };
+  return [started(seq, T, spec), completed(seq + 1, T, spec)];
+};
+
+/** The hook's deny reason for a command, from the hook itself. */
+async function reasonFor(command: string): Promise<string> {
+  const input = JSON.stringify({ tool_input: { command } });
+  const decision = await hookDecision(input, "thr_1", async () => "full");
+  return decision?.hookSpecificOutput.permissionDecisionReason ?? "";
+}
+
+/** How Claude Code records the hook's denial: failed, exit 1, its reason as the output. */
+const hookError = async (seq: number, id: string, command: string) => {
+  const spec = {
+    id,
+    command,
+    exitCode: 1,
+    aggregatedOutput: `PreToolUse:Bash hook error: ${await reasonFor(command)}`,
+  };
+  return [started(seq, T, spec), completed(seq + 1, T, spec)];
+};
+
+describe("live output: Commands", () => {
+  it("LIVE-7, CMD-22: a command run through run reads as the command, unquoted, also from Codex", () => {
+    expect(unwrapCommand("bb undershell run -- npm test")).toBe("npm test");
+    expect(unwrapCommand("bb undershell run -- 'npm test 2>&1 | tail -5'")).toBe(
+      "npm test 2>&1 | tail -5",
+    );
+    expect(unwrapCommand("bb undershell run -- 'echo '\\''hi'\\'''")).toBe("echo 'hi'");
+    expect(unwrapCommand(`/bin/zsh -lc "bb undershell run -- 'npm test'"`)).toBe("npm test");
+    // Anything else stays as recorded.
+    expect(unwrapCommand("bb undershell services")).toBe("bb undershell services");
+    expect(routedCommand("bb undershell run --")).toBeNull();
+  });
+
+  it("LIVE-7: the wrapper's argument reads as the CLI receives it: one quoted word, or plain words", () => {
+    expect(routedCommand('bb undershell run -- "npm test"')).toBe("npm test");
+    expect(routedCommand('bb undershell run -- "echo \\"hi\\""')).toBe('echo "hi"');
+    expect(routedCommand("bb undershell run --  npm   test")).toBe("npm test");
+    // More than the wrapper's call: not a routed command.
+    expect(routedCommand("bb undershell run -- npm test | cat")).toBeNull();
+    expect(routedCommand("bb undershell run -- 'npm test' && ls")).toBeNull();
+    expect(routedCommand("bb undershell run -- 'npm test' extra")).toBeNull();
+    // A line break ends the wrapper's call: the CLI got only the words before it.
+    expect(routedCommand("bb undershell run -- npm\ntest")).toBeNull();
+    expect(routedCommand("bb undershell run -- npm\ttest")).toBe("npm test");
+    // zsh expands a word that starts with `=`, so the CLI got other words.
+    expect(routedCommand("bb undershell run -- npm test =ls")).toBeNull();
+    expect(routedCommand("bb undershell run -- 'npm test =ls'")).toBe("npm test =ls");
+    expect(isRedirectedAttempt("npm test", "bb undershell run -- npm\ntest", true)).toBe(false);
+    expect(unwrapCommand("bb undershell run -- npm test | cat")).toBe(
+      "bb undershell run -- npm test | cat",
+    );
+  });
+
+  it("LIVE-7, CMD-22: the row's command is the unwrapped command, and the row says it was routed", async () => {
+    const w = commandsWorld();
+    w.events = {
+      thr_1: [
+        ...turn(1, T),
+        ...ran(4, T, { id: "run", command: "bb undershell run -- 'npm test'", exitCode: 0 }),
+        ...ran(6, T, { id: "ls", command: "ls", exitCode: 0 }),
+      ],
+    };
+    const { page } = await startCommands(w);
+    const view = page();
+    await view.settle();
+    expect(view.row("run")).toMatchObject({ command: "npm test", routed: true });
+    expect(view.row("ls")).toMatchObject({ command: "ls", routed: false });
+  });
+
+  it("LIVE-7, CMD-22: Find matches the unwrapped command", () => {
+    const thread = commandThread({ id: "thr_1" });
+    const row = commandRow({ itemId: "run", createdAt: T, command: "npm test", routed: true });
+    const found = narrowRows([row], new Map([[thread.id, thread]]), {
+      where: { kind: "everywhere" },
+      threadId: null,
+      failed: false,
+      running: false,
+      words: ["npm", "test"],
+    });
+    expect(found).toEqual([row]);
+  });
+
+  it("LIVE-13: a denied command is the redirected attempt only when the next command in its turn runs it through run", () => {
+    for (const recorded of [true, false]) {
+      expect(isRedirectedAttempt("npm test", "bb undershell run -- npm test", recorded)).toBe(true);
+      expect(
+        isRedirectedAttempt("npm test | tail", "bb undershell run -- 'npm test | tail'", recorded),
+      ).toBe(true);
+      expect(isRedirectedAttempt("npm test", "bb undershell run -- npm run build", recorded)).toBe(
+        false,
+      );
+      expect(isRedirectedAttempt("npm test", "npm test", recorded)).toBe(false);
+      expect(
+        isRedirectedAttempt("npm test | cat", "bb undershell run -- npm test | cat", recorded),
+      ).toBe(false);
+      expect(isRedirectedAttempt("npm test", 'bb undershell run -- "npm test"', recorded)).toBe(
+        true,
+      );
+      expect(isRedirectedAttempt("npm test", null, recorded)).toBe(false);
+    }
+    // A double-quoted wrapper is given to run whole; older rows ran its script.
+    const wrapped = 'bash -lc "npm test"';
+    expect(isRedirectedAttempt(wrapped, runCommandFor(wrapped), true)).toBe(true);
+    expect(isRedirectedAttempt(wrapped, "bb undershell run -- npm test", true)).toBe(true);
+    expect(isRedirectedAttempt("bash -lc 'npm test'", runCommandFor("npm test"), true)).toBe(true);
+    expect(isRedirectedAttempt(wrapped, "bb undershell run -- npm run build", true)).toBe(false);
+  });
+
+  it("LIVE-13: an attempt known only by its deny reason is redirected only by the exact run that reason gave", () => {
+    // Its script can expand differently from the wrapper ($HOME here), so it is not the same command.
+    const wrapped = 'bash -lc "echo $HOME; npm test"';
+    expect(isRedirectedAttempt(wrapped, runCommandFor(wrapped), false)).toBe(true);
+    expect(isRedirectedAttempt(wrapped, runCommandFor("echo $HOME; npm test"), false)).toBe(false);
+    // A single-quoted wrapper's reason gives its script, as written.
+    expect(isRedirectedAttempt("bash -lc 'npm test'", runCommandFor("npm test"), false)).toBe(true);
+    expect(
+      isRedirectedAttempt("bash -lc 'npm test'", runCommandFor("bash -lc 'npm test'"), false),
+    ).toBe(false);
+  });
+
+  it("LIVE-13: an output is the hook's deny reason only when it gives that command's run, on its first line", async () => {
+    for (const command of ["npm test", "npm test\nnpm run build", "bash -lc 'npm test'"]) {
+      const reason = await reasonFor(command);
+      expect(isDenyReason(reason, command), command).toBe(true);
+      expect(isDenyReason(`PreToolUse:Bash hook error: ${reason}`, command), command).toBe(true);
+      expect(isDenyReason(`log line\n${reason}`, command), command).toBe(false);
+    }
+    const reason = await reasonFor("npm test");
+    expect(isDenyReason(reason, "npm run build")).toBe(false);
+    expect(isDenyReason(reason, "npm tes")).toBe(false);
+    expect(isDenyReason("npm ERR! Test failed.", "npm test")).toBe(false);
+    expect(isDenyReason("", "npm test")).toBe(false);
+  });
+
+  it("LIVE-12, LIVE-7: the row of a suggested run, bare or as Codex wraps it, links to the terminal run titles with its command", () => {
+    const long = `node scripts/check.js ${"--flag ".repeat(40)}`;
+    for (const command of [
+      "npm test",
+      "npm test =ls",
+      'bash -lc "npm test"',
+      "echo 'it' | tail",
+      long,
+    ]) {
+      const terminal = {
+        id: "term",
+        title: terminalTitleFor(command),
+        status: "running",
+        createdAt: T,
+      };
+      expect(terminal.title.length).toBeLessThanOrEqual(200);
+      for (const recorded of [
+        runCommandFor(command),
+        `/bin/bash -lc ${singleQuoted(runCommandFor(command))}`,
+      ]) {
+        const row = { command: unwrapCommand(recorded), createdAt: T };
+        expect(row.command, recorded).toBe(command);
+        expect(linkTerminal(row, [terminal]), recorded).toBe(terminal);
+      }
+    }
+  });
+
+  it("LIVE-13, CMD-23: the redirected attempt is hidden, other denied commands are listed", async () => {
+    const w = commandsWorld();
+    w.events = {
+      thr_1: [
+        ...turn(1, T),
+        ...denied(4, "attempt", "npm test"),
+        ...ran(6, T, { id: "routed", command: "bb undershell run -- npm test", exitCode: 0 }),
+        ...denied(8, "rm", "rm -rf /tmp/x"),
+        ...ran(10, T, { id: "other", command: "ls", exitCode: 0 }),
+        ...denied(12, "late", "npm run build"),
+        ...turn(14, T),
+        ...ran(17, T, { id: "next-turn", command: "bb undershell run -- npm run build" }),
+      ],
+    };
+    const { page } = await startCommands(w);
+    const view = page();
+    await view.settle();
+    expect(view.row("attempt").redirected).toBe(true);
+    expect(view.row("rm")).toMatchObject({ redirected: false, outcome: { kind: "denied" } });
+    // The run came in another turn: not this attempt's redirect.
+    expect(view.row("late").redirected).toBe(false);
+    const rows = [...view.rows.values()];
+    const threads = new Map([...view.threads.entries()]);
+    const shown = narrowRows(rows, threads, {
+      where: { kind: "everywhere" },
+      threadId: null,
+      failed: false,
+      running: false,
+      words: [],
+    }).map((row) => row.itemId);
+    expect(shown).not.toContain("attempt");
+    expect(shown).toContain("rm");
+  });
+
+  it("LIVE-13, CMD-23: an attempt recorded as exit 1 with the hook's deny reason is hidden, any other exit 1 is listed", async () => {
+    const w = commandsWorld();
+    w.events = {
+      thr_1: [
+        ...turn(1, T),
+        ...(await hookError(4, "attempt", "npm test")),
+        ...ran(6, T, { id: "routed", command: "bb undershell run -- npm test", exitCode: 0 }),
+        ...ran(8, T, {
+          id: "failed",
+          command: "npm run build",
+          exitCode: 1,
+          aggregatedOutput: "npm ERR! Build failed.",
+        }),
+        ...ran(10, T, { id: "rerun", command: "bb undershell run -- npm run build", exitCode: 0 }),
+        ...ran(12, T, {
+          id: "other-reason",
+          command: "npm run lint",
+          exitCode: 1,
+          aggregatedOutput: `PreToolUse:Bash hook error: ${await reasonFor("npm test")}`,
+        }),
+        ...ran(14, T, { id: "lint", command: "bb undershell run -- npm run lint", exitCode: 0 }),
+      ],
+    };
+    const { page } = await startCommands(w);
+    const view = page();
+    await view.settle();
+    expect(view.row("attempt").redirected).toBe(true);
+    expect(view.row("failed")).toMatchObject({
+      redirected: false,
+      outcome: { kind: "exit", code: 1 },
+    });
+    // Another command's reason is not this command's denial.
+    expect(view.row("other-reason").redirected).toBe(false);
+  });
+
+  it("LIVE-13, CMD-23: an exit-1 attempt with a double-quoted wrapper is hidden by the exact suggested run, not by a run of its script", async () => {
+    const wrapped = 'bash -lc "echo $HOME; npm test"';
+    const w = commandsWorld();
+    w.events = {
+      thr_1: [
+        ...turn(1, T),
+        ...(await hookError(4, "script-run", wrapped)),
+        ...ran(6, T, { id: "script", command: runCommandFor("echo $HOME; npm test"), exitCode: 0 }),
+        ...turn(8, T),
+        ...(await hookError(11, "exact-run", wrapped)),
+        ...ran(13, T, { id: "exact", command: runCommandFor(wrapped), exitCode: 0 }),
+      ],
+    };
+    const { page } = await startCommands(w);
+    const view = page();
+    await view.settle();
+    expect(view.row("script-run")).toMatchObject({
+      redirected: false,
+      outcome: { kind: "exit", code: 1 },
+    });
+    expect(view.row("exact-run").redirected).toBe(true);
+  });
+
+  it("LIVE-13, CMD-23: an attempt read before its run is hidden once the run is read", async () => {
+    const w = commandsWorld();
+    w.events = { thr_1: [...turn(1, T), ...denied(4, "attempt", "npm test")] };
+    const { page, emit } = await startCommands(w);
+    const view = page();
+    await view.settle();
+    expect(view.row("attempt").redirected).toBe(false);
+    w.events.thr_1?.push(started(6, T, { id: "routed", command: "bb undershell run -- npm test" }));
+    emit("thread:changed", { entity: "thread", id: "thr_1", changes: ["events-appended"] });
+    await view.settle();
+    expect(view.row("attempt").redirected).toBe(true);
+    // The same for an attempt recorded as exit 1 with the hook's deny reason.
+    w.events.thr_1?.push(...(await hookError(8, "exit-1", "npm run build")));
+    emit("thread:changed", { entity: "thread", id: "thr_1", changes: ["events-appended"] });
+    await view.settle();
+    expect(view.row("exit-1").redirected).toBe(false);
+    w.events.thr_1?.push(
+      started(10, T, { id: "rerun", command: "bb undershell run -- npm run build" }),
+    );
+    emit("thread:changed", { entity: "thread", id: "thr_1", changes: ["events-appended"] });
+    await view.settle();
+    expect(view.row("exit-1").redirected).toBe(true);
+  });
+});

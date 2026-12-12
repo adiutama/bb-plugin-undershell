@@ -5,7 +5,7 @@
 // entry keeps the index; the page syncs it over plugin RPC while the view
 // shows. Nothing here runs, re-runs or stops a command (CMD-14), masks
 // anything (CMD-21), or lives in the URL.
-import { UrlLink, useRpc } from "@get-bb/plugin-sdk/app";
+import { UrlLink, useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
 import {
   memo,
   type ReactNode,
@@ -19,6 +19,7 @@ import {
 } from "react";
 import { toast } from "sonner";
 import { CopyButton, copy } from "@/components/copy";
+import { LiveOutput, RunningTime } from "@/components/live-output";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -31,6 +32,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Icon } from "@/components/ui/icon";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { useLiveTerminals } from "@/hooks/useLiveTerminals";
 import { useNow } from "@/hooks/useNow";
 import { useTableKeyboard } from "@/hooks/useTableKeyboard";
 import { ROW_HEIGHT, useVirtualRows, type WindowPart } from "@/hooks/useVirtualRows";
@@ -64,6 +66,7 @@ import {
   whereProjects,
 } from "@/lib/commands-view";
 import { message } from "@/lib/errors";
+import { formatRunning, type LiveTerminal } from "@/lib/live-output";
 import { cn, formatHomePathForDisplay } from "@/lib/utils";
 
 /** CMD-17: the idle and busy sync intervals while the Commands view shows. */
@@ -234,6 +237,7 @@ export function CommandsView({ store, visible }: { store: CommandsStore; visible
   // A row changes in place (CMD-7, CMD-9) and remains selected while a reset loads.
   const current = rows.find((row) => rowKey(row) === selectedKey) ?? selected;
   const output = useCommandOutput(rpc, current);
+  const liveTerminals = useLiveTerminals(shownRows, visible);
   const virtual = useVirtualRows({ keys, selectedKey });
   const keyboard = useTableKeyboard({
     keys,
@@ -317,6 +321,7 @@ export function CommandsView({ store, visible }: { store: CommandsStore; visible
           {shownRows.length > 0 ? (
             <CommandsTable
               rows={shownRows}
+              liveTerminals={liveTerminals}
               parts={parts}
               timeWidth={timeColumn.width}
               threads={threads}
@@ -335,6 +340,8 @@ export function CommandsView({ store, visible }: { store: CommandsStore; visible
         {current ? (
           <CommandDrawer
             row={current}
+            live={liveTerminals.get(rowKey(current)) ?? null}
+            visible={visible}
             thread={threads.get(current.threadId)}
             output={output}
             now={now}
@@ -547,6 +554,7 @@ type RowProps = ReturnType<ReturnType<typeof useTableKeyboard>["rowProps"]>;
 /** CMD-4: Time, Command, Thread, Project, Exit and `⋯`, newest first, no group headers. */
 function CommandsTable({
   rows,
+  liveTerminals,
   parts,
   timeWidth,
   threads,
@@ -559,6 +567,8 @@ function CommandsTable({
   loading,
 }: {
   rows: readonly CommandRow[];
+  /** LIVE-12: the running routed rows' terminals, by row key. */
+  liveTerminals: ReadonlyMap<string, LiveTerminal>;
   /** The rows in the DOM, with gaps for the rest (CMD-4: thousands of rows). */
   parts: readonly WindowPart[];
   /** CMD-4: wide enough for its widest date and time, in px. */
@@ -635,6 +645,7 @@ function CommandsTable({
               index={part.index}
               thread={threads.get(row.threadId)}
               selected={key === selectedKey}
+              live={liveTerminals.has(key)}
               today={today}
               rowProps={rowProps(key)}
               onSelect={onSelect}
@@ -694,6 +705,7 @@ const CommandTableRow = memo(function CommandTableRow({
   index,
   thread,
   selected,
+  live,
   today,
   rowProps,
   onSelect,
@@ -704,6 +716,8 @@ const CommandTableRow = memo(function CommandTableRow({
   index: number;
   thread: CommandThread | undefined;
   selected: boolean;
+  /** LIVE-8, LIVE-12: it runs in a terminal bb knows. */
+  live: boolean;
   /** The start of today: a row's time reads only the day. */
   today: number;
   rowProps: RowProps;
@@ -761,17 +775,21 @@ const CommandTableRow = memo(function CommandTableRow({
         <ThreadLink row={row} thread={thread} />
       </td>
       <td className={cn(cell, "text-foreground/80")}>{thread?.projectName ?? ""}</td>
-      {/* CMD-7 */}
-      <td
-        aria-label={exit.label}
-        className={cn(
-          cell,
-          exit.code ? "font-mono tabular-nums" : cn("text-[12px]", SUBTLE),
-          exit.failed && DESTRUCTIVE_TEXT,
-        )}
-      >
-        {exit.text}
-      </td>
+      {/* CMD-7; LIVE-8: live, with its running time. */}
+      {live ? (
+        <LiveExitCell className={cell} since={row.createdAt} />
+      ) : (
+        <td
+          aria-label={exit.label}
+          className={cn(
+            cell,
+            exit.code ? "font-mono tabular-nums" : cn("text-[12px]", SUBTLE),
+            exit.failed && DESTRUCTIVE_TEXT,
+          )}
+        >
+          {exit.text}
+        </td>
+      )}
       {/* biome-ignore lint/a11y/useKeyWithClickEvents: only keeps clicks on the menu from selecting the row. */}
       <td className={cn(cell, "pr-3")} onClick={(event) => event.stopPropagation()}>
         <span className="flex items-center justify-end">
@@ -781,6 +799,18 @@ const CommandTableRow = memo(function CommandTableRow({
     </tr>
   );
 });
+
+/** LIVE-8: the Exit cell of a command running live: "live" and its running time, every second. */
+function LiveExitCell({ className, since }: { className: string; since: number }) {
+  const now = useNow(1000);
+  const running = formatRunning(now - since);
+  return (
+    <td aria-label={`Live, running for ${running}`} className={cn(className, "text-[12px]")}>
+      <span className="font-medium text-foreground/80">live</span>{" "}
+      <span className="font-mono tabular-nums">{running}</span>
+    </td>
+  );
+}
 
 /** CMD-14: copy the command or its folder, or Show only this thread (CMD-11). */
 function RowMenu({
@@ -864,18 +894,42 @@ function OpenInThread({ row, thread }: { row: CommandRow; thread: CommandThread 
 }
 
 /**
+ * LIVE-8: opens the thread the command runs in; its terminal is a tab of the
+ * thread's terminal panel. bb cannot select that tab from here.
+ */
+function OpenThread({ threadId }: { threadId: string }) {
+  const navigate = useBbNavigate();
+  return (
+    <Button
+      variant="outline"
+      size="sm"
+      className={DRAWER_BUTTON_CLASS}
+      onClick={() => navigate.toThread(threadId)}
+    >
+      <Icon name="SquareTerminal" aria-hidden="true" />
+      Open thread
+    </Button>
+  );
+}
+
+/**
  * CMD-13: the drawer along the bottom: exit, time and duration, `project ›
  * environment`, folder, Copy output, Open in thread and ×; the exact command
  * to read and copy; and the recorded output, with where bb cut it.
  */
 function CommandDrawer({
   row,
+  live,
+  visible,
   thread,
   output,
   now,
   onClose,
 }: {
   row: CommandRow;
+  /** LIVE-8: the terminal it runs in, while it runs live. */
+  live: LiveTerminal | null;
+  visible: boolean;
   thread: CommandThread | undefined;
   output: OutputState;
   now: number;
@@ -895,7 +949,13 @@ function CommandDrawer({
         data-drawer-header=""
         className="flex min-h-12 shrink-0 flex-wrap items-center gap-x-3.5 gap-y-1 py-2 pl-5 pr-2.5"
       >
-        {drawerExit(row)}
+        {live ? (
+          <span data-exit="" className="shrink-0 text-[14px] font-semibold tabular-nums">
+            running · <RunningTime since={row.createdAt} />
+          </span>
+        ) : (
+          drawerExit(row)
+        )}
         <span
           className={cn(
             "flex min-w-0 flex-wrap items-center gap-x-3.5 gap-y-1 text-[12px]",
@@ -917,17 +977,23 @@ function CommandDrawer({
           ) : null}
         </span>
         <span className="ml-auto flex shrink-0 items-center gap-3.5">
-          <Button
-            variant="outline"
-            size="sm"
-            className={DRAWER_BUTTON_CLASS}
-            disabled={recorded === null}
-            onClick={() => recorded && void copy(recorded.text, "the output")}
-          >
-            <Icon name="Copy" aria-hidden="true" />
-            {row.truncated ? "Copy recorded output" : "Copy output"}
-          </Button>
-          <OpenInThread row={row} thread={thread} />
+          {live ? (
+            <OpenThread threadId={row.threadId} />
+          ) : (
+            <>
+              <Button
+                variant="outline"
+                size="sm"
+                className={DRAWER_BUTTON_CLASS}
+                disabled={recorded === null}
+                onClick={() => recorded && void copy(recorded.text, "the output")}
+              >
+                <Icon name="Copy" aria-hidden="true" />
+                {row.truncated ? "Copy recorded output" : "Copy output"}
+              </Button>
+              <OpenInThread row={row} thread={thread} />
+            </>
+          )}
           <Button
             variant="ghost"
             size="icon"
@@ -955,7 +1021,11 @@ function CommandDrawer({
         </code>
         <CopyButton label="Copy command" onCopy={() => copy(row.command, "the command")} />
       </div>
-      <OutputPanel output={output} />
+      {live ? (
+        <LiveOutput terminalId={live.id} active={visible} />
+      ) : (
+        <OutputPanel output={output} />
+      )}
     </section>
   );
 }
