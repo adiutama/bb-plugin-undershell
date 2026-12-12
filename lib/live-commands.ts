@@ -16,10 +16,11 @@ const always: QuickTest = () => true;
 
 /**
  * `tail` follows with `-f` or `-F`, alone or in a cluster of short flags, or
+ * after the old `+N` form BSD tail reads as an option (`+1f`), or with
  * `--follow` in any prefix GNU tail accepts for it, down to `--f`, with or
  * without a value after `=`.
  */
-const FOLLOWS = /^-[^-\s]*[fF]|^--f(?:o(?:l(?:l(?:o(?:w)?)?)?)?)?(?:=|$)/;
+const FOLLOWS = /^[-+][^-\s]*[fF]|^--f(?:o(?:l(?:l(?:o(?:w)?)?)?)?)?(?:=|$)/;
 
 /** What bash expands in a word after the check: braces, globs, a leading tilde. */
 const EXPANDS = /[{}*?[]|^~/;
@@ -49,8 +50,12 @@ const FIND_ACTIONS: ReadonlySet<string> = new Set([
   "-fls",
 ]);
 
-/** LIVE-4: `rg --pre`, which runs a program on each file, and `--pre-glob`, which picks those files. */
-const PREPROCESSES = /^--pre(?:-glob)?(?:=|$)/;
+/**
+ * LIVE-4: `rg --pre`, which runs a program on each file, `--pre-glob`, which
+ * picks those files, and `--hostname-bin`, which runs a program for the
+ * hyperlink host; the value after `=` or as the next word.
+ */
+const PREPROCESSES = /^--(?:pre|pre-glob|hostname-bin)(?:=|$)/;
 
 /** LIVE-4: `git`'s options that run an external diff or text conversion program. */
 const GIT_RUNS: ReadonlySet<string> = new Set(["--ext-diff", "--textconv"]);
@@ -368,7 +373,7 @@ function partsOf(pieces: readonly Piece[]): Part[] | null {
 /** LIVE-4: a part is on the quick list, and expands `$?` (a single-quoted one counts too) only in an `echo`. */
 function quickPart(part: Part): boolean {
   const [first, ...args] = part.words;
-  const test = first === undefined ? undefined : QUICK[first];
+  const test = first !== undefined && Object.hasOwn(QUICK, first) ? QUICK[first] : undefined;
   const statusFits =
     first === READS_STATUS ||
     ![...part.words, ...part.targets].some((word) => word.includes(STATUS));

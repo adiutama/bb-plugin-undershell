@@ -235,6 +235,10 @@ describe("live output: the quick list", () => {
     "rg --pre-glob '*.gz' --pre ./x foo",
     "rg --pre-glob=*.gz foo",
     "rg {--pre=./x,} foo",
+    // R8-W2: rg runs the program --hostname-bin names.
+    "rg --hostname-bin ./h foo",
+    "rg --hostname-bin=./h foo",
+    "rg foo --hostname-bin ./h",
     "git -c core.pager=sh log",
     "git -C app -c core.pager=sh status",
     "git --exec-path=./x status",
@@ -402,13 +406,19 @@ describe("live output: the quick list", () => {
       const root = mkdtempSync(join(tmpdir(), "undershell-sed-"));
       try {
         writeFileSync(join(root, "f"), "a\nb\n");
-        spawnSync("/bin/sh", ["-c", command], {
+        const ran = spawnSync("/bin/sh", ["-c", command], {
           cwd: root,
+          encoding: "utf8",
           env: { PATH: "/usr/bin:/bin" },
           timeout: 5000,
         });
         const wrote = existsSync(join(root, "out"));
-        if (isQuick(command)) expect(wrote, command).toBe(false);
+        if (isQuick(command)) {
+          expect(wrote, command).toBe(false);
+          // A quick sed really runs and prints, so the check is not just rejecting what it can't read.
+          expect(ran.status, command).toBe(0);
+          expect(ran.stdout, command).toMatch(/^a\n/);
+        }
         // The case the check once missed: BSD sed runs the operand as its script.
         if (bsd && command === commands[0]) expect(wrote, command).toBe(true);
       } finally {
@@ -421,6 +431,57 @@ describe("live output: the quick list", () => {
       "sed -n -- 1p f",
       "sed -ne 1p -e '$p' f",
     ]);
+  });
+
+  it("LIVE-4: tail's old +N form that follows is not quick, and no quick tail waits with this machine's tail", () => {
+    // BSD tail (macOS) reads a first operand +N[bcl] followed by f or F as `-n +N -f`; GNU tail reads it as a file.
+    const commands = [
+      "tail +1f f",
+      "tail +5F f",
+      "tail +0cf f",
+      "tail +1 f",
+      "tail +1c f",
+      "tail -n +1 f",
+    ];
+    const bsd = spawnSync("/usr/bin/tail", ["--version"]).status !== 0;
+    // Each one that follows waits for the kill, so run only the quick ones and the one BSD case.
+    const run = commands.filter((command) => isQuick(command) || (bsd && command === commands[0]));
+    for (const command of run) {
+      const root = mkdtempSync(join(tmpdir(), "undershell-tail-"));
+      try {
+        writeFileSync(join(root, "f"), "a\nb\n");
+        const ran = spawnSync("/bin/sh", ["-c", command], {
+          cwd: root,
+          encoding: "utf8",
+          env: { PATH: "/usr/bin:/bin" },
+          timeout: 1500,
+        });
+        if (isQuick(command)) {
+          expect(ran.signal, command).toBeNull();
+          expect(ran.status, command).toBe(0);
+        }
+        // The case the check once missed: BSD tail follows and never ends.
+        if (bsd && command === commands[0]) expect(ran.signal, command).toBe("SIGTERM");
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+    expect(commands.filter((command) => isQuick(command))).toEqual([
+      "tail +1 f",
+      "tail +1c f",
+      "tail -n +1 f",
+    ]);
+  });
+
+  it("LIVE-3, LIVE-4: a program named like an Object member is not quick, and the hook still decides", async () => {
+    const modeOf = async () => "full";
+    for (const name of Object.getOwnPropertyNames(Object.prototype)) {
+      for (const command of [name, `${name}; sleep 1`, `ls; ${name}`, `git ${name}`]) {
+        expect(isQuick(command), command).toBe(false);
+        const denial = await hookDecision(hookInput(command), "thr_map", modeOf);
+        expect(denial?.hookSpecificOutput.permissionDecision, command).toBe("deny");
+      }
+    }
   });
 
   it("LIVE-4: a command it can't read as plain words, quoted words and separators is not quick", () => {

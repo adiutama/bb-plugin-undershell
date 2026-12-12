@@ -180,9 +180,9 @@ it can run. [Codex hook documentation](https://learn.chatgpt.com/docs/hooks#revi
 In a bb thread running in **Full Access**, the hook denies each Bash command
 that is not quick with the exact `bb undershell run -- …` to run instead, and
 the agent runs that. Quick commands only read or print: `ls`, `cat`, `head`,
-`tail` without `-f`, `wc`, `grep`, `rg` without `--pre` or `--pre-glob`,
-`find` without `-exec`, `-execdir`, `-ok`, `-okdir`, `-delete`, `-fprint`,
-`-fprint0`, `-fprintf` or `-fls`, `sed -n` that only prints (addresses and
+`tail` without `-f`, `wc`, `grep`, `rg` without `--pre`, `--pre-glob` or
+`--hostname-bin`, `find` without `-exec`, `-execdir`, `-ok`, `-okdir`,
+`-delete`, `-fprint`, `-fprint0`, `-fprintf` or `-fls`, `sed -n` that only prints (addresses and
 `p`, as in `sed -n '10,20p' f`; not `-i`, `-f`, or a script with `w`, `e`,
 `r` or `s`), `pwd`, `echo`, `printf` without `-v`, `which`, `bb`, and
 `git status`, `diff`, `log`, `show`, `rev-parse` and `branch` in its listing
