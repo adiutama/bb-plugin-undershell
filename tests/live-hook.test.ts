@@ -78,6 +78,15 @@ describe("live output: the quick list", () => {
     expect(isQuick("grep 'a; npm test' file")).toBe(true);
     expect(isQuick('echo "x && npm test"')).toBe(true);
   });
+
+  it("LIVE-4: a backslash takes the next character as written, so an escaped quote opens no quote", () => {
+    expect(isQuick("echo it\\'s; npm test")).toBe(false);
+    expect(isQuick('echo a \\"; npm test')).toBe(false);
+    expect(isQuick("echo a\\; npm test")).toBe(true);
+    // Inside double quotes, \" does not close them.
+    expect(isQuick('echo "a \\" ; npm test"')).toBe(true);
+    expect(isQuick("echo 'a\\'; npm test")).toBe(false);
+  });
 });
 
 describe("live output: the hook", () => {

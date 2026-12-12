@@ -54,7 +54,21 @@ const SUBSTITUTION = /\$\(|`/;
 
 const QUOTES: Readonly<Record<string, string>> = { "'": "'", '"': '"' };
 
-/** The command's parts and words, split outside quotes; quotes are dropped from the words. */
+/** What a backslash escapes inside double quotes; before anything else it stays as written. */
+const DOUBLE_QUOTE_ESCAPES: ReadonlySet<string> = new Set(["\\", '"', "$", "`", "\n"]);
+
+/** The text a backslash at `at` stands for, inside `quote` (null outside quotes), and how many characters it takes. */
+function escapeAt(command: string, at: number, quote: string | null) {
+  const next = command.charAt(at + 1);
+  const escapes = quote === null || (quote === '"' && DOUBLE_QUOTE_ESCAPES.has(next));
+  return escapes ? { text: next, length: 2 } : { text: "\\", length: 1 };
+}
+
+/**
+ * The command's parts and words, split outside quotes; quotes are dropped from
+ * the words, and a backslash outside single quotes takes the next character
+ * as written.
+ */
 function commandParts(command: string): string[][] {
   const parts: string[][] = [[]];
   let word: string | null = null;
@@ -65,6 +79,12 @@ function commandParts(command: string): string[][] {
   };
   for (let i = 0; i < command.length; i++) {
     const char = command.charAt(i);
+    if (char === "\\" && quote !== "'") {
+      const escaped = escapeAt(command, i, quote);
+      word = (word ?? "") + escaped.text;
+      i += escaped.length - 1;
+      continue;
+    }
     if (quote) {
       if (char === quote) quote = null;
       else word = (word ?? "") + char;
