@@ -362,6 +362,17 @@ export function formatTime(at: number, now: number): string {
   return `${day}, ${time}`;
 }
 
+/**
+ * CMD-4: the widest labels the Time column can show: the 28th of each month,
+ * morning and evening, in this year, or a past one when a row is from one.
+ */
+export function timeSamples(today: number, withYear: boolean): string[] {
+  const year = new Date(today).getFullYear() - (withYear ? 1 : 0);
+  return Array.from({ length: 24 }, (_, i) =>
+    formatTime(new Date(year, i % 12, 28, i < 12 ? 10 : 22, 28).getTime(), today),
+  );
+}
+
 /** CMD-4: the full date and time, on hover. */
 export function fullTime(at: number): string {
   return new Date(at).toLocaleString(undefined, { dateStyle: "full", timeStyle: "medium" });
