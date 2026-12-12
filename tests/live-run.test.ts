@@ -3,7 +3,13 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { GUARD_TIMEOUT_MS, type HookRunner, runHookCommand } from "../lib/live-guards";
+import {
+  DISCOVERY_TIMEOUT_MS,
+  GUARD_TIMEOUT_MS,
+  guardDenial,
+  type HookRunner,
+  runHookCommand,
+} from "../lib/live-guards";
 import { AGENT_OUTPUT_MAX_BYTES, rtkFilterFor } from "../lib/live-run";
 import { HOOK_COMMAND } from "../lib/live-setup";
 import { terminalText } from "../lib/terminal-text";
@@ -337,6 +343,40 @@ describe("live output: run checks the user's other guards", () => {
     expect(result.exitCode).toBe(2);
     expect(result.stderr).toContain("mine");
     expect(terminals.create).not.toHaveBeenCalled();
+  });
+
+  it("LIVE-15: a settings path that is not a regular file is skipped, not waited on", async () => {
+    const fifo = join(home, ".claude", "settings.json");
+    await mkdir(join(home, ".claude"), { recursive: true });
+    expect(spawnSync("mkfifo", [fifo]).status).toBe(0);
+    await hooksFile(join(home, ".codex", "hooks.json"), [bashHook("sh guard.sh")]);
+    const runHook = hookRunner({
+      "sh guard.sh": { exitCode: 2, stdout: "", stderr: "codex says no" },
+    });
+    const terminals = terminalsFor(["ok\n"], 0);
+    const server = await runServer(terminals, { runHook });
+    const result = await server.runCli(["run", "--", "npm", "test"], ctx);
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr).toContain("codex says no");
+  });
+
+  it("LIVE-15: finding the hooks has a time limit; past it, none blocks", async () => {
+    vi.useFakeTimers();
+    try {
+      const runHook = vi.fn<HookRunner>(async () => null);
+      const denial = guardDenial({
+        command: "npm test",
+        cwd: home,
+        home,
+        runHook,
+        readSettings: () => new Promise(() => {}),
+      });
+      await vi.advanceTimersByTimeAsync(DISCOVERY_TIMEOUT_MS);
+      await expect(denial).resolves.toBeNull();
+      expect(runHook).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("LIVE-15: a hook runs in a shell with the input on stdin, and one that runs too long is stopped", async () => {

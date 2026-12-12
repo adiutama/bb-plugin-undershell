@@ -15,7 +15,7 @@ import {
   runsUnsandboxed,
   SANDBOXED,
 } from "./lib/live-commands";
-import { guardDenial, type HookRunner, runHookCommand } from "./lib/live-guards";
+import { guardDenial, type HookRunner, readSettingsFile, runHookCommand } from "./lib/live-guards";
 import { NO_THREAD, type RtkPipe, rtkPipe, runLive } from "./lib/live-run";
 import { setUpHooks } from "./lib/live-setup";
 import { SERVICE_NAME, UpServers } from "./lib/live-up";
@@ -154,6 +154,7 @@ export async function createPlugin(
               cwd: ctx.cwd,
               home: liveOptions.home ?? homedir(),
               runHook: liveOptions.runHook ?? runHookCommand,
+              readSettings: readSettingsFile,
             });
             if (denial !== null) return { exitCode: 2, stderr: denial };
             return runLive(

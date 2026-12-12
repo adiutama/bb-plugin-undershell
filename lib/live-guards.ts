@@ -3,12 +3,16 @@
 // settings and of Codex's hooks file, given the inner command as the agent's
 // Bash tool input. Only their verdict counts, never their rewrites.
 import { spawn } from "node:child_process";
-import { readFile, stat } from "node:fs/promises";
+import { constants } from "node:fs";
+import { type FileHandle, open, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { HOOK_COMMAND } from "./live-setup";
 
 /** LIVE-15: how long one hook may take before it is stopped; it then does not block. */
 export const GUARD_TIMEOUT_MS = 5000;
+
+/** LIVE-15: how long finding the hooks may take; past it, none is replayed, so none blocks. */
+export const DISCOVERY_TIMEOUT_MS = 2000;
 
 /** The most of a hook's stdout or stderr that is kept. */
 const HELD_MAX_CHARS = 64 * 1024;
@@ -73,12 +77,46 @@ function bashHookCommands(config: unknown): string[] {
     .filter((command): command is string => typeof command === "string" && !isOwnHook(command));
 }
 
-/** The file read as JSON; null when it is missing or is not JSON. */
-async function readJson(path: string): Promise<unknown> {
+/** A settings file's text; null when there is none to read. */
+export type SettingsReader = (path: string) => Promise<string | null>;
+
+/**
+ * LIVE-15: the text of the regular file at `path`, a symlink followed; null
+ * for anything else. It opens without waiting on a FIFO, and checks what it
+ * opened before reading it.
+ */
+export const readSettingsFile: SettingsReader = async (path) => {
+  let file: FileHandle | undefined;
   try {
-    return JSON.parse(await readFile(path, "utf8"));
+    file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+    return (await file.stat()).isFile() ? await file.readFile("utf8") : null;
   } catch {
     return null;
+  } finally {
+    await file?.close().catch(() => {});
+  }
+};
+
+/** The file read as JSON; null when it can't be read or is not JSON. */
+async function readJson(path: string, read: SettingsReader): Promise<unknown> {
+  try {
+    const text = await read(path);
+    return text === null ? null : JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+/** The work's result, or `fallback` once `ms` have passed without one. */
+async function withinTime<T>(work: Promise<T>, ms: number, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<T>((resolve) => {
+    timer = setTimeout(() => resolve(fallback), ms);
+  });
+  try {
+    return await Promise.race([work, late]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -103,12 +141,16 @@ async function projectOf(cwd: string | undefined, home: string): Promise<string 
 }
 
 /** LIVE-15: every other Bash hook, in the order the files are listed, each once. */
-async function guardCommands(home: string, project: string | null): Promise<string[]> {
+async function guardCommands(
+  home: string,
+  project: string | null,
+  read: SettingsReader,
+): Promise<string[]> {
   const folders = { home, project } as const;
   const configs = await Promise.all(
     GUARD_FILES.map(({ in: base, file }) => {
       const folder = folders[base];
-      return folder === null ? null : readJson(join(folder, file));
+      return folder === null ? null : readJson(join(folder, file), read);
     }),
   );
   return [...new Set(configs.flatMap(bashHookCommands))];
@@ -149,6 +191,16 @@ export interface GuardCheck {
   cwd: string | undefined;
   home: string;
   runHook: HookRunner;
+  readSettings: SettingsReader;
+}
+
+/** LIVE-15: the hooks to replay and the project they run for, found within DISCOVERY_TIMEOUT_MS; none past it. */
+async function discover(check: GuardCheck) {
+  const found = async () => {
+    const project = await projectOf(check.cwd, check.home);
+    return { project, commands: await guardCommands(check.home, project, check.readSettings) };
+  };
+  return withinTime(found(), DISCOVERY_TIMEOUT_MS, { project: null, commands: [] });
 }
 
 /**
@@ -157,8 +209,7 @@ export interface GuardCheck {
  * GUARD_TIMEOUT_MS; the first denial, in the files' order, counts.
  */
 export async function guardDenial(check: GuardCheck): Promise<string | null> {
-  const project = await projectOf(check.cwd, check.home);
-  const commands = await guardCommands(check.home, project);
+  const { project, commands } = await discover(check);
   const input = bashToolInput(check.command, check.cwd);
   const runs = await Promise.all(
     commands.map((command) =>
