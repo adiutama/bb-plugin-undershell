@@ -47,20 +47,28 @@ and MCP calls are not listed.
   shows **no result recorded**; one you denied shows **denied**. A command an
   agent ran through `bb undershell run` is listed as the command itself, and
   while it runs its Exit cell shows **live** and its running time; the denied
-  attempt the hook redirected is not listed.
+  attempt the hook redirected is not listed. One that `run` refused to start
+  (the thread isn't in Full Access, another hook blocked it, or there was no
+  bb thread) shows **not started**, and its drawer says why. When the table
+  is narrow (say with bb's terminal panel open), Project is left out; point
+  at the thread or open the drawer to see it.
 - **Where** narrows to a project or one of its environments; **Failed** (exit
-  code not 0) and **Running** narrow further. A row's **⋯** menu copies the
+  code not 0; **not started** isn't a failure) and **Running** narrow further.
+  When a change leaves the open drawer's row out, the drawer closes. A row's **⋯** menu copies the
   command or its folder and offers **Show only this thread**, which shows a
   chip with the thread's title; **×** on the chip removes it. **Find** (press
   `/`) narrows by every word, in the command, its folder, the thread's title,
   the environment or the project.
 - Click a row (or press Enter on it; ↑ and ↓ move between rows) to open a
   drawer with the exit code, the time and how long it took, `project ›
-  environment`, the folder, the exact command to select or copy, and the output
+  environment`, the folder, the exact command on one line (point at it to read
+  it whole, **›** to show it whole and wrapped, or copy it), and the output
   bb recorded, read when you open it. Where bb cut a long output, the drawer
   says so at the cut, and **Copy recorded output** copies what was kept.
   **Open in thread** follows the same link as the thread cell. Esc or **×**
-  closes it.
+  closes it. Drag the drawer's top edge (or focus it and press ↑ or ↓) to
+  make it taller or shorter; double-click it to reset. Both views share the
+  height, and it is remembered.
 - The first load reads the last 7 days, newest threads first, and shows rows as
   they come; the line above the table says how far it got ("Checking more
   threads… (412/1,316)"). A thread that couldn't be read is counted there, with
@@ -97,7 +105,12 @@ processes are never listed or stopped.
   point at it for the full command line), the thread that started it (a link
   to the thread; for a process no thread started, its environment's name),
   its project, the machine it runs on (when more than one has environments),
-  and how long it has been up. Point at the thread to see
+  where its output can be read (**live** for a bb terminal Undershell
+  streams, **log** for a log file, point at it for the path, or
+  **unreadable**, point at it for why), and how long it has been up. When the
+  table is narrow (say with bb's terminal panel open), Machine and then
+  Project are left out and Output shows only its mark; point at the thread
+  for what's missing. Point at the thread to see
   `project › environment`. **Find** narrows the rows by port, command line,
   PID, service or set name, thread, project or environment.
 - Servers labelled with an *agent service record* (see below) are named by
@@ -160,11 +173,22 @@ Agents' long commands (test suites, builds) and servers can run in the
 thread's own bb terminal, so their output is live in the thread's terminal
 panel and in Undershell, instead of showing only once they end:
 
-- A running command's drawer in **Commands** streams its terminal's output,
-  kept at the end unless you scroll up, with **Open thread**. Stop it in the
-  terminal; nothing in the view stops or re-runs it.
+- A command running in its terminal shows a green **live** pill with its
+  running time in **Commands**, also when the agent sent it to the
+  background. Its drawer streams the terminal's output, kept at the end
+  unless you scroll up, with **Open terminal** (the terminal opens beside
+  Undershell) and **Open in thread**. Stop it in the terminal; nothing in the
+  view stops or re-runs it.
 - A server in a bb terminal streams that terminal's output in its **Services**
   drawer, with **Open terminal**. Detached servers keep their log-file tail.
+- Live output keeps the terminal's colours, drawn in your theme's colours so
+  they read in light and dark mode. Long lines wrap in every drawer; the
+  **Wrap lines** toggle in the drawer's header turns that off for a sideways
+  scroll, in both views, and is remembered.
+- Motion only marks what is running or what just changed: live dots pulse
+  together, new output fades in at the end you follow, and a run that ends
+  while you watch briefly tints green or red. With reduced motion turned on
+  in your system, nothing moves and the colours and words say the same.
 
 To route long commands automatically, install the hook once:
 

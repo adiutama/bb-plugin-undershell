@@ -30,6 +30,7 @@ import {
   isRedirectedAttempt,
   isRouted,
   NO_TURNS,
+  notStartedOf,
   type PendingRequest,
   type RawEvent,
   type SlimEvent,
@@ -125,6 +126,10 @@ export const MIGRATIONS = [
   // is read only from the output. Emptied, so each thread is read again once.
   `DELETE FROM command_rows; DELETE FROM command_threads;
   ALTER TABLE command_rows ADD COLUMN deny_reason INTEGER NOT NULL DEFAULT 0`,
+  // CMD-28: a row keeps which of run's refusals its output starts with, which
+  // is read only from the output. Emptied, so each thread is read again once.
+  `DELETE FROM command_rows; DELETE FROM command_threads;
+  ALTER TABLE command_rows ADD COLUMN not_started TEXT`,
 ];
 
 /** What the index read of a thread, kept across restarts (CMD-16). */
@@ -188,6 +193,7 @@ interface StoredRow {
   turn_id: string | null;
   truncated: number;
   deny_reason: number;
+  not_started: string | null;
   rev: number;
 }
 
@@ -247,6 +253,7 @@ function recordOf(row: StoredRow): CommandRecord {
     turnId: row.turn_id,
     truncated: row.truncated === 1,
     denyReason: row.deny_reason === 1,
+    notStarted: notStartedOf(row.not_started),
   };
 }
 
@@ -503,6 +510,7 @@ export class Commands {
       messageSeq: row.message_seq,
       truncated: record.truncated,
       routed: isRouted(row.command),
+      notStarted: isRouted(row.command) ? record.notStarted : null,
       redirected:
         isHookDenial(record) &&
         isRedirectedAttempt(
@@ -923,8 +931,8 @@ export class Commands {
     const upsert = db.prepare(
       `INSERT OR REPLACE INTO command_rows (thread_id, item_id, created_at, started_seq,
         started_at, completed_seq, completed_at, command, cwd, status, approval_status,
-        exit_code, duration_ms, message_seq, turn_id, truncated, deny_reason, rev)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        exit_code, duration_ms, message_seq, turn_id, truncated, deny_reason, not_started, rev)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     const saveState = db.prepare(
       `INSERT OR REPLACE INTO command_threads (thread_id, newest_seq, oldest_seq, reached_at,
@@ -972,6 +980,7 @@ export class Commands {
           r.turnId,
           r.truncated ? 1 : 0,
           r.denyReason ? 1 : 0,
+          r.notStarted,
           ++this.rev,
         );
       }

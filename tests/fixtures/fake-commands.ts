@@ -44,6 +44,7 @@ export function commandRow(
     truncated: false,
     routed: false,
     redirected: false,
+    notStarted: null,
     ...overrides,
   };
 }

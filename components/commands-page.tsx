@@ -5,7 +5,7 @@
 // entry keeps the index; the page syncs it over plugin RPC while the view
 // shows. Nothing here runs, re-runs or stops a command (CMD-14), masks
 // anything (CMD-21), or lives in the URL.
-import { UrlLink, useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
+import { UrlLink, useRpc } from "@get-bb/plugin-sdk/app";
 import {
   memo,
   type ReactNode,
@@ -18,8 +18,14 @@ import {
   useSyncExternalStore,
 } from "react";
 import { toast } from "sonner";
-import { CopyButton, copy } from "@/components/copy";
+import { CommandLine } from "@/components/command-line";
+import { copy } from "@/components/copy";
+import { DrawerGrip, useDrawerSize } from "@/components/drawer-grip";
 import { LiveOutput, RunningTime } from "@/components/live-output";
+import { LivePill } from "@/components/live-pill";
+import { NotStarted } from "@/components/not-started";
+import { OpenTerminalButton } from "@/components/open-terminal";
+import { WrapToggle, wrapClass } from "@/components/output-text";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -33,9 +39,12 @@ import {
 import { Icon } from "@/components/ui/icon";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { useLiveTerminals } from "@/hooks/useLiveTerminals";
+import { type EndTint, TINT_CLASS, useArrivals, useEndTint } from "@/hooks/useMotion";
 import { useNow } from "@/hooks/useNow";
 import { useTableKeyboard } from "@/hooks/useTableKeyboard";
 import { ROW_HEIGHT, useVirtualRows, type WindowPart } from "@/hooks/useVirtualRows";
+import { useWidth } from "@/hooks/useWidth";
+import { useWrapPreference } from "@/hooks/useWrapPreference";
 import {
   COMMANDS_WINDOW_MS,
   type CommandOutput,
@@ -56,7 +65,9 @@ import {
   fullTime,
   messageHref,
   type Narrowing,
+  NOT_STARTED_REASONS,
   outputParts,
+  PROJECT_COLUMN_MIN_PX,
   rowKey,
   threadTitle,
   timeSamples,
@@ -225,6 +236,14 @@ export function CommandsView({ store, visible }: { store: CommandsStore; visible
     return commandsBody(snapshot, narrowing, find);
   }, [snapshot, where, failed, running, threadId, find]);
   const shownRows = body.rows;
+  // CMD-27: a narrowing the user changed that leaves the selected row out closes its drawer.
+  const narrowingKey = JSON.stringify([where, failed, running, threadId, find]);
+  const [narrowedBy, setNarrowedBy] = useState(narrowingKey);
+  if (narrowedBy !== narrowingKey) {
+    setNarrowedBy(narrowingKey);
+    const key = selected ? rowKey(selected) : null;
+    if (key !== null && !shownRows.some((row) => rowKey(row) === key)) setSelection(null);
+  }
   // Newest first: the last row is the oldest.
   const oldest = shownRows.at(-1)?.createdAt ?? now;
   const timeColumn = useTimeColumn(
@@ -237,7 +256,7 @@ export function CommandsView({ store, visible }: { store: CommandsStore; visible
   // A row changes in place (CMD-7, CMD-9) and remains selected while a reset loads.
   const current = rows.find((row) => rowKey(row) === selectedKey) ?? selected;
   const output = useCommandOutput(rpc, current);
-  const liveTerminals = useLiveTerminals(shownRows, visible);
+  const liveTerminals = useLiveTerminals(rows, visible);
   const virtual = useVirtualRows({ keys, selectedKey });
   const keyboard = useTableKeyboard({
     keys,
@@ -583,11 +602,20 @@ function CommandsTable({
   loadOlder: (() => void) | null;
   loading: boolean;
 }) {
-  const head = cn("px-[10px] pb-1.5 pt-3.5 text-left text-[12px] font-normal", SUBTLE);
-  // CMD-7: only an exit code is short.
-  const wideExit = rows.some((row) => row.outcome.kind !== "exit");
+  const head = cn("truncate px-[10px] pb-1.5 pt-3.5 text-left text-[12px] font-normal", SUBTLE);
+  const arriving = useArrivals();
+  // CMD-29: Project gives way when the table narrows.
+  const tableRef = useRef<HTMLTableElement>(null);
+  const width = useWidth(tableRef);
+  const project = width === 0 || width >= PROJECT_COLUMN_MIN_PX;
+  const columnCount = project ? 6 : 5;
+  // CMD-7: only an exit code is short; LIVE-8's live pill and CMD-28's not started aren't.
+  const wideExit = rows.some(
+    (row) => row.outcome.kind !== "exit" || row.notStarted || liveTerminals.has(rowKey(row)),
+  );
   return (
     <table
+      ref={tableRef}
       aria-label="Commands"
       aria-rowcount={rows.length + 1}
       className="w-full table-fixed border-collapse text-[13px]"
@@ -596,7 +624,7 @@ function CommandsTable({
         <col data-time-col="" style={{ width: timeWidth }} />
         <col />
         <col className="w-[28%]" />
-        <col className="w-[16%]" />
+        {project ? <col className="w-[16%]" /> : null}
         <col className={wideExit ? "w-[132px]" : "w-[56px]"} />
         <col className="w-[44px]" />
       </colgroup>
@@ -611,9 +639,11 @@ function CommandsTable({
           <th scope="col" className={head}>
             Thread
           </th>
-          <th scope="col" className={head}>
-            Project
-          </th>
+          {project ? (
+            <th scope="col" className={head}>
+              Project
+            </th>
+          ) : null}
           <th scope="col" className={head}>
             Exit
           </th>
@@ -629,7 +659,7 @@ function CommandsTable({
               <tr key={part.key} data-gap="">
                 <td
                   aria-hidden="true"
-                  colSpan={6}
+                  colSpan={columnCount}
                   className="p-0"
                   style={{ height: part.rows * ROW_HEIGHT }}
                 />
@@ -642,10 +672,12 @@ function CommandsTable({
             <CommandTableRow
               key={key}
               row={row}
+              settle={arriving(key, row.createdAt)}
               index={part.index}
               thread={threads.get(row.threadId)}
               selected={key === selectedKey}
               live={liveTerminals.has(key)}
+              project={project}
               today={today}
               rowProps={rowProps(key)}
               onSelect={onSelect}
@@ -655,7 +687,7 @@ function CommandsTable({
         })}
         {loadOlder ? (
           <tr data-load-older="">
-            <td colSpan={6} className="px-4 py-2">
+            <td colSpan={columnCount} className="px-4 py-2">
               <Button
                 variant="ghost"
                 size="sm"
@@ -702,22 +734,28 @@ function ThreadLink({ row, thread }: { row: CommandRow; thread: CommandThread | 
 /** Memoised: a sync re-renders only the rows it changed. */
 const CommandTableRow = memo(function CommandTableRow({
   row,
+  settle,
   index,
   thread,
   selected,
   live,
+  project,
   today,
   rowProps,
   onSelect,
   onShowThread,
 }: {
   row: CommandRow;
+  /** LIVE-21: it arrived while the view shows. */
+  settle: boolean;
   /** Its place among the rows shown, from 0. */
   index: number;
   thread: CommandThread | undefined;
   selected: boolean;
   /** LIVE-8, LIVE-12: it runs in a terminal bb knows. */
   live: boolean;
+  /** CMD-29: the table is wide enough for the Project column. */
+  project: boolean;
   /** The start of today: a row's time reads only the day. */
   today: number;
   rowProps: RowProps;
@@ -725,7 +763,6 @@ const CommandTableRow = memo(function CommandTableRow({
   onShowThread: (threadId: string) => void;
 }) {
   const cell = "h-[38px] overflow-hidden text-ellipsis whitespace-nowrap px-[10px] align-middle";
-  const exit = exitLabel(row.outcome);
   return (
     <tr
       {...rowProps}
@@ -740,6 +777,7 @@ const CommandTableRow = memo(function CommandTableRow({
       className={cn(
         "group/row cursor-default outline-none focus-visible:shadow-[inset_0_0_0_1px_var(--ring)]",
         selected ? "bg-foreground/[0.07]" : "hover:bg-foreground/[0.035]",
+        settle && "us-settle",
       )}
     >
       <td
@@ -774,22 +812,11 @@ const CommandTableRow = memo(function CommandTableRow({
       <td className={cn(cell, "text-foreground/80")}>
         <ThreadLink row={row} thread={thread} />
       </td>
-      <td className={cn(cell, "text-foreground/80")}>{thread?.projectName ?? ""}</td>
-      {/* CMD-7; LIVE-8: live, with its running time. */}
-      {live ? (
-        <LiveExitCell className={cell} since={row.createdAt} />
-      ) : (
-        <td
-          aria-label={exit.label}
-          className={cn(
-            cell,
-            exit.code ? "font-mono tabular-nums" : cn("text-[12px]", SUBTLE),
-            exit.failed && DESTRUCTIVE_TEXT,
-          )}
-        >
-          {exit.text}
-        </td>
-      )}
+      {project ? (
+        <td className={cn(cell, "text-foreground/80")}>{thread?.projectName ?? ""}</td>
+      ) : null}
+      {/* CMD-7; LIVE-8: live, with its running time; CMD-28: not started. */}
+      <ExitCell row={row} live={live} className={cell} />
       {/* biome-ignore lint/a11y/useKeyWithClickEvents: only keeps clicks on the menu from selecting the row. */}
       <td className={cn(cell, "pr-3")} onClick={(event) => event.stopPropagation()}>
         <span className="flex items-center justify-end">
@@ -800,14 +827,46 @@ const CommandTableRow = memo(function CommandTableRow({
   );
 });
 
+/** CMD-7, CMD-28, LIVE-8: the Exit cell: live, not started, or the recorded outcome. */
+function ExitCell({ row, live, className }: { row: CommandRow; live: boolean; className: string }) {
+  // LIVE-21: a live run that ended while shown swaps to its exit code, tinted.
+  const tint = useEndTint(rowKey(row), live, endedBadly(row));
+  if (live) return <LiveExitCell className={className} since={row.createdAt} />;
+  if (row.notStarted) {
+    return (
+      <td aria-label={`Not started: ${NOT_STARTED_REASONS[row.notStarted]}`} className={className}>
+        <NotStarted />
+      </td>
+    );
+  }
+  const exit = exitLabel(row.outcome);
+  return (
+    <td
+      aria-label={exit.label}
+      className={cn(
+        className,
+        exit.code ? "font-mono tabular-nums" : cn("text-[12px]", SUBTLE),
+        exit.failed && DESTRUCTIVE_TEXT,
+        tint && TINT_CLASS[tint],
+      )}
+    >
+      {tint ? <span className="us-swap-in">{exit.text}</span> : exit.text}
+    </td>
+  );
+}
+
+/** LIVE-21: the end tint is red unless it exited 0. */
+const endedBadly = (row: CommandRow) => !(row.outcome.kind === "exit" && row.outcome.code === 0);
+
 /** LIVE-8: the Exit cell of a command running live: "live" and its running time, every second. */
 function LiveExitCell({ className, since }: { className: string; since: number }) {
   const now = useNow(1000);
   const running = formatRunning(now - since);
   return (
-    <td aria-label={`Live, running for ${running}`} className={cn(className, "text-[12px]")}>
-      <span className="font-medium text-foreground/80">live</span>{" "}
-      <span className="font-mono tabular-nums">{running}</span>
+    <td aria-label={`Live, running for ${running}`} className={className}>
+      <LivePill>
+        live <span className="font-mono text-[11px] tabular-nums">{running}</span>
+      </LivePill>
     </td>
   );
 }
@@ -854,7 +913,14 @@ function RowMenu({
 }
 
 /** CMD-13: the drawer's exit, as "exit 1", or the outcome's words. */
-function drawerExit(row: CommandRow): ReactNode {
+function drawerExit(row: CommandRow, tint: EndTint | null): ReactNode {
+  if (row.notStarted) {
+    return (
+      <span data-exit="" className="shrink-0">
+        <NotStarted className="font-semibold text-foreground" />
+      </span>
+    );
+  }
   const exit = exitLabel(row.outcome);
   return (
     <span
@@ -862,6 +928,7 @@ function drawerExit(row: CommandRow): ReactNode {
       className={cn(
         "shrink-0 font-mono text-[14px] font-semibold tabular-nums",
         exit.failed && DESTRUCTIVE_TEXT,
+        tint && ["us-swap-in", TINT_CLASS[tint]],
       )}
     >
       {exit.code ? `exit ${exit.text}` : exit.text}
@@ -894,25 +961,6 @@ function OpenInThread({ row, thread }: { row: CommandRow; thread: CommandThread 
 }
 
 /**
- * LIVE-8: opens the thread the command runs in; its terminal is a tab of the
- * thread's terminal panel. bb cannot select that tab from here.
- */
-function OpenThread({ threadId }: { threadId: string }) {
-  const navigate = useBbNavigate();
-  return (
-    <Button
-      variant="outline"
-      size="sm"
-      className={DRAWER_BUTTON_CLASS}
-      onClick={() => navigate.toThread(threadId)}
-    >
-      <Icon name="SquareTerminal" aria-hidden="true" />
-      Open thread
-    </Button>
-  );
-}
-
-/**
  * CMD-13: the drawer along the bottom: exit, time and duration, `project ›
  * environment`, folder, Copy output, Open in thread and ×; the exact command
  * to read and copy; and the recorded output, with where bb cut it.
@@ -936,6 +984,9 @@ function CommandDrawer({
   onClose: () => void;
 }) {
   const recorded = output.outcome === "output" ? output : null;
+  const [wrap, setWrap] = useWrapPreference();
+  const size = useDrawerSize();
+  const tint = useEndTint(rowKey(row), live !== null, endedBadly(row));
   const when = [
     formatTime(row.createdAt, now),
     ...(row.durationMs === null ? [] : [formatDuration(row.durationMs)]),
@@ -943,18 +994,25 @@ function CommandDrawer({
   return (
     <section
       aria-label="Output"
-      className="flex h-[42%] min-h-[180px] shrink-0 flex-col border-t border-foreground/8 bg-background"
+      style={size.style}
+      className={cn(
+        "us-drawer-in flex shrink-0 flex-col border-t border-foreground/8 bg-background",
+        size.className,
+      )}
     >
+      <DrawerGrip />
       <div
         data-drawer-header=""
         className="flex min-h-12 shrink-0 flex-wrap items-center gap-x-3.5 gap-y-1 py-2 pl-5 pr-2.5"
       >
         {live ? (
-          <span data-exit="" className="shrink-0 text-[14px] font-semibold tabular-nums">
-            running · <RunningTime since={row.createdAt} />
-          </span>
+          <LivePill className="shrink-0 text-[12.5px]">
+            <span data-exit="">
+              running · <RunningTime since={row.createdAt} />
+            </span>
+          </LivePill>
         ) : (
-          drawerExit(row)
+          drawerExit(row, tint)
         )}
         <span
           className={cn(
@@ -977,10 +1035,14 @@ function CommandDrawer({
           ) : null}
         </span>
         <span className="ml-auto flex shrink-0 items-center gap-3.5">
+          <WrapToggle wrap={wrap} onChange={setWrap} className={ICON_BUTTON_CLASS} />
           {live ? (
-            <OpenThread threadId={row.threadId} />
-          ) : (
             <>
+              <OpenTerminalButton terminalId={live.id} className={DRAWER_BUTTON_CLASS} />
+              <OpenInThread row={row} thread={thread} />
+            </>
+          ) : (
+            <span className={cn("flex items-center gap-3.5", tint && "us-swap-in")}>
               <Button
                 variant="outline"
                 size="sm"
@@ -992,7 +1054,7 @@ function CommandDrawer({
                 {row.truncated ? "Copy recorded output" : "Copy output"}
               </Button>
               <OpenInThread row={row} thread={thread} />
-            </>
+            </span>
           )}
           <Button
             variant="ghost"
@@ -1005,26 +1067,18 @@ function CommandDrawer({
           </Button>
         </span>
       </div>
-      {/* CMD-13: the exact command, whole, wrapped, selectable, to copy. */}
-      <div className="flex shrink-0 items-start gap-2 pb-2 pl-5 pr-2.5">
-        <span
-          aria-hidden="true"
-          className={cn("select-none font-mono text-[12px] leading-[1.55]", SUBTLE)}
-        >
-          $
-        </span>
-        <code
-          data-command=""
-          className="max-h-[30vh] min-w-0 flex-1 cursor-text select-text overflow-y-auto whitespace-pre-wrap break-all font-mono text-[12px] leading-[1.55] text-foreground/[0.88]"
-        >
-          {row.command}
-        </code>
-        <CopyButton label="Copy command" onCopy={() => copy(row.command, "the command")} />
-      </div>
+      {/* CMD-28: why Undershell didn't start it. */}
+      {row.notStarted ? (
+        <p className={cn("shrink-0 px-5 pb-2 text-[12.5px]", SUBTLE)}>
+          Undershell didn't start it: {NOT_STARTED_REASONS[row.notStarted]}.
+        </p>
+      ) : null}
+      {/* CMD-13: the exact command, on one line, to expand, read and copy. */}
+      <CommandLine key={rowKey(row)} command={row.command} />
       {live ? (
-        <LiveOutput terminalId={live.id} active={visible} />
+        <LiveOutput terminalId={live.id} active={visible} wrap={wrap} />
       ) : (
-        <OutputPanel output={output} />
+        <OutputPanel output={output} wrap={wrap} />
       )}
     </section>
   );
@@ -1043,7 +1097,7 @@ function outputNote(output: OutputState): string | null {
 }
 
 /** CMD-13: the recorded output, read-only; where bb cut it, the cut says so. */
-function OutputPanel({ output }: { output: OutputState }) {
+function OutputPanel({ output, wrap }: { output: OutputState; wrap: boolean }) {
   const note = outputNote(output);
   if (note !== null || output.outcome !== "output") {
     return (
@@ -1062,7 +1116,10 @@ function OutputPanel({ output }: { output: OutputState }) {
   return (
     <pre
       data-output=""
-      className="mx-3 mb-3 min-h-0 flex-1 overflow-auto whitespace-pre rounded-lg bg-[var(--surface-recessed)] px-3 py-2.5 font-mono text-[12px] leading-[1.55] text-foreground/[0.88] outline-none"
+      className={cn(
+        "mx-3 mb-3 min-h-0 flex-1 overflow-auto rounded-lg bg-[var(--surface-recessed)] px-3 py-2.5 font-mono text-[12px] leading-[1.55] text-foreground/[0.88] outline-none",
+        wrapClass(wrap),
+      )}
     >
       {parts === null ? (
         output.text

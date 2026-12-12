@@ -1,9 +1,9 @@
 # Services is one flat table, read like a log, with no rows about other machines
 
-- Status: accepted
+- Status: superseded
 - Date: 2026-12-11
 - Supersedes: 202612110957, 202610180513
-- Superseded by: none
+- Superseded by: 202612121654
 - Applies to: docs/specs/services.md (SVC-4, SVC-5, SVC-14, SVC-15, SVC-18, SVC-25, SVC-31, SVC-32, mockup), docs/specs/commands.md (CMD-1, CMD-4, CMD-8, CMD-13, mockup), docs/specs/agent-surface.md (Decisions), components/services-page.tsx, lib/services-view.ts
 
 ## Context

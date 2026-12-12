@@ -20,8 +20,12 @@ import {
 import { toast } from "sonner";
 import { CopyButton, copy } from "@/components/copy";
 import { ConfirmDialog } from "@/components/dialogs";
+import { DrawerGrip, useDrawerSize } from "@/components/drawer-grip";
 import { EmptyPane } from "@/components/empty-pane";
 import { LiveOutput } from "@/components/live-output";
+import { LivePill } from "@/components/live-pill";
+import { OpenTerminalButton } from "@/components/open-terminal";
+import { WrapToggle, wrapClass } from "@/components/output-text";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -32,8 +36,11 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Icon } from "@/components/ui/icon";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { usePulsePhase } from "@/hooks/useMotion";
 import { useNow } from "@/hooks/useNow";
 import { type TableKeyboard, useTableKeyboard } from "@/hooks/useTableKeyboard";
+import { useWidth } from "@/hooks/useWidth";
+import { useWrapPreference } from "@/hooks/useWrapPreference";
 import { message } from "@/lib/errors";
 import type {
   Connect,
@@ -53,10 +60,13 @@ import {
   localLink,
   MASK,
   maskUrl,
+  type OutputKind,
+  outputKind,
   placeName,
   portUrl,
   programName,
   type ServiceRow,
+  serviceColumns,
   serviceKey,
   serviceRows,
   setLabel,
@@ -559,15 +569,22 @@ function ServicesTable({
   onForceStop: (service: Service) => void;
 }) {
   const states = rows.map((row) => stopState(row.service));
-  const head = cn("px-[10px] pb-1.5 pt-3.5 text-left text-[12px] font-normal", SUBTLE);
+  const tableRef = useRef<HTMLTableElement>(null);
+  const columns = serviceColumns(useWidth(tableRef), machines);
+  const head = cn("truncate px-[10px] pb-1.5 pt-3.5 text-left text-[12px] font-normal", SUBTLE);
   return (
-    <table aria-label="Services" className="w-full table-fixed border-collapse text-[13px]">
+    <table
+      ref={tableRef}
+      aria-label="Services"
+      className="w-full table-fixed border-collapse text-[13px]"
+    >
       <colgroup>
         <col className="w-[116px]" />
         <col className="w-[150px]" />
         <col />
-        <col className="w-[22%]" />
-        {machines ? <col className="w-[130px]" /> : null}
+        {columns.project ? <col className="w-[22%]" /> : null}
+        {columns.machine ? <col className="w-[130px]" /> : null}
+        <col className={columns.outputWords ? "w-[108px]" : "w-[40px]"} />
         <col className={states.includes("stopping") ? "w-[88px]" : "w-[56px]"} />
         <col className={states.includes("force") ? "w-[136px]" : "w-[52px]"} />
       </colgroup>
@@ -582,14 +599,19 @@ function ServicesTable({
           <th scope="col" className={head}>
             Thread
           </th>
-          <th scope="col" className={head}>
-            Project
-          </th>
-          {machines ? (
+          {columns.project ? (
+            <th scope="col" className={head}>
+              Project
+            </th>
+          ) : null}
+          {columns.machine ? (
             <th scope="col" className={head}>
               Machine
             </th>
           ) : null}
+          <th scope="col" className={cn(head, !columns.outputWords && "text-center")}>
+            Output
+          </th>
           <th scope="col" className={cn(head, "text-right")}>
             Up
           </th>
@@ -603,7 +625,8 @@ function ServicesTable({
           <ServiceTableRow
             key={serviceKey(row.service)}
             row={row}
-            machine={machines}
+            columns={columns}
+            machines={machines}
             openPort={openPort}
             selected={serviceKey(row.service) === selectedKey}
             now={now}
@@ -760,7 +783,8 @@ function Program({
 
 function ServiceTableRow({
   row,
-  machine,
+  columns,
+  machines,
   openPort,
   selected,
   now,
@@ -772,8 +796,10 @@ function ServiceTableRow({
   onForceStop,
 }: {
   row: ServiceRow;
-  /** SVC-32: the Machine column is shown. */
-  machine: boolean;
+  /** SVC-32, SVC-39: the columns the table's width leaves in. */
+  columns: ReturnType<typeof serviceColumns>;
+  /** SVC-32: more than one host has environments. */
+  machines: boolean;
   openPort: OpenPort;
   selected: boolean;
   now: number;
@@ -810,7 +836,10 @@ function ServiceTableRow({
         <Program command={service.command} name={service.name} set={service.set} />
       </td>
       {/* SVC-18, SVC-14: the starting thread, else the environment; where it runs on hover. */}
-      <td className={cell} title={placeName(row)}>
+      <td
+        className={cell}
+        title={threadHover(row, !columns.project || (machines && !columns.machine))}
+      >
         {service.threadId && service.threadTitle !== null ? (
           <button
             type="button"
@@ -835,12 +864,15 @@ function ServiceTableRow({
           </span>
         )}
       </td>
-      <td className={cn(cell, "text-foreground/80")}>{row.projectName}</td>
-      {machine ? (
+      {columns.project ? (
+        <td className={cn(cell, "text-foreground/80")}>{row.projectName}</td>
+      ) : null}
+      {columns.machine ? (
         <td data-machine="" className={cn(cell, "text-foreground/80")}>
           {row.hostName}
         </td>
       ) : null}
+      <OutputCell service={service} words={columns.outputWords} className={cell} />
       <td className={cn(cell, "text-right tabular-nums", SUBTLE)}>
         {stop === "none" ? formatAgo(service.startedAt, now) : "Stopping…"}
       </td>
@@ -862,6 +894,75 @@ function ServiceTableRow({
       </td>
     </tr>
   );
+}
+
+/** SVC-14, SVC-39: the Thread cell's hover: where it runs, and its machine while that column is left out. */
+function threadHover(row: ServiceRow, withHost: boolean): string {
+  return withHost ? `${placeName(row)} · on ${row.hostName}` : placeName(row);
+}
+
+/** SVC-38: the mark and words of each kind of output. */
+const OUTPUT_MARKS = { live: "●", log: "▤", unreadable: "–" } as const;
+
+/** SVC-38, SVC-39: where the row's output can be read; only its mark when the table is narrow. */
+function OutputCell({
+  service,
+  words,
+  className,
+}: {
+  service: Service;
+  words: boolean;
+  className: string;
+}) {
+  const output = outputKind(service);
+  const detail = outputDetail(output);
+  if (!words) {
+    return (
+      <td className={cn(className, "px-0 text-center")}>
+        <span
+          data-output-kind={output.kind}
+          title={detail ? `${output.kind}: ${detail}` : output.kind}
+          className={output.kind === "live" ? "text-[var(--success)]" : SUBTLE}
+        >
+          {output.kind === "live" ? <LiveMark /> : OUTPUT_MARKS[output.kind]}
+        </span>
+      </td>
+    );
+  }
+  return (
+    <td className={className}>
+      <span data-output-kind={output.kind} title={detail ?? undefined}>
+        <OutputWords output={output} />
+      </span>
+    </td>
+  );
+}
+
+/** SVC-39, LIVE-21: a live server's mark alone, pulsing in the shared phase as the pill's dot does. */
+function LiveMark() {
+  const dot = useRef<HTMLSpanElement>(null);
+  usePulsePhase(dot);
+  return (
+    <span ref={dot} data-live-dot="" className="us-pulse inline-block">
+      {OUTPUT_MARKS.live}
+    </span>
+  );
+}
+
+/** SVC-38: what hovering the Output cell says: the log's path, or why it is unreadable. */
+function outputDetail(output: OutputKind): string | null {
+  if (output.kind === "log") return output.path;
+  if (output.kind === "unreadable") return output.reason;
+  return null;
+}
+
+/** SVC-38: the Output cell's words: the live pill, a muted log, or a subtle unreadable. */
+function OutputWords({ output }: { output: OutputKind }) {
+  if (output.kind === "live") return <LivePill>live</LivePill>;
+  if (output.kind === "log") {
+    return <span className="text-[12px] text-muted-foreground">{OUTPUT_MARKS.log} log</span>;
+  }
+  return <span className={cn("text-[12px]", SUBTLE)}>unreadable</span>;
 }
 
 /** SVC-7: copy the PID, the command line, or a port, and Stop…. */
@@ -1027,6 +1128,8 @@ function LogDrawer({
   const { service } = row;
   const scroller = useRef<HTMLPreElement>(null);
   const atEnd = useRef(true);
+  const [wrap, setWrap] = useWrapPreference();
+  const size = useDrawerSize();
   const text = log.kind === "log" ? log.text : "";
   // biome-ignore lint/correctness/useExhaustiveDependencies: follows each new text.
   useLayoutEffect(() => {
@@ -1039,12 +1142,17 @@ function LogDrawer({
     atEnd.current = true;
   }, [key]);
   const path = log.kind === "log" ? log.path : service.logPath;
-  const terminalId = liveTerminalOf(service, ended, log);
+  const terminalId = liveTerminalOf(service, ended);
   return (
     <section
       aria-label="Log"
-      className="flex h-[42%] min-h-[180px] shrink-0 flex-col border-t border-foreground/8 bg-background"
+      style={size.style}
+      className={cn(
+        "us-drawer-in flex shrink-0 flex-col border-t border-foreground/8 bg-background",
+        size.className,
+      )}
     >
+      <DrawerGrip />
       <div
         data-drawer-header=""
         className="flex min-h-12 shrink-0 flex-wrap items-center gap-x-3.5 gap-y-1 py-2 pl-5 pr-2.5"
@@ -1078,6 +1186,12 @@ function LogDrawer({
             {placeName(row)}
           </span>
           {service.set ? <SetTitle set={service.set} className="text-foreground/80" /> : null}
+          {/* SVC-35: live, in the pill, where a log file's name would be. */}
+          {terminalId && service.terminalTitle !== null ? (
+            <LivePill className="min-w-0">
+              <span className="truncate">live · terminal “{service.terminalTitle}”</span>
+            </LivePill>
+          ) : null}
           {path ? (
             <span className="flex min-w-0 items-center gap-1">
               <span
@@ -1101,7 +1215,10 @@ function LogDrawer({
           ) : null}
         </span>
         <span className="ml-auto flex shrink-0 items-center gap-3.5">
-          {terminalId ? <OpenTerminalButton terminalId={terminalId} /> : null}
+          <WrapToggle wrap={wrap} onChange={setWrap} className={ICON_BUTTON_CLASS} />
+          {terminalId ? (
+            <OpenTerminalButton terminalId={terminalId} className={DRAWER_BUTTON_CLASS} />
+          ) : null}
           {ended ? null : (
             <>
               <OpenButton service={service} link={row.link} openPort={openPort} />
@@ -1166,7 +1283,7 @@ function LogDrawer({
         </p>
       ) : null}
       {terminalId ? (
-        <LiveOutput key={terminalId} terminalId={terminalId} active={visible} />
+        <LiveOutput key={terminalId} terminalId={terminalId} active={visible} wrap={wrap} />
       ) : log.kind === "none" ? (
         <p className={cn("px-5 py-3 text-[12.5px]", SUBTLE)}>{noLog(service)}</p>
       ) : log.kind === "loading" ? (
@@ -1179,7 +1296,10 @@ function LogDrawer({
             const element = event.currentTarget;
             atEnd.current = element.scrollHeight - element.scrollTop - element.clientHeight < 8;
           }}
-          className="mx-3 mb-3 min-h-0 flex-1 overflow-auto whitespace-pre rounded-lg bg-[var(--surface-recessed)] px-3 py-2.5 font-mono text-[12px] leading-[1.55] text-foreground/[0.88] outline-none"
+          className={cn(
+            "mx-3 mb-3 min-h-0 flex-1 overflow-auto rounded-lg bg-[var(--surface-recessed)] px-3 py-2.5 font-mono text-[12px] leading-[1.55] text-foreground/[0.88] outline-none",
+            wrapClass(wrap),
+          )}
         >
           {text}
         </pre>
@@ -1190,32 +1310,11 @@ function LogDrawer({
 
 /**
  * LIVE-9, SVC-35: the bb terminal a running process's output goes to, when
- * it has no log file and bb knows the terminal; null otherwise.
+ * the Output column says live (SVC-38); null otherwise.
  */
-function liveTerminalOf(service: Service, ended: boolean, log: LogState): string | null {
-  const sessionId = service.terminal?.sessionId ?? null;
-  if (ended || log.kind !== "none" || service.terminalTitle === null) return null;
-  return sessionId;
-}
-
-/** LIVE-9: shows the server's terminal in this page's terminal panel. */
-function OpenTerminalButton({ terminalId }: { terminalId: string }) {
-  const navigate = useBbNavigate();
-  return (
-    <Button
-      variant="outline"
-      size="sm"
-      className={DRAWER_BUTTON_CLASS}
-      onClick={() => {
-        void navigate.experimental_openTerminal({ terminalId }).then((opened) => {
-          if (!opened) toast.error("bb could not open that terminal here.");
-        });
-      }}
-    >
-      <Icon name="SquareTerminal" aria-hidden="true" />
-      Open terminal
-    </Button>
-  );
+function liveTerminalOf(service: Service, ended: boolean): string | null {
+  const output = outputKind(service);
+  return !ended && output.kind === "live" ? output.terminalId : null;
 }
 
 /** SVC-5: where the output goes of a process without a log file. */

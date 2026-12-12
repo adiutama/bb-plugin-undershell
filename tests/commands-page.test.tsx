@@ -1,9 +1,13 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
+import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { COMMANDS_SYNC_MS } from "../components/commands-page";
+import { PULSE_MS } from "../hooks/useMotion";
 import { COMMANDS_WINDOW_MS, type CommandsSyncInput } from "../lib/commands-contract";
 import { formatTime } from "../lib/commands-view";
+import { SANDBOXED } from "../lib/live-commands";
+import { LIVE_TERMINALS_MS } from "../lib/live-output";
 import { VIEW_STORAGE_KEY } from "../lib/view-store";
 import {
   commandsWorld,
@@ -156,6 +160,10 @@ async function openMenu(trigger: HTMLElement) {
 }
 
 const table = () => screen.getByRole("table", { name: "Commands" });
+/** CMD-26: a drawer never resized: 42% of the view, between 150 px and the view less 150 px. */
+const DEFAULT_HEIGHT = "h-[clamp(150px,42%,calc(100%-150px))]";
+/** CMD-7: the Exit column, fifth of the six. */
+const exitCol = () => table().querySelector("colgroup > col:nth-child(5)") as HTMLElement;
 const row = (itemId: string, threadId = "thr_1") => {
   const found = table().querySelector<HTMLElement>(`[data-row-key="${threadId}/${itemId}"]`);
   if (!found) throw new Error(`no row for ${itemId}`);
@@ -265,6 +273,126 @@ describe("commands page", () => {
     expect(slot.inspection.experimental_clipboardWrites).toEqual([{ text: long }]);
   });
 
+  it("CMD-13: the drawer shows the command on one line, cut with an ellipsis; the expander shows it whole, wrapped, while the drawer shows that row", async () => {
+    const long = `node scripts/build.mjs --target ${"x".repeat(200)}`;
+    const fake = new FakeCommands(
+      [commandThread({ id: "thr_1" })],
+      [
+        commandRow({ itemId: "c1", createdAt: NOW - MIN, command: long }),
+        commandRow({ itemId: "c2", createdAt: NOW - 2 * MIN, command: "pwd" }),
+      ],
+    );
+    const { slot } = await mountCommands(fake);
+    fireEvent.click(row("c1"));
+    await advance(5);
+    const command = () => drawer().querySelector<HTMLElement>("[data-command]")!;
+    const expander = () => within(drawer()).getByRole("button", { name: "Show the whole command" });
+    expect(command()).toHaveTextContent(long);
+    expect(command()).toHaveClass("truncate");
+    expect(command()).toHaveClass("select-text");
+    expect(command()).toHaveAttribute("title", long);
+    expect(expander()).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(expander());
+    expect(expander()).toHaveAttribute("aria-expanded", "true");
+    expect(command()).not.toHaveClass("truncate");
+    expect(command()).toHaveClass("whitespace-pre-wrap", "break-all");
+    // Copy gives it whole either way.
+    fireEvent.click(within(drawer()).getByRole("button", { name: "Copy command" }));
+    await advance(5);
+    expect(slot.inspection.experimental_clipboardWrites).toEqual([{ text: long }]);
+    // Another row starts on one line again.
+    fireEvent.click(row("c2"));
+    await advance(5);
+    expect(expander()).toHaveAttribute("aria-expanded", "false");
+    expect(command()).toHaveClass("truncate");
+  });
+
+  it("CMD-26: the drawer's top edge sets its height: ↑ and ↓ by 24 px, kept between 150 px and the view less 150 px; double-click resets to 42%; kept across reloads", async () => {
+    const first = await mountCommands();
+    fireEvent.click(row("c2", "thr_2"));
+    await advance(5);
+    const grip = () => within(drawer()).getByRole("separator", { name: "Resize the output" });
+    const view = drawer().parentElement as HTMLElement;
+    Object.defineProperty(view, "clientHeight", { configurable: true, value: 1000 });
+    const height = () => drawer().style.getPropertyValue("--drawer-height");
+    expect(height()).toBe("");
+    // 42% of the view, kept inside it as a resized height is.
+    expect(drawer()).toHaveClass(DEFAULT_HEIGHT);
+    expect(grip()).toHaveAttribute("tabindex", "0");
+    fireEvent.keyDown(grip(), { key: "ArrowUp" });
+    expect(height()).toBe("444px");
+    expect(grip()).toHaveAttribute("aria-valuenow", "444");
+    fireEvent.keyDown(grip(), { key: "ArrowDown" });
+    fireEvent.keyDown(grip(), { key: "ArrowDown" });
+    expect(height()).toBe("396px");
+    for (let i = 0; i < 40; i++) fireEvent.keyDown(grip(), { key: "ArrowUp" });
+    expect(height()).toBe("850px");
+    // The view shrinks: the drawer shows 250 px, and ↓ steps from what it shows.
+    Object.defineProperty(view, "clientHeight", { configurable: true, value: 400 });
+    fireEvent.keyDown(grip(), { key: "ArrowDown" });
+    expect(height()).toBe("226px");
+    expect(grip()).toHaveAttribute("aria-valuenow", "226");
+    Object.defineProperty(view, "clientHeight", { configurable: true, value: 1000 });
+    for (let i = 0; i < 60; i++) fireEvent.keyDown(grip(), { key: "ArrowDown" });
+    expect(height()).toBe("150px");
+    // Dragged: follows the pointer.
+    // jsdom has no PointerEvent; a MouseEvent carries the same clientY.
+    const pointer = (type: string, clientY: number) =>
+      new MouseEvent(type, { bubbles: true, button: 0, clientY });
+    fireEvent(grip(), pointer("pointerdown", 600));
+    fireEvent(window, pointer("pointermove", 500));
+    fireEvent(window, pointer("pointerup", 500));
+    fireEvent(window, pointer("pointermove", 300));
+    expect(height()).toBe("250px");
+    // A reload keeps it.
+    first.slot.unmount();
+    await mountCommands();
+    fireEvent.click(row("c2", "thr_2"));
+    await advance(5);
+    expect(height()).toBe("250px");
+    fireEvent.doubleClick(grip());
+    expect(height()).toBe("");
+    expect(drawer()).toHaveClass(DEFAULT_HEIGHT);
+  });
+
+  it("CMD-29: a narrow table leaves out Project, and every header is cut with an ellipsis rather than drawn over another", async () => {
+    let width = 900;
+    const observers: { callback: ResizeObserverCallback; target: Element }[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private callback: ResizeObserverCallback) {}
+        observe(target: Element) {
+          observers.push({ callback: this.callback, target });
+          this.callback([{ target, contentRect: { width } } as never], this as never);
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const resize = (to: number) =>
+      act(() => {
+        width = to;
+        for (const { callback, target } of observers)
+          callback([{ target, contentRect: { width } } as never], {} as never);
+      });
+    await mountCommands();
+    const headers = () =>
+      within(table())
+        .getAllByRole("columnheader")
+        .map((th) => th.textContent);
+    expect(headers()).toEqual(["Time", "Command", "Thread", "Project", "Exit", "Actions"]);
+    await resize(679);
+    expect(headers()).toEqual(["Time", "Command", "Thread", "Exit", "Actions"]);
+    expect(table().querySelectorAll("colgroup > col")).toHaveLength(5);
+    expect(row("c2", "thr_2").querySelectorAll("td")).toHaveLength(5);
+    expect(row("c2", "thr_2").querySelector("td:nth-last-child(2)")).toHaveTextContent(/^\d+$/);
+    for (const th of within(table()).getAllByRole("columnheader"))
+      expect(th).toHaveClass("truncate");
+    await resize(680);
+    expect(headers()).toEqual(["Time", "Command", "Thread", "Project", "Exit", "Actions"]);
+  });
+
   it("CMD-6: the thread cell shows the thread's title, archived and hidden threads too, as a link to the request that started the command's turn; following it does not select the row", async () => {
     const fake = sample()
       .thread(commandThread({ id: "thr_arch", title: "Contract quick-add", archived: true }))
@@ -361,6 +489,80 @@ describe("commands page", () => {
     expect(slot.inspection.experimental_clipboardWrites).toEqual([
       { text: "/Users/me/w/undershell" },
     ]);
+  });
+
+  it("CMD-27: a filter change that leaves the selected row out closes the drawer; undoing it doesn't reopen it", async () => {
+    await mountCommands();
+    const find = screen.getByRole("textbox", { name: "Find command" });
+    // A change that keeps the row listed keeps the drawer.
+    fireEvent.click(row("c2", "thr_2"));
+    await advance(5);
+    fireEvent.change(find, { target: { value: "pnpm" } });
+    await advance(5);
+    expect(drawer()).toBeInTheDocument();
+    find.focus();
+    fireEvent.change(find, { target: { value: "bun" } });
+    await advance(5);
+    expect(screen.queryByRole("region", { name: "Output" })).toBeNull();
+    expect(document.activeElement).toBe(find);
+    fireEvent.change(find, { target: { value: "" } });
+    await advance(5);
+    expect(screen.queryByRole("region", { name: "Output" })).toBeNull();
+    expect(row("c2", "thr_2")).not.toHaveAttribute("data-selected");
+    // The same for a toggle.
+    fireEvent.click(row("c2", "thr_2"));
+    await advance(5);
+    fireEvent.click(screen.getByRole("button", { name: "Running" }));
+    await advance(5);
+    expect(screen.queryByRole("region", { name: "Output" })).toBeNull();
+  });
+
+  it("LIVE-21: a row that arrives while the view shows settles in; rows of the first load don't", async () => {
+    const fake = sample();
+    await mountCommands(fake);
+    for (const key of ["c1", "c3"]) expect(row(key)).not.toHaveClass("us-settle");
+    fake.row(commandRow({ itemId: "new", createdAt: NOW + 1_000, command: "npm run lint" }));
+    await advance(COMMANDS_SYNC_MS + 5);
+    expect(row("new")).toHaveClass("us-settle");
+    expect(row("c1")).not.toHaveClass("us-settle");
+  });
+
+  it("CMD-28, CMD-7: a run Undershell didn't start shows not started, with why, in the Exit cell and the drawer; Failed leaves it out", async () => {
+    const fake = new FakeCommands(
+      [commandThread({ id: "thr_1" })],
+      [
+        commandRow({
+          itemId: "ns",
+          createdAt: NOW - MIN,
+          outcome: { kind: "exit", code: 2 },
+          routed: true,
+          notStarted: "sandboxed",
+        }),
+        commandRow({ itemId: "bad", createdAt: NOW - 2 * MIN, outcome: { kind: "exit", code: 2 } }),
+      ],
+    );
+    fake.outputs.set("thr_1/ns", { outcome: "output", text: SANDBOXED.run, truncation: null });
+    await mountCommands(fake);
+    const cell = row("ns").querySelector("td:nth-last-child(2)") as HTMLElement;
+    expect(cell).toHaveTextContent(/^not started$/);
+    expect(cell).toHaveAccessibleName("Not started: the thread isn't in Full Access");
+    expect(cell.querySelector("[data-not-started]")).toHaveClass("border-dashed");
+    // Every row's outcome is an exit code, but the pill needs the wide column.
+    expect(exitCol()).toHaveClass("w-[132px]");
+    fireEvent.click(row("ns"));
+    await advance(5);
+    const header = drawer().querySelector<HTMLElement>("[data-drawer-header]")!;
+    expect(header.querySelector("[data-exit]")).toHaveTextContent(/^not started$/);
+    expect(
+      within(drawer()).getByText("Undershell didn't start it: the thread isn't in Full Access."),
+    ).toBeInTheDocument();
+    expect(drawer().querySelector("[data-output]")).toHaveTextContent(
+      "This thread's shell is sandboxed",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Failed" }));
+    await advance(5);
+    expect(shownCommands()).toEqual(["npm test"]);
+    expect(table().querySelector('[data-row-key="thr_1/ns"]')).toBeNull();
   });
 
   it("CMD-10: one Where menu narrows to a project or one of its environments; Failed and Running narrow further", async () => {
@@ -481,6 +683,31 @@ describe("commands page", () => {
     expect(drawer().querySelector("[data-exit]")).toHaveTextContent(/^exit 0$/);
     fireEvent.click(within(drawer()).getByRole("button", { name: "Close output" }));
     expect(screen.queryByRole("region", { name: "Output" })).toBeNull();
+  });
+
+  it("CMD-25: the drawer's output wraps long lines by default; Wrap lines turns it off, kept across reloads", async () => {
+    const fake = sample();
+    fake.outputs.set("thr_2/c2", { outcome: "output", text: "x".repeat(400), truncation: null });
+    const first = await mountCommands(fake);
+    fireEvent.click(row("c2", "thr_2"));
+    await advance(5);
+    const toggle = within(drawer()).getByRole("button", { name: "Wrap lines" });
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    expect(drawer().querySelector("[data-output]")).toHaveClass("whitespace-pre-wrap", "break-all");
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    expect(drawer().querySelector("[data-output]")).toHaveClass("whitespace-pre");
+    expect(drawer().querySelector("[data-output]")).not.toHaveClass("whitespace-pre-wrap");
+    // A reload keeps the choice.
+    first.slot.unmount();
+    await mountCommands(fake);
+    fireEvent.click(row("c2", "thr_2"));
+    await advance(5);
+    expect(within(drawer()).getByRole("button", { name: "Wrap lines" })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    expect(drawer().querySelector("[data-output]")).not.toHaveClass("whitespace-pre-wrap");
   });
 
   it("CMD-13: when bb cut the output, Copy says recorded output and the drawer says so where the cut is", async () => {
@@ -1209,8 +1436,42 @@ describe("commands page: live output", () => {
     await advance(5);
     expect(exitCell()).toHaveTextContent("live 0:42");
     expect(exitCell()).toHaveAccessibleName("Live, running for 0:42");
+    // In the success-tinted pill, with its dot.
+    const pill = exitCell().querySelector("[data-live-pill]") as HTMLElement;
+    expect(pill).toHaveTextContent("live 0:42");
+    expect(pill.className).toContain("--success");
+    expect(pill.querySelector("[data-live-dot]")).not.toBeNull();
     await advance(3000);
     expect(exitCell()).toHaveTextContent("live 0:45");
+  });
+
+  it("LIVE-12, CMD-24: a routed row bb recorded as ended (sent to the background) shows live while its terminal is open, then its outcome again", async () => {
+    const fake = new FakeCommands(
+      [commandThread({ id: "thr_1", turnActive: false })],
+      [{ ...liveRow, outcome: { kind: "exit", code: 0 }, durationMs: 120 }],
+    );
+    const w = liveWorld();
+    await mountPage(w, fake.rpc);
+    await advance(5);
+    expect(exitCell()).toHaveTextContent("live 0:42");
+    // Its recorded outcome is an exit code, but the live pill needs the wide column.
+    expect(exitCol()).toHaveClass("w-[132px]");
+    fireEvent.click(row("live"));
+    await advance(5);
+    expect(within(drawer()).getByRole("log", { name: "Live output" })).toHaveTextContent(
+      "✓ a.test.ts",
+    );
+    expect(
+      within(drawer())
+        .getByText(/running · 0:42/)
+        .closest("[data-live-pill]"),
+    ).not.toBeNull();
+    // Its terminal ends: the recorded outcome shows again.
+    w.terminals = (w.terminals ?? []).map((t) => ({ ...t, status: "exited" as const }));
+    await advance(LIVE_TERMINALS_MS + 5);
+    expect(exitCell()).toHaveTextContent("0");
+    expect(exitCell()).not.toHaveTextContent("live");
+    expect(within(drawer()).getByText("exit 0")).toBeInTheDocument();
   });
 
   it("LIVE-12: with no open terminal titled with the command, the row shows running", async () => {
@@ -1223,7 +1484,7 @@ describe("commands page: live output", () => {
     expect(exitCell()).not.toHaveTextContent("live");
   });
 
-  it("LIVE-8, CMD-24: the drawer streams the terminal's output, kept at the end unless scrolled up, with Open thread", async () => {
+  it("LIVE-8, CMD-24: the drawer streams the terminal's output, kept at the end unless scrolled up, with Open terminal and Open in thread", async () => {
     const fake = liveFake();
     const w = liveWorld();
     const { slot } = await mountPage(w, fake.rpc);
@@ -1249,21 +1510,214 @@ describe("commands page: live output", () => {
     await advance(1000);
     expect(output).toHaveTextContent("✓ c.test.ts");
     expect(output.scrollTop).toBe(200);
-    fireEvent.click(within(drawer()).getByRole("button", { name: "Open thread" }));
-    expect(slot.inspection.navigateCalls).toContainEqual(
-      expect.objectContaining({ method: "toThread", threadId: "thr_1" }),
+    // Open terminal opens the linked terminal beside Undershell; the page stays.
+    const failed = vi.spyOn(toast, "error").mockImplementation(() => "");
+    fireEvent.click(within(drawer()).getByRole("button", { name: "Open terminal" }));
+    expect(slot.inspection.navigateCalls).toEqual([
+      { method: "experimental_openTerminal", options: { terminalId: "term_live" } },
+    ]);
+    // bb's harness answers false: it says so.
+    await advance(5);
+    expect(failed).toHaveBeenCalledWith("bb could not open that terminal here.");
+    expect(within(drawer()).getByRole("button", { name: "Open in thread" })).toBeInTheDocument();
+    expect(within(drawer()).queryByRole("button", { name: "Open thread" })).toBeNull();
+  });
+
+  it("LIVE-20, CMD-25: the live drawer draws the terminal's colours in the theme's tokens, and follows Wrap lines", async () => {
+    const fake = liveFake();
+    const w = liveWorld();
+    w.terminalOutput = {
+      term_live: ["\x1b[32m✓\x1b[0m a.test.ts\r\n\x1b[1;31m✗ b.test.ts\x1b[0m\x1b[K\r\n"],
+    };
+    await mountPage(w, fake.rpc);
+    await advance(5);
+    fireEvent.click(row("live"));
+    await advance(5);
+    const output = within(drawer()).getByRole("log", { name: "Live output" });
+    expect(output).toHaveTextContent("✓ a.test.ts✗ b.test.ts");
+    const green = output.querySelector('[data-fg="green"]') as HTMLElement;
+    expect(green).toHaveTextContent("✓");
+    expect(green.className).toContain("var(--success,");
+    const red = output.querySelector('[data-fg="red"]') as HTMLElement;
+    expect(red).toHaveTextContent("✗ b.test.ts");
+    expect(red).toHaveClass("text-[var(--destructive-text,#d85e5e)]", "font-bold");
+    expect(output.textContent).not.toContain("[K");
+    expect(output).toHaveClass("whitespace-pre-wrap");
+    fireEvent.click(within(drawer()).getByRole("button", { name: "Wrap lines" }));
+    expect(output).not.toHaveClass("whitespace-pre-wrap");
+  });
+
+  it("CMD-27: a live row that ends while Running is on leaves the list but keeps its drawer", async () => {
+    const fake = liveFake();
+    const w = liveWorld();
+    await mountPage(w, fake.rpc);
+    await advance(5);
+    fireEvent.click(screen.getByRole("button", { name: "Running" }));
+    await advance(5);
+    fireEvent.click(row("live"));
+    await advance(5);
+    fake.row({ ...liveRow, outcome: { kind: "exit", code: 0 }, durationMs: 5000 });
+    w.terminals = (w.terminals ?? []).map((t) => ({ ...t, status: "exited" as const }));
+    await advance(LIVE_TERMINALS_MS + 5);
+    expect(document.querySelector('[data-row-key="thr_1/live"]')).toBeNull();
+    expect(within(drawer()).getByText("exit 0")).toBeInTheDocument();
+  });
+
+  it("LIVE-21: the live dot pulses in the page clock's phase, set when it appears and when the page shows again", async () => {
+    const animations: { currentTime: number | null }[] = [];
+    Element.prototype.getAnimations = function (this: Element) {
+      if (!this.matches("[data-live-dot]")) return [];
+      const animation = { currentTime: null as number | null };
+      animations.push(animation);
+      return [animation as unknown as Animation];
+    };
+    try {
+      await mountPage(liveWorld(), liveFake().rpc);
+      await advance(5);
+      const dot = exitCell().querySelector("[data-live-dot]") as HTMLElement;
+      expect(dot).toHaveClass("us-pulse");
+      expect(animations.at(-1)?.currentTime).toBe(Date.now() % PULSE_MS);
+      await advance(700);
+      const show = (state: DocumentVisibilityState) =>
+        act(() => {
+          visibility = state;
+          document.dispatchEvent(new Event("visibilitychange"));
+        });
+      await show("hidden");
+      expect(document.querySelector("main")).toHaveAttribute("data-motion-paused");
+      await show("visible");
+      expect(animations.at(-1)?.currentTime).toBe(Date.now() % PULSE_MS);
+      expect(document.querySelector("main")).not.toHaveAttribute("data-motion-paused");
+    } finally {
+      delete (Element.prototype as Partial<Element>).getAnimations;
+    }
+  });
+
+  it("LIVE-21: a dot whose pulse restarts, moved with its row or drawn again, joins the page clock's phase", async () => {
+    const animations: { currentTime: number | null }[] = [];
+    Element.prototype.getAnimations = function (this: Element) {
+      if (!this.matches("[data-live-dot]")) return [];
+      const animation = { currentTime: null as number | null };
+      animations.push(animation);
+      return [animation as unknown as Animation];
+    };
+    try {
+      await mountPage(liveWorld(), liveFake().rpc);
+      await advance(5);
+      const dot = exitCell().querySelector("[data-live-dot]") as HTMLElement;
+      await advance(530);
+      // The browser restarts a CSS animation when its element moves in the DOM.
+      const before = animations.length;
+      dot.dispatchEvent(
+        Object.assign(new Event("animationstart", { bubbles: true }), {
+          animationName: "us-pulse",
+        }),
+      );
+      expect(animations.length).toBeGreaterThan(before);
+      expect(animations.at(-1)?.currentTime).toBe(Date.now() % PULSE_MS);
+    } finally {
+      delete (Element.prototype as Partial<Element>).getAnimations;
+    }
+  });
+
+  it("LIVE-21: new output fades in as one batch at the end the pane follows; scrolled up, it comes in with no motion", async () => {
+    const w = liveWorld();
+    await mountPage(w, liveFake().rpc);
+    await advance(5);
+    fireEvent.click(row("live"));
+    await advance(5);
+    const output = within(drawer()).getByRole("log", { name: "Live output" });
+    // What was there when it opened doesn't move.
+    expect(output.querySelector(".us-line-in")).toBeNull();
+    w.terminalOutput?.term_live?.push("✗ b.test.ts\r\n✓ c.test.ts\r\n");
+    await advance(1000);
+    const batches = output.querySelectorAll(".us-line-in");
+    expect(batches).toHaveLength(1);
+    expect(batches[0]).toHaveTextContent("✗ b.test.ts✓ c.test.ts");
+    Object.defineProperty(output, "scrollHeight", { configurable: true, value: 1200 });
+    Object.defineProperty(output, "clientHeight", { configurable: true, value: 100 });
+    output.scrollTop = 200;
+    fireEvent.scroll(output);
+    w.terminalOutput?.term_live?.push("✓ d.test.ts\r\n");
+    await advance(1000);
+    expect(output).toHaveTextContent("✓ d.test.ts");
+    expect(output.querySelector(".us-line-in")).toBeNull();
+    expect(output.scrollTop).toBe(200);
+  });
+
+  it("LIVE-21: a live run that ends while shown swaps to its exit code with a success or destructive tint for 1.2 s; the drawer too", async () => {
+    const fake = liveFake();
+    const w = liveWorld();
+    await mountPage(w, fake.rpc);
+    await advance(5);
+    fireEvent.click(row("live"));
+    await advance(5);
+    expect(drawer()).toHaveClass("us-drawer-in");
+    fake.row({ ...liveRow, outcome: { kind: "exit", code: 1 }, durationMs: 5000 });
+    w.terminals = (w.terminals ?? []).map((t) => ({ ...t, status: "exited" as const }));
+    await advance(LIVE_TERMINALS_MS + 5);
+    expect(exitCell()).toHaveTextContent(/^1$/);
+    expect(exitCell()).toHaveClass("us-tint-bad");
+    expect(exitCell().querySelector(".us-swap-in")).not.toBeNull();
+    const exit = drawer().querySelector("[data-exit]") as HTMLElement;
+    expect(exit).toHaveClass("us-swap-in", "us-tint-bad");
+    expect(
+      within(drawer()).getByRole("button", { name: "Copy output" }).closest(".us-swap-in"),
+    ).not.toBeNull();
+    await advance(1200);
+    expect(exitCell()).not.toHaveClass("us-tint-bad");
+    expect(drawer().querySelector("[data-exit]")).not.toHaveClass("us-tint-bad");
+  });
+
+  it("LIVE-21: switching the drawer from a live run to one that ended earlier carries no tint", async () => {
+    const fake = new FakeCommands(
+      [commandThread({ id: "thr_1", turnActive: true })],
+      [
+        liveRow,
+        commandRow({
+          itemId: "done",
+          createdAt: NOW - 60 * MIN,
+          command: "ls",
+          outcome: { kind: "exit", code: 0 },
+        }),
+      ],
     );
+    await mountPage(liveWorld(), fake.rpc);
+    await advance(5);
+    fireEvent.click(row("live"));
+    await advance(5);
+    expect(within(drawer()).getByText(/running · 0:42/)).toBeInTheDocument();
+    fireEvent.click(row("done"));
+    await advance(5);
+    const exit = drawer().querySelector("[data-exit]") as HTMLElement;
+    expect(exit).toHaveTextContent("exit 0");
+    expect(exit.className).not.toMatch(/us-tint|us-swap-in/);
+  });
+
+  it("LIVE-21: a run already ended when the view opens carries no tint", async () => {
+    const fake = new FakeCommands(
+      [commandThread({ id: "thr_1" })],
+      [{ ...liveRow, outcome: { kind: "exit", code: 0 }, durationMs: 5000 }],
+    );
+    await mountPage(world({}), fake.rpc);
+    await advance(5);
+    expect(exitCell()).toHaveTextContent(/^0$/);
+    expect(exitCell().className).not.toMatch(/us-tint/);
+    expect(exitCell().querySelector(".us-swap-in")).toBeNull();
   });
 
   it("LIVE-8: once it ends, the row and drawer are as for any completed command", async () => {
     const fake = liveFake();
     fake.outputs.set("thr_1/live", { outcome: "output", text: "done\n", truncation: null });
-    await mountPage(liveWorld(), fake.rpc);
+    const w = liveWorld();
+    await mountPage(w, fake.rpc);
     await advance(5);
     fireEvent.click(row("live"));
     await advance(5);
+    // A foreground run's terminal closes when its command ends.
     fake.row({ ...liveRow, outcome: { kind: "exit", code: 0 }, durationMs: 5000 });
-    await advance(COMMANDS_SYNC_MS + 5);
+    w.terminals = (w.terminals ?? []).map((t) => ({ ...t, status: "exited" as const }));
+    await advance(LIVE_TERMINALS_MS + 5);
     expect(exitCell()).toHaveTextContent("0");
     expect(within(drawer()).queryByRole("log", { name: "Live output" })).toBeNull();
     expect(within(drawer()).getByText("exit 0")).toBeInTheDocument();

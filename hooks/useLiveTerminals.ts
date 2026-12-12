@@ -1,14 +1,15 @@
 import { useSdk } from "@get-bb/plugin-sdk/app";
 import { useEffect, useMemo, useState } from "react";
+import { useNow } from "@/hooks/useNow";
 import type { CommandRow } from "@/lib/commands-contract";
 import { rowKey } from "@/lib/commands-view";
-import { LIVE_TERMINALS_MS, type LiveTerminal, linkTerminal } from "@/lib/live-output";
+import { isLinkable, LIVE_TERMINALS_MS, type LiveTerminal, linkTerminals } from "@/lib/live-output";
 
-/** A running command `bb undershell run` runs in a terminal (LIVE-12). */
-const isLive = (row: CommandRow) => row.routed && row.outcome.kind === "running";
+/** How often the 24-hour window of linkable rows moves on, in ms. */
+const WINDOW_TICK_MS = 60_000;
 
 /**
- * LIVE-12: each running routed row's terminal, by row key, read from its
+ * LIVE-12: each linked routed row's terminal, by row key, read from its
  * thread's terminals every few seconds while `active`.
  */
 export function useLiveTerminals(
@@ -16,8 +17,12 @@ export function useLiveTerminals(
   active: boolean,
 ): ReadonlyMap<string, LiveTerminal> {
   const sdk = useSdk();
-  const live = useMemo(() => rows.filter(isLive), [rows]);
-  const threadIds = useMemo(() => [...new Set(live.map((row) => row.threadId))].sort(), [live]);
+  const now = useNow(WINDOW_TICK_MS);
+  const linkable = useMemo(() => rows.filter((row) => isLinkable(row, now)), [rows, now]);
+  const threadIds = useMemo(
+    () => [...new Set(linkable.map((row) => row.threadId))].sort(),
+    [linkable],
+  );
   const [terminals, setTerminals] = useState<ReadonlyMap<string, readonly LiveTerminal[]>>(
     () => new Map(),
   );
@@ -44,14 +49,14 @@ export function useLiveTerminals(
       clearInterval(timer);
     };
   }, [sdk, active, threadKey]);
-  return useMemo(
-    () =>
-      new Map(
-        live.flatMap((row) => {
-          const terminal = linkTerminal(row, terminals.get(row.threadId) ?? []);
-          return terminal ? [[rowKey(row), terminal] as const] : [];
-        }),
-      ),
-    [live, terminals],
-  );
+  return useMemo(() => {
+    const links = new Map<string, LiveTerminal>();
+    for (const threadId of threadIds) {
+      const mine = linkable.filter((row) => row.threadId === threadId);
+      for (const [row, terminal] of linkTerminals(mine, terminals.get(threadId) ?? [])) {
+        links.set(rowKey(row), terminal);
+      }
+    }
+    return links;
+  }, [linkable, threadIds, terminals]);
 }
