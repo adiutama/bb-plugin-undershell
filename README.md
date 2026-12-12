@@ -184,7 +184,9 @@ never rewrites a command, so it does not race other hooks such as `rtk`.
 - **Sandboxed threads keep their sandbox.** A bb terminal runs outside the
   agent's sandbox, so in Accept Edits and Approve for me (or when bb can't say
   the thread's mode) the hook lets every command run where the agent runs it,
-  and you see it when it ends. Run the thread in Full Access for live output.
+  and you see it when it ends; `run` and `up` start nothing and exit 2, and
+  the agent runs the command directly or starts the server detached. Run the
+  thread in Full Access for live output.
 - **Your other guards still apply.** Before it starts a command, `run` gives
   it to your other `PreToolUse` Bash hooks (`~/.claude/settings.json`, the
   project's `.claude/settings.json` and `settings.local.json`,
@@ -203,8 +205,10 @@ never rewrites a command, so it does not race other hooks such as `rtk`.
 
 The plugin ships a skill that tells agents to check which servers already run
 before starting one, to reuse a listed one instead of starting a duplicate, to
-start servers with `up` and run long commands with `run`, and to label the
-detached servers they start with an agent service record. Agents and you can
+start servers with `up` and run long commands with `run` in a Full Access
+thread (in any other thread, to run commands directly and start servers
+detached), and to label the detached servers they start with an agent service
+record. Agents and you can
 use the command line:
 
 ```sh

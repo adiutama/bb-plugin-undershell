@@ -9,7 +9,7 @@ How the code is laid out and how data moves through it. The behaviour lives in
 | --- | --- | --- |
 | `server.ts` | bb server | Scans and signals processes for the Services view and keeps the Commands view's index, both over plugin RPC; registers the `bb undershell` CLI. |
 | `app.tsx` | bb app (browser) | Registers the one `navPanel`: its page shows the Commands or the Services view, and its `headerContent` is the switch between them, with the services count on Services (CMD-1, ADR 202612110819). |
-| `skills/undershell/SKILL.md` | agent threads | Tells agents to check `services` before starting a server, to start servers with `up` and run long commands with `run`, and to label detached ones. |
+| `skills/undershell/SKILL.md` | agent threads | Tells agents to check `services` before starting a server, to start servers with `up` and run long commands with `run` in a Full Access thread (else directly, and servers detached), and to label detached ones. |
 
 The Services view has to look at processes on the machine running bb, which
 only the server entry can do, so the page asks the server over plugin RPC.
@@ -257,10 +257,13 @@ Services page ──► a process's BB_TERMINAL_SESSION_ID ──► the same Li
   of its own in each file, with a 10 s `timeout` (both agents' hook config
   takes one, in seconds), every other key kept, the file replaced whole. A
   symlinked file's target is replaced, so the link stays.
-- **The hook reads the sandbox from the thread's mode** (ADR 202612120936):
+- **The hook, `run` and `up` read the sandbox from the thread's mode** (ADR
+  202612120936, LIVE-14, LIVE-17), with one reader in `lib/live-commands.ts`:
   `threads.defaultExecutionOptions` gives the `permissionMode` bb last ran
-  the thread with, and only `full` runs the agent's shell unsandboxed. Any
-  other answer, or none, lets the command run.
+  the thread with (the same call `bb thread show` uses; per thread, checked
+  on 2026-12-12 against threads of one project in `full` and `auto`), and only
+  `full` runs the agent's shell unsandboxed. Any other answer, or none, makes
+  the hook let the command run and `run` and `up` start nothing.
 - **`run` re-checks the other guards itself** (LIVE-15): it runs every other
   Bash hook of the four settings files at once, with the inner command as a
   Claude-shaped Bash `PreToolUse` input on stdin, `CLAUDE_PROJECT_DIR` set,

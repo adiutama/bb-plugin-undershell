@@ -24,6 +24,15 @@ describe("agent surface: live output", () => {
     expect(long).toMatch(/When the Undershell hook is set up[\s\S]*run that/);
     expect(skill).toContain("bb undershell up --name web -- npm run dev");
     expect(skill).toMatch(/Otherwise start it with `up`/);
+    // Only in Full Access; in any other thread, directly, and servers detached and labelled.
+    const servers = skill.slice(
+      skill.indexOf("## Before starting a server"),
+      skill.indexOf("## Long commands"),
+    );
+    expect(servers).toMatch(/only in a thread running in Full Access/i);
+    expect(servers).toMatch(/In any other thread[\s\S]*detached[\s\S]*Labelling a detached server/);
+    expect(long).toMatch(/only in a thread running in Full Access/i);
+    expect(long).toMatch(/In any other thread[\s\S]*run (long )?commands directly/);
   });
 
   it("LIVE-16: the skill says not to run a command another hook or a permission rule blocked through run", async () => {

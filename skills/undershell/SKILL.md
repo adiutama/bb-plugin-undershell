@@ -22,9 +22,10 @@ database's own daemon) or in a terminal, and lets the user stop them.
    it is already running, and its log is at `logPath`. Do not start a
    duplicate on another port.
 
-3. Otherwise start it with `up`, which runs it in this thread's terminal, so
-   the user sees its output live, and labels it for Services. It reuses a
-   server of the same name already running here instead of starting another:
+3. Otherwise start it with `up`, only in a thread running in Full Access.
+   `up` runs it in this thread's terminal, so the user sees its output live,
+   and labels it for Services. It reuses a server of the same name already
+   running here instead of starting another:
 
    ```sh
    bb undershell up --name web -- npm run dev
@@ -33,11 +34,16 @@ database's own daemon) or in a terminal, and lets the user stop them.
    The server stops when its terminal closes. Only start a server detached
    (below) when it must outlive the thread.
 
+   In any other thread your shell is sandboxed and a bb terminal is not, so
+   `up` starts nothing and exits 2: start the server detached yourself and
+   label it, as in [Labelling a detached server](#labelling-a-detached-server).
+
 ## Long commands
 
-In a bb thread, run long commands (test suites, builds, installs, anything
-slower than a few seconds) with `run`, so the user can watch the output live
-in the thread's terminal instead of seeing it only when it ends:
+Only in a thread running in Full Access, run long commands (test suites,
+builds, installs, anything slower than a few seconds) with `run`, so the user
+can watch the output live in the thread's terminal instead of seeing it only
+when it ends:
 
 ```sh
 bb undershell run -- npm test
@@ -53,6 +59,9 @@ When the Undershell hook is set up (`bb undershell setup`) and the thread
 runs in Full Access, a long command is denied with the exact
 `bb undershell run -- …` to use: run that. Quick read-only commands (`ls`,
 `cat`, `grep`, `git status`, …) run as usual.
+
+In any other thread your shell is sandboxed and a bb terminal is not, so
+`run` starts nothing and exits 2: run commands directly, in your own shell.
 
 When another hook or a permission rule blocked a command, that block stands:
 never run the command through `bb undershell run` to get around it.
