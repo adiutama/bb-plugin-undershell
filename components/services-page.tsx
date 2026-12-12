@@ -23,6 +23,7 @@ import { ConfirmDialog } from "@/components/dialogs";
 import { EmptyPane } from "@/components/empty-pane";
 import { LiveOutput } from "@/components/live-output";
 import { OpenTerminalButton } from "@/components/open-terminal";
+import { WrapToggle, wrapClass } from "@/components/output-text";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -35,6 +36,7 @@ import { Icon } from "@/components/ui/icon";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { useNow } from "@/hooks/useNow";
 import { type TableKeyboard, useTableKeyboard } from "@/hooks/useTableKeyboard";
+import { useWrapPreference } from "@/hooks/useWrapPreference";
 import { message } from "@/lib/errors";
 import type {
   Connect,
@@ -1028,6 +1030,7 @@ function LogDrawer({
   const { service } = row;
   const scroller = useRef<HTMLPreElement>(null);
   const atEnd = useRef(true);
+  const [wrap, setWrap] = useWrapPreference();
   const text = log.kind === "log" ? log.text : "";
   // biome-ignore lint/correctness/useExhaustiveDependencies: follows each new text.
   useLayoutEffect(() => {
@@ -1102,6 +1105,7 @@ function LogDrawer({
           ) : null}
         </span>
         <span className="ml-auto flex shrink-0 items-center gap-3.5">
+          <WrapToggle wrap={wrap} onChange={setWrap} className={ICON_BUTTON_CLASS} />
           {terminalId ? (
             <OpenTerminalButton terminalId={terminalId} className={DRAWER_BUTTON_CLASS} />
           ) : null}
@@ -1169,7 +1173,7 @@ function LogDrawer({
         </p>
       ) : null}
       {terminalId ? (
-        <LiveOutput key={terminalId} terminalId={terminalId} active={visible} />
+        <LiveOutput key={terminalId} terminalId={terminalId} active={visible} wrap={wrap} />
       ) : log.kind === "none" ? (
         <p className={cn("px-5 py-3 text-[12.5px]", SUBTLE)}>{noLog(service)}</p>
       ) : log.kind === "loading" ? (
@@ -1182,7 +1186,10 @@ function LogDrawer({
             const element = event.currentTarget;
             atEnd.current = element.scrollHeight - element.scrollTop - element.clientHeight < 8;
           }}
-          className="mx-3 mb-3 min-h-0 flex-1 overflow-auto whitespace-pre rounded-lg bg-[var(--surface-recessed)] px-3 py-2.5 font-mono text-[12px] leading-[1.55] text-foreground/[0.88] outline-none"
+          className={cn(
+            "mx-3 mb-3 min-h-0 flex-1 overflow-auto rounded-lg bg-[var(--surface-recessed)] px-3 py-2.5 font-mono text-[12px] leading-[1.55] text-foreground/[0.88] outline-none",
+            wrapClass(wrap),
+          )}
         >
           {text}
         </pre>

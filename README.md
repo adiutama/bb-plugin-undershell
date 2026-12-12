@@ -168,6 +168,10 @@ panel and in Undershell, instead of showing only once they end:
   view stops or re-runs it.
 - A server in a bb terminal streams that terminal's output in its **Services**
   drawer, with **Open terminal**. Detached servers keep their log-file tail.
+- Live output keeps the terminal's colours, drawn in your theme's colours so
+  they read in light and dark mode. Long lines wrap in every drawer; the
+  **Wrap lines** toggle in the drawer's header turns that off for a sideways
+  scroll, in both views, and is remembered.
 
 To route long commands automatically, install the hook once:
 

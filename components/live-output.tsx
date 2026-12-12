@@ -2,6 +2,7 @@
 // Services (LIVE-9): read as it arrives, kept at the end unless the user
 // scrolled up.
 import { useLayoutEffect, useRef } from "react";
+import { StyledSpan, wrapClass } from "@/components/output-text";
 import { useNow } from "@/hooks/useNow";
 import { useTerminalOutput } from "@/hooks/useTerminalOutput";
 import { formatRunning } from "@/lib/live-output";
@@ -18,17 +19,25 @@ export function RunningTime({ since }: { since: number }) {
   return <>{formatRunning(now - since)}</>;
 }
 
-/** LIVE-8, LIVE-9: the terminal's output, read-only, following its end. */
-export function LiveOutput({ terminalId, active }: { terminalId: string; active: boolean }) {
+/** LIVE-8, LIVE-9, LIVE-20: the terminal's output in its colours, read-only, following its end, wrapped or not (CMD-25). */
+export function LiveOutput({
+  terminalId,
+  active,
+  wrap,
+}: {
+  terminalId: string;
+  active: boolean;
+  wrap: boolean;
+}) {
   const output = useTerminalOutput(terminalId, active);
   const view = useRef<HTMLPreElement>(null);
   const atEnd = useRef(true);
-  const text = output.kind === "output" ? output.text : null;
+  const lines = output.kind === "output" ? output.lines : null;
   // biome-ignore lint/correctness/useExhaustiveDependencies: follows the end each time the text changes.
   useLayoutEffect(() => {
     const element = view.current;
     if (element && atEnd.current) element.scrollTop = element.scrollHeight;
-  }, [text]);
+  }, [lines]);
   if (output.kind !== "output") {
     return (
       <p
@@ -56,9 +65,24 @@ export function LiveOutput({ terminalId, active }: { terminalId: string; active:
         atEnd.current =
           element.scrollHeight - element.scrollTop - element.clientHeight <= END_SLACK_PX;
       }}
-      className="mx-3 mb-3 min-h-0 flex-1 overflow-auto whitespace-pre rounded-lg bg-[var(--surface-recessed)] px-3 py-2.5 font-mono text-[12px] leading-[1.55] text-foreground/[0.88] outline-none"
+      className={cn(
+        "mx-3 mb-3 min-h-0 flex-1 overflow-auto rounded-lg bg-[var(--surface-recessed)] px-3 py-2.5 font-mono text-[12px] leading-[1.55] text-foreground/[0.88] outline-none",
+        wrapClass(wrap),
+      )}
     >
-      {text === "" ? <span className={SUBTLE}>No output yet.</span> : text}
+      {output.lines.every((line) => line.length === 0) ? (
+        <span className={SUBTLE}>No output yet.</span>
+      ) : (
+        output.lines.map((line, index) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: a line is its place in the output.
+          <span key={index} data-line="" className="block min-h-[1.55em]">
+            {line.map((span, at) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: a span is its place in the line.
+              <StyledSpan key={at} span={span} />
+            ))}
+          </span>
+        ))
+      )}
     </pre>
   );
 }

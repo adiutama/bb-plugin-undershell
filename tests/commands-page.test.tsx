@@ -485,6 +485,31 @@ describe("commands page", () => {
     expect(screen.queryByRole("region", { name: "Output" })).toBeNull();
   });
 
+  it("CMD-25: the drawer's output wraps long lines by default; Wrap lines turns it off, kept across reloads", async () => {
+    const fake = sample();
+    fake.outputs.set("thr_2/c2", { outcome: "output", text: "x".repeat(400), truncation: null });
+    const first = await mountCommands(fake);
+    fireEvent.click(row("c2", "thr_2"));
+    await advance(5);
+    const toggle = within(drawer()).getByRole("button", { name: "Wrap lines" });
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    expect(drawer().querySelector("[data-output]")).toHaveClass("whitespace-pre-wrap", "break-all");
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    expect(drawer().querySelector("[data-output]")).toHaveClass("whitespace-pre");
+    expect(drawer().querySelector("[data-output]")).not.toHaveClass("whitespace-pre-wrap");
+    // A reload keeps the choice.
+    first.slot.unmount();
+    await mountCommands(fake);
+    fireEvent.click(row("c2", "thr_2"));
+    await advance(5);
+    expect(within(drawer()).getByRole("button", { name: "Wrap lines" })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    expect(drawer().querySelector("[data-output]")).not.toHaveClass("whitespace-pre-wrap");
+  });
+
   it("CMD-13: when bb cut the output, Copy says recorded output and the drawer says so where the cut is", async () => {
     const fake = new FakeCommands(
       [commandThread({ id: "thr_1" })],
@@ -1294,6 +1319,30 @@ describe("commands page: live output", () => {
     expect(failed).toHaveBeenCalledWith("bb could not open that terminal here.");
     expect(within(drawer()).getByRole("button", { name: "Open in thread" })).toBeInTheDocument();
     expect(within(drawer()).queryByRole("button", { name: "Open thread" })).toBeNull();
+  });
+
+  it("LIVE-20, CMD-25: the live drawer draws the terminal's colours in the theme's tokens, and follows Wrap lines", async () => {
+    const fake = liveFake();
+    const w = liveWorld();
+    w.terminalOutput = {
+      term_live: ["\x1b[32m✓\x1b[0m a.test.ts\r\n\x1b[1;31m✗ b.test.ts\x1b[0m\x1b[K\r\n"],
+    };
+    await mountPage(w, fake.rpc);
+    await advance(5);
+    fireEvent.click(row("live"));
+    await advance(5);
+    const output = within(drawer()).getByRole("log", { name: "Live output" });
+    expect(output).toHaveTextContent("✓ a.test.ts✗ b.test.ts");
+    const green = output.querySelector('[data-fg="green"]') as HTMLElement;
+    expect(green).toHaveTextContent("✓");
+    expect(green.className).toContain("var(--success)");
+    const red = output.querySelector('[data-fg="red"]') as HTMLElement;
+    expect(red).toHaveTextContent("✗ b.test.ts");
+    expect(red).toHaveClass("text-[var(--destructive-text)]", "font-bold");
+    expect(output.textContent).not.toContain("[K");
+    expect(output).toHaveClass("whitespace-pre-wrap");
+    fireEvent.click(within(drawer()).getByRole("button", { name: "Wrap lines" }));
+    expect(output).not.toHaveClass("whitespace-pre-wrap");
   });
 
   it("LIVE-8: once it ends, the row and drawer are as for any completed command", async () => {

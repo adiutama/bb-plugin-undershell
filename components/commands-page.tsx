@@ -22,6 +22,7 @@ import { CopyButton, copy } from "@/components/copy";
 import { LiveOutput, RunningTime } from "@/components/live-output";
 import { LivePill } from "@/components/live-pill";
 import { OpenTerminalButton } from "@/components/open-terminal";
+import { WrapToggle, wrapClass } from "@/components/output-text";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -38,6 +39,7 @@ import { useLiveTerminals } from "@/hooks/useLiveTerminals";
 import { useNow } from "@/hooks/useNow";
 import { useTableKeyboard } from "@/hooks/useTableKeyboard";
 import { ROW_HEIGHT, useVirtualRows, type WindowPart } from "@/hooks/useVirtualRows";
+import { useWrapPreference } from "@/hooks/useWrapPreference";
 import {
   COMMANDS_WINDOW_MS,
   type CommandOutput,
@@ -920,6 +922,7 @@ function CommandDrawer({
   onClose: () => void;
 }) {
   const recorded = output.outcome === "output" ? output : null;
+  const [wrap, setWrap] = useWrapPreference();
   const when = [
     formatTime(row.createdAt, now),
     ...(row.durationMs === null ? [] : [formatDuration(row.durationMs)]),
@@ -963,6 +966,7 @@ function CommandDrawer({
           ) : null}
         </span>
         <span className="ml-auto flex shrink-0 items-center gap-3.5">
+          <WrapToggle wrap={wrap} onChange={setWrap} className={ICON_BUTTON_CLASS} />
           {live ? (
             <>
               <OpenTerminalButton terminalId={live.id} className={DRAWER_BUTTON_CLASS} />
@@ -1011,9 +1015,9 @@ function CommandDrawer({
         <CopyButton label="Copy command" onCopy={() => copy(row.command, "the command")} />
       </div>
       {live ? (
-        <LiveOutput terminalId={live.id} active={visible} />
+        <LiveOutput terminalId={live.id} active={visible} wrap={wrap} />
       ) : (
-        <OutputPanel output={output} />
+        <OutputPanel output={output} wrap={wrap} />
       )}
     </section>
   );
@@ -1032,7 +1036,7 @@ function outputNote(output: OutputState): string | null {
 }
 
 /** CMD-13: the recorded output, read-only; where bb cut it, the cut says so. */
-function OutputPanel({ output }: { output: OutputState }) {
+function OutputPanel({ output, wrap }: { output: OutputState; wrap: boolean }) {
   const note = outputNote(output);
   if (note !== null || output.outcome !== "output") {
     return (
@@ -1051,7 +1055,10 @@ function OutputPanel({ output }: { output: OutputState }) {
   return (
     <pre
       data-output=""
-      className="mx-3 mb-3 min-h-0 flex-1 overflow-auto whitespace-pre rounded-lg bg-[var(--surface-recessed)] px-3 py-2.5 font-mono text-[12px] leading-[1.55] text-foreground/[0.88] outline-none"
+      className={cn(
+        "mx-3 mb-3 min-h-0 flex-1 overflow-auto rounded-lg bg-[var(--surface-recessed)] px-3 py-2.5 font-mono text-[12px] leading-[1.55] text-foreground/[0.88] outline-none",
+        wrapClass(wrap),
+      )}
     >
       {parts === null ? (
         output.text

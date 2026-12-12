@@ -15,6 +15,7 @@ import {
   SERVICES_REFRESH_MS,
   useServicesPolling,
 } from "../components/services-page";
+import { WRAP_STORAGE_KEY } from "../hooks/useWrapPreference";
 import { ServicesStore } from "../lib/services-store";
 import { VIEW_STORAGE_KEY } from "../lib/view-store";
 import type { World } from "./fixtures/fake-bb";
@@ -513,6 +514,29 @@ describe("services page", () => {
         "This process has no log file: its standard output is not a file.",
       ),
     ).toBeVisible();
+  });
+
+  it("SVC-36: the log tail wraps by default, with the Wrap toggle and choice Commands shares", async () => {
+    await mountServices();
+    await screen.findByRole("table", { name: "Services" });
+    fireEvent.click(row(33438));
+    await waitFor(() => expect(drawer().querySelector("[data-log]")).not.toBeNull());
+    expect(drawer().querySelector("[data-log]")).toHaveClass("whitespace-pre-wrap", "break-all");
+    const toggle = within(drawer()).getByRole("button", { name: "Wrap lines" });
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(toggle);
+    expect(drawer().querySelector("[data-log]")).not.toHaveClass("whitespace-pre-wrap");
+    expect(localStorage.getItem(WRAP_STORAGE_KEY)).toBe("false");
+  });
+
+  it("SVC-36: a choice made in Commands applies to the Services drawer", async () => {
+    localStorage.setItem(WRAP_STORAGE_KEY, "false");
+    await mountServices();
+    await screen.findByRole("table", { name: "Services" });
+    fireEvent.click(row(33438));
+    await waitFor(() => expect(drawer().querySelector("[data-log]")).not.toBeNull());
+    expect(drawer().querySelector("[data-log]")).toHaveClass("whitespace-pre");
+    expect(drawer().querySelector("[data-log]")).not.toHaveClass("whitespace-pre-wrap");
   });
 
   it("SVC-5: the log is refreshed while shown and scrolled to the end", async () => {
