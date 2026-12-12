@@ -274,7 +274,10 @@ Services page ──► a process's BB_TERMINAL_SESSION_ID ──► the same Li
   doesn't model costs a redirect, never an escape. The exact
   `bb undershell run -- '<command>'` the hook suggests, bare or in Codex's
   `<shell> -lc` wrapper, is quick before any of that, so the hook never denies
-  its own suggestion. Two tests hold this: every suggested command is quick,
+  its own suggestion. The hook classifies the command as the agent's shell
+  gets it, wrapper included, and its denial gives `run` the wrapper's script
+  only when the shell passes it on as written, else the whole command.
+  Two tests hold this: every suggested command is quick,
   and for any command classified quick, bash (with stubs for every program)
   runs nothing but quick-list commands.
 - **`run` re-checks the other guards on the thread's host** (LIVE-15, ADR

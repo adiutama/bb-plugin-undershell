@@ -332,6 +332,20 @@ describe("live output: the hook", () => {
     }
   });
 
+  it("LIVE-3: denies a double-quoted <shell> -lc wrapper the shell would expand, and suggests running it whole", async () => {
+    for (const command of [
+      `bash -lc "bb undershell run -- '$(printf x >&2)'"`,
+      'bash -lc "git status; echo `npm test`"',
+      `/bin/zsh -lc "ls $(npm test)"`,
+    ]) {
+      const output = JSON.parse((await hook(command)).stdout || "null");
+      expect(output?.hookSpecificOutput.permissionDecision, command).toBe("deny");
+      expect(output.hookSpecificOutput.permissionDecisionReason).toContain(
+        `Run this instead: ${runCommandFor(command)}\n`,
+      );
+    }
+  });
+
   it.each([
     ["outside bb", "npm test", null],
     ["a quick command", "git status", "thr_map"],

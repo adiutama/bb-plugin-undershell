@@ -2,13 +2,7 @@
 // list a command must be on to stay in the agent's own shell (LIVE-4), the
 // `bb undershell run` command the hook redirects the rest to (LIVE-3), and how
 // a routed command reads back (LIVE-7). Pure: strings in, plain values out.
-import {
-  cliArgument,
-  literalShellScript,
-  shellArgument,
-  singleQuotedWord,
-  unwrapShell,
-} from "./shell-words";
+import { cliArgument, literalShellScript, shellArgument, singleQuotedWord } from "./shell-words";
 
 type QuickTest = (args: readonly string[]) => boolean;
 
@@ -178,13 +172,13 @@ export interface HookDenial {
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** The Bash command in the hook's input, out of Codex's `<shell> -lc` wrapper; null when there is none. */
+/** The Bash command in the hook's input, as the agent's shell gets it; null when there is none. */
 function commandIn(input: string): string | null {
   try {
     const data: unknown = JSON.parse(input);
     const toolInput = isObject(data) ? data.tool_input : null;
     const command = isObject(toolInput) ? toolInput.command : null;
-    return typeof command === "string" ? unwrapShell(command) : null;
+    return typeof command === "string" ? command : null;
   } catch {
     return null;
   }
@@ -196,6 +190,13 @@ function commandIn(input: string): string | null {
  * so it lets only itself run, never the parts around it.
  */
 const letsRun = (command: string): boolean => isQuick(command);
+
+/**
+ * LIVE-3: what the denial gives `run`: the script inside Codex's `<shell> -lc`
+ * wrapper when the shell passes it on as written, else the command whole, so
+ * `run` gets what the agent's shell would have run.
+ */
+const commandToRun = (command: string): string => literalShellScript(command.trim()) ?? command;
 
 /** LIVE-14: reads the calling thread's `executionOptions.permissionMode`; null when bb has none. */
 export type PermissionModeOf = (threadId: string) => Promise<string | null>;
@@ -236,7 +237,7 @@ export async function hookDecision(
     hookSpecificOutput: {
       hookEventName: "PreToolUse",
       permissionDecision: "deny",
-      permissionDecisionReason: denyReason(command),
+      permissionDecisionReason: denyReason(commandToRun(command)),
     },
   };
 }
