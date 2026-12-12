@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import type { CommandRow } from "../lib/commands-contract";
 import { isRedirectedAttempt, unwrapCommand } from "../lib/commands-item";
 import { narrowRows } from "../lib/commands-view";
 import {
@@ -8,7 +9,7 @@ import {
   runCommandFor,
   terminalTitleFor,
 } from "../lib/live-commands";
-import { linkTerminal } from "../lib/live-output";
+import { isLinkable, linkTerminal, linkTerminals } from "../lib/live-output";
 import { singleQuoted } from "../lib/shell-words";
 import {
   commandsWorld,
@@ -191,6 +192,45 @@ describe("live output: Commands", () => {
         expect(linkTerminal(row, [terminal]), recorded).toBe(terminal);
       }
     }
+  });
+
+  it("LIVE-12: a terminal links only rows it started no more than 2 s before, and at most one row, the one started closest before it", () => {
+    const at = (id: string, createdAt: number, status = "running") => ({
+      id,
+      title: "npm test",
+      status,
+      createdAt,
+    });
+    const first = { command: "npm test", createdAt: T };
+    const second = { command: "npm test", createdAt: T + 60_000 };
+    // A terminal that started 2 s before the command still links; 3 s before doesn't.
+    expect(linkTerminal(first, [at("lead", T - 2_000)])?.id).toBe("lead");
+    expect(linkTerminal(first, [at("early", T - 3_000)])).toBeNull();
+    // Two runs of the same command, the first backgrounded and still running,
+    // the second already ended: the first's terminal never links the second.
+    const links = linkTerminals(
+      [first, second],
+      [at("t1", T + 300), at("t2", T + 60_300, "exited")],
+    );
+    expect(links.get(first)?.id).toBe("t1");
+    expect(links.has(second)).toBe(false);
+    // Both running: each row gets its own terminal, never both the same one.
+    const both = linkTerminals([first, second], [at("t1", T + 300), at("t2", T + 60_300)]);
+    expect(both.get(first)?.id).toBe("t1");
+    expect(both.get(second)?.id).toBe("t2");
+  });
+
+  it("LIVE-12: running routed rows link, and completed routed rows link only when they started in the last 24 hours", () => {
+    const row = (outcome: CommandRow["outcome"], createdAt: number, routed = true) =>
+      commandRow({ itemId: "r", outcome, createdAt, routed });
+    const now = T + 25 * 60 * 60 * 1000;
+    expect(isLinkable(row({ kind: "running" }, T), now)).toBe(true);
+    expect(isLinkable(row({ kind: "exit", code: 0 }, now - 60_000), now)).toBe(true);
+    expect(isLinkable(row({ kind: "status", status: "interrupted" }, now - 60_000), now)).toBe(
+      true,
+    );
+    expect(isLinkable(row({ kind: "exit", code: 0 }, T), now)).toBe(false);
+    expect(isLinkable(row({ kind: "running" }, now, false), now)).toBe(false);
   });
 
   it("LIVE-13, CMD-23: the redirected attempt is hidden, other denied commands are listed", async () => {

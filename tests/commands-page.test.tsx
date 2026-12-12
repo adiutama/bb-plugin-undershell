@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
+import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { COMMANDS_SYNC_MS } from "../components/commands-page";
 import { COMMANDS_WINDOW_MS, type CommandsSyncInput } from "../lib/commands-contract";
 import { formatTime } from "../lib/commands-view";
+import { LIVE_TERMINALS_MS } from "../lib/live-output";
 import { VIEW_STORAGE_KEY } from "../lib/view-store";
 import {
   commandsWorld,
@@ -1209,8 +1211,40 @@ describe("commands page: live output", () => {
     await advance(5);
     expect(exitCell()).toHaveTextContent("live 0:42");
     expect(exitCell()).toHaveAccessibleName("Live, running for 0:42");
+    // In the success-tinted pill, with its dot.
+    const pill = exitCell().querySelector("[data-live-pill]") as HTMLElement;
+    expect(pill).toHaveTextContent("live 0:42");
+    expect(pill.className).toContain("--success");
+    expect(pill.querySelector("[data-live-dot]")).not.toBeNull();
     await advance(3000);
     expect(exitCell()).toHaveTextContent("live 0:45");
+  });
+
+  it("LIVE-12, CMD-24: a routed row bb recorded as ended (sent to the background) shows live while its terminal is open, then its outcome again", async () => {
+    const fake = new FakeCommands(
+      [commandThread({ id: "thr_1", turnActive: false })],
+      [{ ...liveRow, outcome: { kind: "exit", code: 0 }, durationMs: 120 }],
+    );
+    const w = liveWorld();
+    await mountPage(w, fake.rpc);
+    await advance(5);
+    expect(exitCell()).toHaveTextContent("live 0:42");
+    fireEvent.click(row("live"));
+    await advance(5);
+    expect(within(drawer()).getByRole("log", { name: "Live output" })).toHaveTextContent(
+      "✓ a.test.ts",
+    );
+    expect(
+      within(drawer())
+        .getByText(/running · 0:42/)
+        .closest("[data-live-pill]"),
+    ).not.toBeNull();
+    // Its terminal ends: the recorded outcome shows again.
+    w.terminals = (w.terminals ?? []).map((t) => ({ ...t, status: "exited" as const }));
+    await advance(LIVE_TERMINALS_MS + 5);
+    expect(exitCell()).toHaveTextContent("0");
+    expect(exitCell()).not.toHaveTextContent("live");
+    expect(within(drawer()).getByText("exit 0")).toBeInTheDocument();
   });
 
   it("LIVE-12: with no open terminal titled with the command, the row shows running", async () => {
@@ -1223,7 +1257,7 @@ describe("commands page: live output", () => {
     expect(exitCell()).not.toHaveTextContent("live");
   });
 
-  it("LIVE-8, CMD-24: the drawer streams the terminal's output, kept at the end unless scrolled up, with Open thread", async () => {
+  it("LIVE-8, CMD-24: the drawer streams the terminal's output, kept at the end unless scrolled up, with Open terminal and Open in thread", async () => {
     const fake = liveFake();
     const w = liveWorld();
     const { slot } = await mountPage(w, fake.rpc);
@@ -1249,21 +1283,31 @@ describe("commands page: live output", () => {
     await advance(1000);
     expect(output).toHaveTextContent("✓ c.test.ts");
     expect(output.scrollTop).toBe(200);
-    fireEvent.click(within(drawer()).getByRole("button", { name: "Open thread" }));
-    expect(slot.inspection.navigateCalls).toContainEqual(
-      expect.objectContaining({ method: "toThread", threadId: "thr_1" }),
-    );
+    // Open terminal opens the linked terminal beside Undershell; the page stays.
+    const failed = vi.spyOn(toast, "error").mockImplementation(() => "");
+    fireEvent.click(within(drawer()).getByRole("button", { name: "Open terminal" }));
+    expect(slot.inspection.navigateCalls).toEqual([
+      { method: "experimental_openTerminal", options: { terminalId: "term_live" } },
+    ]);
+    // bb's harness answers false: it says so.
+    await advance(5);
+    expect(failed).toHaveBeenCalledWith("bb could not open that terminal here.");
+    expect(within(drawer()).getByRole("button", { name: "Open in thread" })).toBeInTheDocument();
+    expect(within(drawer()).queryByRole("button", { name: "Open thread" })).toBeNull();
   });
 
   it("LIVE-8: once it ends, the row and drawer are as for any completed command", async () => {
     const fake = liveFake();
     fake.outputs.set("thr_1/live", { outcome: "output", text: "done\n", truncation: null });
-    await mountPage(liveWorld(), fake.rpc);
+    const w = liveWorld();
+    await mountPage(w, fake.rpc);
     await advance(5);
     fireEvent.click(row("live"));
     await advance(5);
+    // A foreground run's terminal closes when its command ends.
     fake.row({ ...liveRow, outcome: { kind: "exit", code: 0 }, durationMs: 5000 });
-    await advance(COMMANDS_SYNC_MS + 5);
+    w.terminals = (w.terminals ?? []).map((t) => ({ ...t, status: "exited" as const }));
+    await advance(LIVE_TERMINALS_MS + 5);
     expect(exitCell()).toHaveTextContent("0");
     expect(within(drawer()).queryByRole("log", { name: "Live output" })).toBeNull();
     expect(within(drawer()).getByText("exit 0")).toBeInTheDocument();

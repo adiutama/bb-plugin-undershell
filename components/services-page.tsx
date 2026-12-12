@@ -22,6 +22,7 @@ import { CopyButton, copy } from "@/components/copy";
 import { ConfirmDialog } from "@/components/dialogs";
 import { EmptyPane } from "@/components/empty-pane";
 import { LiveOutput } from "@/components/live-output";
+import { OpenTerminalButton } from "@/components/open-terminal";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -1101,7 +1102,9 @@ function LogDrawer({
           ) : null}
         </span>
         <span className="ml-auto flex shrink-0 items-center gap-3.5">
-          {terminalId ? <OpenTerminalButton terminalId={terminalId} /> : null}
+          {terminalId ? (
+            <OpenTerminalButton terminalId={terminalId} className={DRAWER_BUTTON_CLASS} />
+          ) : null}
           {ended ? null : (
             <>
               <OpenButton service={service} link={row.link} openPort={openPort} />
@@ -1196,26 +1199,6 @@ function liveTerminalOf(service: Service, ended: boolean, log: LogState): string
   const sessionId = service.terminal?.sessionId ?? null;
   if (ended || log.kind !== "none" || service.terminalTitle === null) return null;
   return sessionId;
-}
-
-/** LIVE-9: shows the server's terminal in this page's terminal panel. */
-function OpenTerminalButton({ terminalId }: { terminalId: string }) {
-  const navigate = useBbNavigate();
-  return (
-    <Button
-      variant="outline"
-      size="sm"
-      className={DRAWER_BUTTON_CLASS}
-      onClick={() => {
-        void navigate.experimental_openTerminal({ terminalId }).then((opened) => {
-          if (!opened) toast.error("bb could not open that terminal here.");
-        });
-      }}
-    >
-      <Icon name="SquareTerminal" aria-hidden="true" />
-      Open terminal
-    </Button>
-  );
 }
 
 /** SVC-5: where the output goes of a process without a log file. */

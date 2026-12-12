@@ -160,9 +160,12 @@ Agents' long commands (test suites, builds) and servers can run in the
 thread's own bb terminal, so their output is live in the thread's terminal
 panel and in Undershell, instead of showing only once they end:
 
-- A running command's drawer in **Commands** streams its terminal's output,
-  kept at the end unless you scroll up, with **Open thread**. Stop it in the
-  terminal; nothing in the view stops or re-runs it.
+- A command running in its terminal shows a green **live** pill with its
+  running time in **Commands**, also when the agent sent it to the
+  background. Its drawer streams the terminal's output, kept at the end
+  unless you scroll up, with **Open terminal** (the terminal opens beside
+  Undershell) and **Open in thread**. Stop it in the terminal; nothing in the
+  view stops or re-runs it.
 - A server in a bb terminal streams that terminal's output in its **Services**
   drawer, with **Open terminal**. Detached servers keep their log-file tail.
 

@@ -5,7 +5,7 @@
 // entry keeps the index; the page syncs it over plugin RPC while the view
 // shows. Nothing here runs, re-runs or stops a command (CMD-14), masks
 // anything (CMD-21), or lives in the URL.
-import { UrlLink, useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
+import { UrlLink, useRpc } from "@get-bb/plugin-sdk/app";
 import {
   memo,
   type ReactNode,
@@ -20,6 +20,8 @@ import {
 import { toast } from "sonner";
 import { CopyButton, copy } from "@/components/copy";
 import { LiveOutput, RunningTime } from "@/components/live-output";
+import { LivePill } from "@/components/live-pill";
+import { OpenTerminalButton } from "@/components/open-terminal";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -237,7 +239,7 @@ export function CommandsView({ store, visible }: { store: CommandsStore; visible
   // A row changes in place (CMD-7, CMD-9) and remains selected while a reset loads.
   const current = rows.find((row) => rowKey(row) === selectedKey) ?? selected;
   const output = useCommandOutput(rpc, current);
-  const liveTerminals = useLiveTerminals(shownRows, visible);
+  const liveTerminals = useLiveTerminals(rows, visible);
   const virtual = useVirtualRows({ keys, selectedKey });
   const keyboard = useTableKeyboard({
     keys,
@@ -805,9 +807,10 @@ function LiveExitCell({ className, since }: { className: string; since: number }
   const now = useNow(1000);
   const running = formatRunning(now - since);
   return (
-    <td aria-label={`Live, running for ${running}`} className={cn(className, "text-[12px]")}>
-      <span className="font-medium text-foreground/80">live</span>{" "}
-      <span className="font-mono tabular-nums">{running}</span>
+    <td aria-label={`Live, running for ${running}`} className={className}>
+      <LivePill>
+        live <span className="font-mono text-[11px] tabular-nums">{running}</span>
+      </LivePill>
     </td>
   );
 }
@@ -894,25 +897,6 @@ function OpenInThread({ row, thread }: { row: CommandRow; thread: CommandThread 
 }
 
 /**
- * LIVE-8: opens the thread the command runs in; its terminal is a tab of the
- * thread's terminal panel. bb cannot select that tab from here.
- */
-function OpenThread({ threadId }: { threadId: string }) {
-  const navigate = useBbNavigate();
-  return (
-    <Button
-      variant="outline"
-      size="sm"
-      className={DRAWER_BUTTON_CLASS}
-      onClick={() => navigate.toThread(threadId)}
-    >
-      <Icon name="SquareTerminal" aria-hidden="true" />
-      Open thread
-    </Button>
-  );
-}
-
-/**
  * CMD-13: the drawer along the bottom: exit, time and duration, `project ›
  * environment`, folder, Copy output, Open in thread and ×; the exact command
  * to read and copy; and the recorded output, with where bb cut it.
@@ -950,9 +934,11 @@ function CommandDrawer({
         className="flex min-h-12 shrink-0 flex-wrap items-center gap-x-3.5 gap-y-1 py-2 pl-5 pr-2.5"
       >
         {live ? (
-          <span data-exit="" className="shrink-0 text-[14px] font-semibold tabular-nums">
-            running · <RunningTime since={row.createdAt} />
-          </span>
+          <LivePill className="shrink-0 text-[12.5px]">
+            <span data-exit="">
+              running · <RunningTime since={row.createdAt} />
+            </span>
+          </LivePill>
         ) : (
           drawerExit(row)
         )}
@@ -978,7 +964,10 @@ function CommandDrawer({
         </span>
         <span className="ml-auto flex shrink-0 items-center gap-3.5">
           {live ? (
-            <OpenThread threadId={row.threadId} />
+            <>
+              <OpenTerminalButton terminalId={live.id} className={DRAWER_BUTTON_CLASS} />
+              <OpenInThread row={row} thread={thread} />
+            </>
           ) : (
             <>
               <Button
