@@ -408,16 +408,22 @@ export function threadTitle(thread: Pick<CommandThread, "title"> | undefined, th
   return thread?.title?.trim() || `Thread ${threadId.slice(0, 8)}`;
 }
 
-/** CMD-13: the recorded output split where bb cut it, with how much it left out. */
+/**
+ * CMD-13: the recorded output split where bb cut it, with how much it left
+ * out. bb keeps the head and the tail with its own marker between them; the
+ * marker is left out, as the drawer's note takes its place. (`truncatedAt`
+ * is when bb drops the full output, not a place in the text.)
+ */
 export function outputParts(
   output: Extract<CommandOutput, { outcome: "output" }>,
 ): { head: string; tail: string; left: number } | null {
   const { truncation, text } = output;
   if (!truncation) return null;
-  const at = Math.min(Math.max(0, truncation.truncatedAt), text.length);
+  const headEnd = Math.min(Math.max(0, truncation.retainedHeadLength), text.length);
+  const tailStart = Math.max(headEnd, text.length - Math.max(0, truncation.retainedTailLength));
   return {
-    head: text.slice(0, at),
-    tail: text.slice(at),
+    head: text.slice(0, headEnd),
+    tail: text.slice(tailStart),
     left: Math.max(
       0,
       truncation.originalLength - truncation.retainedHeadLength - truncation.retainedTailLength,
