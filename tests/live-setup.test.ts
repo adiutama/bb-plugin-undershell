@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -121,6 +121,29 @@ describe("live output: setup", () => {
     expect(await readJson(CODEX())).toEqual(USER_CODEX);
     const dry = await setup("--remove", "--dry-run");
     expect(dry.stdout).toMatch(/not set up/);
+  });
+
+  it("LIVE-5: a settings file that is a symlink stays one; its target is changed", async () => {
+    const target = join(home, "dotfiles", "claude-settings.json");
+    await writeJson(target, USER_CLAUDE);
+    await mkdir(join(home, ".claude"), { recursive: true });
+    await symlink(target, CLAUDE());
+    await setup();
+    expect((await lstat(CLAUDE())).isSymbolicLink()).toBe(true);
+    expect(ourGroups(await readJson(target), "Bash")).toHaveLength(1);
+    const removed = await setup("--remove");
+    expect(removed.exitCode).toBe(0);
+    expect((await lstat(CLAUDE())).isSymbolicLink()).toBe(true);
+    expect(await readJson(target)).toEqual(USER_CLAUDE);
+  });
+
+  it("LIVE-5: leaves a symlink to a missing file as it is and says so", async () => {
+    await mkdir(join(home, ".claude"), { recursive: true });
+    await symlink(join(home, "dotfiles", "gone.json"), CLAUDE());
+    const result = await setup();
+    expect(result.exitCode).not.toBe(0);
+    expect((await lstat(CLAUDE())).isSymbolicLink()).toBe(true);
+    expect(result.stdout).toMatch(/settings\.json\): not changed/);
   });
 
   it("LIVE-5: leaves a file it cannot read as JSON untouched and says so", async () => {

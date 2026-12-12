@@ -2,7 +2,7 @@
 // Codex's user settings as a `PreToolUse` Bash hook, or takes it out, keeping
 // everything else in those files. Runs on the server entry, against the
 // server user's home.
-import { chmod, mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, readFile, realpath, rename, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 /**
@@ -87,6 +87,22 @@ async function readConfig(path: string): Promise<Read> {
   }
 }
 
+/**
+ * The file to read and replace: the target of a symlinked settings file, so
+ * the link (a dotfiles one, say) stays; the path itself when nothing is there.
+ * A link to a missing file is refused, since replacing it would drop the link.
+ */
+async function realFile(path: string): Promise<string> {
+  try {
+    return await realpath(path);
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException).code !== "ENOENT") throw cause;
+    const link = await lstat(path).catch(() => null);
+    if (link?.isSymbolicLink()) throw new Error("it is a symlink to a file that is missing");
+    return path;
+  }
+}
+
 /** Replaces the file whole: a temporary file in the same folder, then a rename. */
 async function writeConfig(path: string, config: Json, mode: number): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
@@ -108,7 +124,7 @@ const VERBS = {
 } as const;
 
 async function setUpTarget(target: Target, options: SetupOptions): Promise<Outcome> {
-  const path = join(options.home, target.file);
+  const path = await realFile(join(options.home, target.file));
   const label = `${target.agent} (~/${target.file})`;
   const verbs = VERBS[options.remove ? "remove" : "add"];
   const read = await readConfig(path);
