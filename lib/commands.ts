@@ -25,10 +25,10 @@ import {
   commandFolder,
   commandOutcome,
   foldEvents,
+  isHookDenial,
   isRedirectedAttempt,
   isRouted,
   NO_TURNS,
-  OUTCOME_KIND,
   type PendingRequest,
   type RawEvent,
   type SlimEvent,
@@ -120,6 +120,10 @@ export const MIGRATIONS = [
   // CMD-6: a turn bb started with no request linked to a steer accepted into
   // it. Emptied, so each thread is read again once.
   "DELETE FROM command_rows; DELETE FROM command_threads",
+  // LIVE-13: a row keeps whether its output is Undershell's deny reason, which
+  // is read only from the output. Emptied, so each thread is read again once.
+  `DELETE FROM command_rows; DELETE FROM command_threads;
+  ALTER TABLE command_rows ADD COLUMN deny_reason INTEGER NOT NULL DEFAULT 0`,
 ];
 
 /** What the index read of a thread, kept across restarts (CMD-16). */
@@ -182,6 +186,7 @@ interface StoredRow {
   message_seq: number | null;
   turn_id: string | null;
   truncated: number;
+  deny_reason: number;
   rev: number;
 }
 
@@ -240,6 +245,7 @@ function recordOf(row: StoredRow): CommandRecord {
     messageSeq: row.message_seq,
     turnId: row.turn_id,
     truncated: row.truncated === 1,
+    denyReason: row.deny_reason === 1,
   };
 }
 
@@ -497,7 +503,7 @@ export class Commands {
       truncated: record.truncated,
       routed: isRouted(row.command),
       redirected:
-        outcome.kind === OUTCOME_KIND.denied &&
+        isHookDenial(record) &&
         isRedirectedAttempt(row.command, this.nextInTurn(row)?.command ?? null),
     };
   }
@@ -912,8 +918,8 @@ export class Commands {
     const upsert = db.prepare(
       `INSERT OR REPLACE INTO command_rows (thread_id, item_id, created_at, started_seq,
         started_at, completed_seq, completed_at, command, cwd, status, approval_status,
-        exit_code, duration_ms, message_seq, turn_id, truncated, rev)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        exit_code, duration_ms, message_seq, turn_id, truncated, deny_reason, rev)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     const saveState = db.prepare(
       `INSERT OR REPLACE INTO command_threads (thread_id, newest_seq, oldest_seq, reached_at,
@@ -928,7 +934,8 @@ export class Commands {
       "UPDATE command_rows SET message_seq = ?, rev = ? WHERE thread_id = ? AND item_id = ?",
     );
     const touchAttempt = db.prepare(
-      `UPDATE command_rows SET rev = ? WHERE approval_status = 'denied' AND rowid = (
+      `UPDATE command_rows SET rev = ?
+        WHERE (approval_status = 'denied' OR (exit_code = 1 AND deny_reason = 1)) AND rowid = (
         SELECT rowid FROM command_rows WHERE thread_id = ? AND turn_id IS ?
           AND COALESCE(started_seq, completed_seq) < ?
           ORDER BY COALESCE(started_seq, completed_seq) DESC LIMIT 1)`,
@@ -959,6 +966,7 @@ export class Commands {
           r.messageSeq,
           r.turnId,
           r.truncated ? 1 : 0,
+          r.denyReason ? 1 : 0,
           ++this.rev,
         );
       }

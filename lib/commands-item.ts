@@ -2,7 +2,7 @@
 // commands (CMD-2), how a command reads (CMD-5), how it ended (CMD-7), where it
 // ran (CMD-9), how long it took (CMD-13) and which message ran it (CMD-6).
 // Pure: events in, plain values out. lib/commands.ts reads and stores them.
-import { routedCommand } from "./live-commands";
+import { isDenyReason, routedCommand } from "./live-commands";
 import { unwrapShell } from "./shell-words";
 
 /**
@@ -44,6 +44,8 @@ interface CommandItem {
   exitCode: number | null;
   durationMs: number | null;
   truncated: boolean;
+  /** LIVE-13: its output is Undershell's deny reason for it. */
+  denyReason: boolean;
 }
 
 /** One event, reduced to what the index keeps; the output is never kept. */
@@ -96,6 +98,8 @@ export interface CommandRecord {
   /** The turn it ran in (CMD-7). */
   turnId: string | null;
   truncated: boolean;
+  /** LIVE-13: its recorded output is Undershell's deny reason for it. */
+  denyReason: boolean;
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -155,15 +159,17 @@ const TURN_EVENTS: Readonly<Record<string, (event: RawEvent) => SlimEvent | null
 
 function commandItem(item: Record<string, unknown>): CommandItem {
   const truncation = isObject(item.truncation) ? item.truncation : null;
+  const command = stringOr(item.command, "");
   return {
     id: stringOr(item.id, ""),
-    command: stringOr(item.command, ""),
+    command,
     cwd: stringOr(item.cwd, ""),
     status: stringOr(item.status, ""),
     approvalStatus: typeof item.approvalStatus === "string" ? item.approvalStatus : null,
     exitCode: numberOrNull(item.exitCode),
     durationMs: numberOrNull(item.durationMs),
     truncated: isObject(truncation?.aggregatedOutput),
+    denyReason: isDenyReason(stringOr(item.aggregatedOutput, ""), command),
   };
 }
 
@@ -201,6 +207,7 @@ function itemFields(item: CommandItem) {
     exitCode: item.exitCode,
     durationMs: item.durationMs,
     truncated: item.truncated,
+    denyReason: item.denyReason,
   };
 }
 
@@ -453,7 +460,16 @@ export function isRouted(command: string): boolean {
 }
 
 /**
- * LIVE-13: a denied command is the attempt the hook redirected when the
+ * LIVE-13: the hook denied the command: bb recorded it as denied, or it exited
+ * 1 with the hook's deny reason as its output, as Claude Code records a deny.
+ */
+export function isHookDenial(record: CommandRecord): boolean {
+  if (record.approvalStatus === "denied") return true;
+  return record.exitCode === 1 && record.denyReason;
+}
+
+/**
+ * LIVE-13: a command the hook denied is the attempt it redirected when the
  * thread's next command in its turn (`next`, as recorded) runs it through
  * `bb undershell run`: as written (the hook gives a double-quoted
  * `<shell> -lc` wrapper whole), or out of its wrapper.

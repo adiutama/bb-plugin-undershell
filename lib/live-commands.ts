@@ -180,15 +180,36 @@ export function routedCommand(recorded: string): string | null {
   return argument === "" ? null : cliArgument(argument);
 }
 
+/** The deny reason's opening; LIVE-13 knows the hook's denial by it. */
+const DENY_OPENING =
+  "Undershell runs long commands in a bb terminal, so the user can watch them live. Run this instead: ";
+
+/** LIVE-3, LIVE-13: the deny reason's first line for a command: its opening and the `run` command it gives. */
+const denyLead = (command: string): string => `${DENY_OPENING}${runCommandFor(command)}`;
+
 /** What the hook tells the agent (LIVE-2, LIVE-3, LIVE-16). */
 function denyReason(command: string): string {
   const title = terminalTitleFor(command);
   return [
-    `Undershell runs long commands in a bb terminal, so the user can watch them live. Run this instead: ${runCommandFor(command)}`,
+    denyLead(command),
     `It runs in this thread's terminal titled "${title}" and returns the output and exit code when it ends.`,
     "If your wait is cut off (a tool timeout), the command keeps running in that terminal; give the Bash tool a longer timeout for a long command.",
     "If another hook or a permission rule blocked this command, that block stands: do not run it through bb undershell run.",
   ].join("\n");
+}
+
+/**
+ * LIVE-13: the recorded output is the hook's deny reason for the command: its
+ * first line, after at most a prefix the agent adds (Claude Code's
+ * `PreToolUse:Bash hook error: `), is the reason's opening and the `run`
+ * command it gives for exactly this command.
+ */
+export function isDenyReason(output: string, command: string): boolean {
+  const lead = denyLead(commandToRun(command));
+  const at = output.indexOf(lead);
+  if (at < 0 || output.slice(0, at).includes("\n")) return false;
+  const after = output.charAt(at + lead.length);
+  return after === "" || after === "\n";
 }
 
 export interface HookDenial {
