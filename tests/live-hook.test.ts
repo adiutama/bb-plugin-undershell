@@ -1,8 +1,8 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { isQuick, runCommandFor } from "../lib/live-commands";
 import { shellWord } from "../lib/shell-words";
 import type { FakeThread } from "./fixtures/fake-bb";
@@ -37,6 +37,24 @@ async function hook(
   const server = await startServer(w, servicesMachine());
   return server.runCli(["hook", "--input", hookInput(command)], threadId ? { threadId } : {});
 }
+
+/** Commands that tripped earlier quick checks, and ones agents often write. */
+const TRICKY = [
+  "npm test",
+  "echo $(printf ok)",
+  "cat <(printf ok)",
+  "echo `date`",
+  "echo $'\\'' ; npm test",
+  "tail --fol\\\nlow=name f",
+  "echo it's",
+  "printf '%s\\n' \"a b\" | sort",
+  "npm test 2>&1 | tail -5",
+  'for f in *.ts; do wc -l "$f"; done',
+  "cat <<'EOF'\nhello\nEOF",
+  "line one\nline two",
+  'echo "it\'s \\"quoted\\""',
+  "  npm run build  ",
+];
 
 describe("live output: the quick list", () => {
   it.each([
@@ -148,24 +166,6 @@ describe("live output: the quick list", () => {
     expect(isQuick("grep '$(x) `y` \\z' file")).toBe(true);
   });
 
-  /** Commands that tripped earlier quick checks, and ones agents often write. */
-  const TRICKY = [
-    "npm test",
-    "echo $(printf ok)",
-    "cat <(printf ok)",
-    "echo `date`",
-    "echo $'\\'' ; npm test",
-    "tail --fol\\\nlow=name f",
-    "echo it's",
-    "printf '%s\\n' \"a b\" | sort",
-    "npm test 2>&1 | tail -5",
-    'for f in *.ts; do wc -l "$f"; done',
-    "cat <<'EOF'\nhello\nEOF",
-    "line one\nline two",
-    'echo "it\'s \\"quoted\\""',
-    "  npm run build  ",
-  ];
-
   it.each(TRICKY)(
     "LIVE-3, LIVE-4: the run command suggested for %j is quick, bare and as Codex wraps it",
     (command) => {
@@ -180,41 +180,95 @@ describe("live output: the quick list", () => {
     expect(isQuick(`bash -lc "bb undershell run -- '$(npm test)'"`)).toBe(false);
     expect(isQuick("bash -lc \"bb undershell run -- '`npm test`'\"")).toBe(false);
   });
-
-  /** Ones meant to slip a second command past the quick check. */
-  const ESCAPES = [
-    ...TRICKY,
-    ...TRICKY.map(runCommandFor),
-    "echo $'\\'' ; ls",
-    "echo a\\; npm test",
-    "ls\nnpm test",
-    "ls & npm test",
-    "ls &>/dev/null; pwd",
-    "cat a 2>&1 | head",
-    "echo hi > >(npm test)",
-    "ls #; npm test",
-    "echo 'a;' \"b|c\" && pwd",
-    "git status; git log --oneline -1",
-    "tail -n 5 log.txt || cat log.txt",
-    "ls|wc -l",
-    "echo ''\"\"x",
-    "bb undershell run -- 'npm test'\\''x'",
-    "bb undershell run -- 'a'\\'' ; npm test ; '\\''b'",
-    "ls; { npm test; }",
-    "ls {a,b}",
-  ];
-
-  it.each(ESCAPES)(
-    "LIVE-4: when %j is quick, bash runs nothing but quick-list commands",
-    (command) => {
-      if (!isQuick(command)) return;
-      for (const words of runInBash(command)) expect(ranQuick(words), words.join(" ")).toBe(true);
-    },
-  );
 });
 
 /** The text as one double-quoted shell word. */
 const doubleQuoted = (text: string) => `"${text.replace(/[\\"$`]/g, "\\$&")}"`;
+
+/** Commands meant to slip a second command, or a following tail, past the hook. */
+const ESCAPES = [
+  ...TRICKY,
+  ...TRICKY.map(runCommandFor),
+  "git status",
+  "echo $'\\'' ; ls",
+  "echo a; npm test",
+  "ls\nnpm test",
+  "ls & npm test",
+  "ls &>/dev/null; pwd",
+  "cat a 2>&1 | head",
+  "echo hi > >(npm test)",
+  "ls #; npm test",
+  "echo 'a;' \"b|c\" && pwd",
+  "git status; git log --oneline -1",
+  "tail -n 5 log.txt || cat log.txt",
+  "ls|wc -l",
+  "echo ''\"\"x",
+  "bb undershell run -- 'npm test'\\''x'",
+  "bb undershell run -- 'a'\\'' ; npm test ; '\\''b'",
+  "ls; { npm test; }",
+  // Braces, globs and a tilde, which bash expands after the check.
+  "ls {a,b}",
+  "cat {a,b}.md *.log ~",
+  "tail {-f,} app.log",
+  "tail -n 5 *",
+  "tail -n 5 ?f",
+  "tail -n 5 [-]f",
+  "tail ~",
+  "sed -n p *",
+  "git log {--output=x,}",
+  "git show ~",
+  // Codex's wrapper, single-quoted and double-quoted.
+  "/bin/bash -lc 'git status'",
+  "/bin/zsh -lc 'npm test'",
+  "bash -lc 'tail {-f,} app.log'",
+  "bash -lc 'ls; npm test'",
+  `/bin/bash -lc ${shellWord(runCommandFor("npm test 2>&1 | tail"))}`,
+  'bash -lc "git status"',
+  'bash -lc "tail -n 5 *"',
+  `bash -lc "bb undershell run -- '$(printf x >&2)'"`,
+  `bash -lc "bb undershell run -- 'npm test'; $(printf x)"`,
+  'bash -lc "ls `npm test`"',
+  '/bin/zsh -lc "ls ~ $HOME"',
+  `/bin/zsh -lc ${doubleQuoted(runCommandFor("npm test"))}`,
+];
+
+describe("live output: what bash runs after the hook", () => {
+  it.each(ESCAPES)(
+    "LIVE-3, LIVE-4: for %j, bash runs only quick programs, or the suggested run gets the command whole",
+    async (command) => {
+      const server = await startServer(servicesWorld(), servicesMachine());
+      const decide = async (text: string) => {
+        const result = await server.runCli(["hook", "--input", hookInput(text)], {
+          threadId: "thr_map",
+        });
+        return result.stdout ? JSON.parse(result.stdout) : null;
+      };
+      const denial = await decide(command);
+      if (denial === null) {
+        for (const words of programsIn(runInBash(command))) {
+          expect(ranQuick(words), words.join(" ")).toBe(true);
+        }
+        return;
+      }
+      const reason: string = denial.hookSpecificOutput.permissionDecisionReason;
+      const suggested =
+        /Run this instead: ([\s\S]*?)\nIt runs in this thread's terminal/.exec(reason)?.[1] ?? "";
+      // The command as it would have run: whole, or the script a wrapper's shell would get.
+      const scripts = runInBash(command)
+        .filter(([name]) => name === SHELL_SCRIPT)
+        .map(([, script]) => script);
+      for (const run of [suggested, `/bin/bash -lc ${shellWord(suggested)}`]) {
+        expect(await decide(run), run).toBeNull();
+        const ran = programsIn(runInBash(run));
+        expect(ran.length, run).toBe(1);
+        const [bb, undershell, verb, dashes, ...given] = ran[0] ?? [];
+        expect([bb, undershell, verb, dashes]).toEqual(["bb", "undershell", "run", "--"]);
+        // One argument, or plain words that `run` joins back with one space.
+        expect([command, ...scripts.slice(0, 1)]).toContain(given.join(" "));
+      }
+    },
+  );
+});
 
 /** A word as the quick check reads it whole: single-quoted, else double-quoted; null when neither holds it. */
 function quoted(word: string): string | null {
@@ -227,44 +281,89 @@ const ranQuick = (words: readonly string[]) =>
   isQuick(words.map((word) => quoted(word) ?? "$unreadable").join(" ")) ||
   isQuick(words.map(shellWord).join(" "));
 
+/** How the stub of a `<shell> -lc` wrapper records the script it was given. */
+const SHELL_SCRIPT = "<shell -lc>";
+
+/** What ran, without the wrappers' records. */
+const programsIn = (ran: string[][]) => ran.filter(([name]) => name !== SHELL_SCRIPT);
+
+/** The quick-list programs bash would find on PATH. */
+const STUB_PROGRAMS = [
+  "ls",
+  "cat",
+  "head",
+  "tail",
+  "wc",
+  "grep",
+  "rg",
+  "find",
+  "sed",
+  "which",
+  "bb",
+  "git",
+];
+
+/** Every bash builtin, so a builtin records itself too. */
+const BUILTINS = spawnSync("/bin/bash", ["-c", "compgen -b"], { encoding: "utf8" })
+  .stdout.split("\n")
+  .filter((name) => name !== "");
+
 /**
- * What bash runs for `command`, each program by its words: every
- * quick-list program and any other command is a stub that writes its words to
- * a log, so nothing really runs.
+ * A prelude that turns every builtin, and every unknown command, into a stub
+ * that records its words, and every `<shell> -lc <script>` wrapper (Codex's)
+ * into one that records the script and runs it the same way, so nothing
+ * really runs. A wrapper's script runs in bash, zsh's too, started through
+ * `env` so the stub functions don't catch it.
+ */
+const PRELUDE = [
+  ...BUILTINS.map((name) => `${name}() { "$RECORD" ${name} "$@"; }`),
+  'command_not_found_handle() { "$RECORD" "$@"; }',
+  ...["bash", "zsh", "sh", "/bin/bash", "/bin/zsh", "/bin/sh"].map(
+    (shell) =>
+      `${shell}() { case "$1:$#" in -lc:2) "$RECORD" '${SHELL_SCRIPT}' "$2"; /usr/bin/env /bin/bash -c "$PRELUDE$2" ;; *) "$RECORD" ${shell} "$@" ;; esac; }`,
+  ),
+  "",
+].join("\n");
+
+/** The stub programs and the recorder, written once: macOS checks each new executable the first time it runs. */
+let stubs: { root: string; bin: string; record: string } | undefined;
+
+function stubPrograms() {
+  if (stubs) return stubs;
+  const root = mkdtempSync(join(tmpdir(), "undershell-stubs-"));
+  const bin = join(root, "bin");
+  const record = join(root, "record");
+  mkdirSync(bin);
+  const writes = '#!/bin/sh\nprintf "%s\\0" "$@" >>"$LOG"; printf "\\036" >>"$LOG"\n';
+  writeFileSync(record, writes, { mode: 0o755 });
+  const stub = `#!/bin/sh\nexec "$RECORD" "\${0##*/}" "$@"\n`;
+  for (const name of STUB_PROGRAMS) writeFileSync(join(bin, name), stub, { mode: 0o755 });
+  stubs = { root, bin, record };
+  return stubs;
+}
+
+afterAll(() => {
+  if (stubs) rmSync(stubs.root, { recursive: true, force: true });
+});
+
+/**
+ * What bash runs for `command`, each program by its words, every program a
+ * stub. It runs in a folder that holds files named `-f` and `--follow=name`,
+ * with HOME set to `--follow=name`, so an expanded brace, glob or tilde shows
+ * up in the words a program gets.
  */
 function runInBash(command: string): string[][] {
-  const bin = mkdtempSync(join(tmpdir(), "undershell-quick-"));
+  const { bin, record } = stubPrograms();
+  const root = mkdtempSync(join(tmpdir(), "undershell-quick-"));
   try {
-    const log = join(bin, "ran.log");
-    // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell parameter expansion, not a template.
-    const record = '#!/bin/sh\nprintf "%s\\0" "${0##*/}" "$@" >>"$LOG"; printf "\\036" >>"$LOG"\n';
-    for (const name of [
-      "ls",
-      "cat",
-      "head",
-      "tail",
-      "wc",
-      "grep",
-      "rg",
-      "find",
-      "sed",
-      "which",
-      "bb",
-      "git",
-    ]) {
-      writeFileSync(join(bin, name), record, { mode: 0o755 });
-    }
-    // Builtins and unknown commands record themselves the same way.
-    const prelude = [
-      'command_not_found_handle() { printf "%s\\0" "$@" >>"$LOG"; printf "\\036" >>"$LOG"; return 127; }',
-      'echo() { printf "%s\\0" echo "$@" >>"$LOG"; printf "\\036" >>"$LOG"; }',
-      'pwd() { printf "%s\\0" pwd "$@" >>"$LOG"; printf "\\036" >>"$LOG"; }',
-      "",
-    ].join("\n");
-    const bash = spawnSync("/bin/bash", ["-c", prelude + command], {
-      cwd: bin,
+    const work = join(root, "work");
+    mkdirSync(work);
+    for (const name of ["-f", "--follow=name", "app.log"]) writeFileSync(join(work, name), "");
+    const log = join(root, "ran.log");
+    const bash = spawnSync("/bin/bash", ["-c", PRELUDE + command], {
+      cwd: work,
       encoding: "utf8",
-      env: { PATH: bin, LOG: log },
+      env: { PATH: bin, LOG: log, RECORD: record, PRELUDE, HOME: "--follow=name" },
       timeout: 5000,
     });
     const text = existsSync(log) ? readFileSync(log, "utf8") : "";
@@ -278,7 +377,7 @@ function runInBash(command: string): string[][] {
     ]);
     return [...recorded, ...missing];
   } finally {
-    rmSync(bin, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
   }
 }
 

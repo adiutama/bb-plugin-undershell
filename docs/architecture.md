@@ -277,9 +277,11 @@ Services page ──► a process's BB_TERMINAL_SESSION_ID ──► the same Li
   its own suggestion. The hook classifies the command as the agent's shell
   gets it, wrapper included, and its denial gives `run` the wrapper's script
   only when the shell passes it on as written, else the whole command.
-  Two tests hold this: every suggested command is quick,
-  and for any command classified quick, bash (with stubs for every program)
-  runs nothing but quick-list commands.
+  Two tests hold this: every suggested command is quick, and, through the
+  `hook` command itself, real bash (every program, builtin and Codex wrapper
+  shell a stub that records its words) runs nothing but quick-list programs
+  for a command the hook lets run, and gives `bb` the original command for
+  the `run` it suggests, bare and wrapped.
 - **`run` re-checks the other guards on the thread's host** (LIVE-15, ADR
   202612121011): the server finds the host of the calling thread's
   environment and calls the host entry's `guards` there (`lib/host-call.ts`,
