@@ -1,6 +1,6 @@
 # Live output
 
-- Status: implemented
+- Status: agreed
 - Prefix: LIVE
 - Decisions: 202612120650, 202612120936, 202612121011
 
@@ -39,7 +39,7 @@ Undershell › Services
 - **LIVE-1** `bb undershell run -- <command>` runs `<command>` in the current folder in a new terminal of the calling thread (`$BB_THREAD_ID`), titled with the command, waits for it to end, prints its output as plain text (LIVE-11), and exits with its exit code. Without `BB_THREAD_ID` it starts nothing, says to run the command directly, and exits 2. (ADR 202612120650, 202612121011)
 - **LIVE-2** When `run` is cut off before the command ends (Ctrl-C, or the agent's tool timeout), the command keeps running in its terminal; nothing is printed on stop. The hook's deny reason (LIVE-3) and `run --help` tell the agent three things: the command runs in a thread terminal titled with the command, it keeps running if the wait is cut off, and the agent can set a longer Bash tool timeout (approved by the user on 2026-12-12). (ADR 202612120650)
 - **LIVE-3** The hook lets a command run unchanged when `BB_THREAD_ID` is not set, when the command already runs through `bb undershell`, when it is on the quick list (LIVE-4), or when anything in the hook fails. Otherwise it denies the command, with a reason that gives the exact `bb undershell run -- <command>` to run instead. It never rewrites a command. (ADR 202612120650)
-- **LIVE-4** The quick list holds short, read-only commands, matched on the first word and, for `git`, the subcommand: `ls`, `cat`, `head`, `tail` without `-f`, `wc`, `grep`, `rg`, `find`, `sed -n`, `pwd`, `echo`, `which`, `bb`, and `git` `status`, `diff`, `log`, `show`, `branch`, `rev-parse`. A command with a pipe, `;`, `&&` or `||` is quick only when every part is. A command the check can't read fully is not quick: one with `$`, a backtick, a backslash, parentheses or an unbalanced quote outside single quotes, or a `tail`, `sed` or `git` part with an argument containing `{`, `}`, `*`, `?`, `[` or a leading `~`, which bash expands after the check. (ADR 202612120650)
+- **LIVE-4** The quick list holds short, read-only commands, matched on the first word and, for `git`, the subcommand: `ls`, `cat`, `head`, `tail` without `-f`, `wc`, `grep`, `rg`, `find`, `sed -n`, `pwd`, `echo`, `which`, `bb`, and `git` `status`, `diff`, `log`, `show`, `branch`, `rev-parse`. It also holds `cd`, `export` and `source`, which change the agent's own shell and must run there (approved by the user on 2026-12-12). A command with a pipe, `;`, `&&` or `||` is quick only when every part is. A command the check can't read fully is not quick: one with `$`, a backtick, a backslash, parentheses or an unbalanced quote outside single quotes, or a `tail`, `sed` or `git` part with an argument containing `{`, `}`, `*`, `?`, `[` or a leading `~`, which bash expands after the check. (ADR 202612120650)
 - **LIVE-5** `bb undershell setup` adds the hook as a `PreToolUse` Bash hook to `~/.claude/settings.json` and `~/.codex/hooks.json` and keeps everything else in those files; it is idempotent. `--dry-run` prints the change without writing it; `--remove` takes the hook out. (ADR 202612120650)
 - **LIVE-6** `bb undershell up --name <name> -- <command>` starts the command in a terminal of the calling thread, titled `<name>`, labelled with the agent service record, unless a server with that name is already running in the environment, in which case it reuses it and prints where it is. (ADR 202612120650)
 - **LIVE-7** In Commands, a command run through `run` is shown as `<command>`, without the `bb undershell run --` wrapper, in the row, the drawer and Copy command; Find matches the unwrapped text. The denied attempt the hook redirected (LIVE-3) is not listed. (ADR 202612120650)
@@ -53,6 +53,11 @@ Undershell › Services
 - **LIVE-15** Before starting a command, `run` gives the inner command, as the agent's Bash tool input, to every other `PreToolUse` hook that matches Bash in the user-level files `~/.claude/settings.json` and `~/.codex/hooks.json`, read and run on the host of the calling thread's environment. Project hook files are not read. If any of them denies it (exit code 2, or `hookSpecificOutput.permissionDecision` `deny`), `run` does not start it, prints that hook's reason and exits 2. Their rewrites are ignored, Undershell's own hook (its exact installed command) is skipped, and a hook that fails otherwise or runs longer than 5 s does not block. (ADR 202612120936, 202612121011)
 - **LIVE-16** The hook's deny reason and the skill tell the agent not to run a command through `bb undershell run` when another hook or a permission rule blocked it. (ADR 202612120936)
 - **LIVE-17** `bb undershell run` and `bb undershell up` start nothing unless bb reports the calling thread's `permissionMode` as `full` (as LIVE-14). Otherwise, or when the mode can't be read, they print that the thread's shell is sandboxed and the command should be run directly, and exit 2. (ADR 202612120936)
+- **LIVE-18** `run` starts its command with `PAGER=cat`, `GIT_PAGER=cat`, `GIT_EDITOR=true` and `EDITOR=true`, so a command that would open a pager or an editor ends instead of waiting for input. (ADR 202612120650)
+
+## Known limitations
+
+- A `bb undershell run` call an agent types by hand inside an explicit `<shell> -lc '…'` wrapper, with an unquoted word starting with `=`, is shown wrapped in Commands and gets no live link. The hook never suggests that form. Waived by the user on 2026-12-12 (review finding R5-1).
 
 ## Open questions
 
