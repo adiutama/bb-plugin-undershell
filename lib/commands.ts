@@ -114,6 +114,9 @@ export const MIGRATIONS = [
     pending_requests TEXT NOT NULL,
     read_updated_at INTEGER NOT NULL
   )`,
+  // CMD-6: a turn bb started with no request linked to a steer accepted into
+  // it. Emptied, so each thread is read again once.
+  "DELETE FROM command_rows; DELETE FROM command_threads",
 ];
 
 /** What the index read of a thread, kept across restarts (CMD-16). */
@@ -248,7 +251,8 @@ function stateOf(row: StoredState): ThreadState {
       turnId: row.turn_id,
       opened: row.turn_opened === 1,
       requestSeq: row.turn_request_seq,
-      system: row.turn_system === 1,
+      // The column dates from when only a system notice's turn linked to its reply.
+      byReply: row.turn_system === 1,
       replySeq: row.turn_reply_seq,
       pending: pendingOf(row.pending_requests),
     },
@@ -273,8 +277,9 @@ function pendingOf(text: string): Record<string, PendingRequest> {
 
 function isPendingRequest(value: unknown): value is PendingRequest {
   if (typeof value !== "object" || value === null) return false;
-  const { seq, system } = value as Record<string, unknown>;
-  return typeof seq === "number" && typeof system === "boolean";
+  const { seq, system, steerOf } = value as Record<string, unknown>;
+  const steer = steerOf === null || typeof steerOf === "string";
+  return typeof seq === "number" && typeof system === "boolean" && steer;
 }
 
 /** What one read of a thread found: events oldest first, and how far back it got. */
@@ -940,7 +945,7 @@ export class Commands {
         state.turns.turnId,
         state.turns.opened ? 1 : 0,
         state.turns.requestSeq,
-        state.turns.system ? 1 : 0,
+        state.turns.byReply ? 1 : 0,
         state.turns.replySeq,
         JSON.stringify(state.turns.pending),
         state.readUpdatedAt,
