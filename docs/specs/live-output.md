@@ -1,6 +1,6 @@
 # Live output
 
-- Status: implemented
+- Status: agreed
 - Prefix: LIVE
 - Decisions: 202612120650, 202612120936
 
@@ -45,13 +45,14 @@ Undershell › Services
 - **LIVE-7** In Commands, a command run through `run` is shown as `<command>`, without the `bb undershell run --` wrapper, in the row, the drawer and Copy command; Find matches the unwrapped text. The denied attempt the hook redirected (LIVE-3) is not listed. (ADR 202612120650)
 - **LIVE-8** While a routed command runs, its Exit cell shows "live" and its running time. Its drawer shows the terminal's output, updating as it arrives and scrolled to the end unless the user scrolled up, and an "Open thread" button that opens that thread, whose terminal panel has the terminal as a tab. Once it ends, the row and drawer are as for any completed command (CMD-7, CMD-13). (ADR 202612120650)
 - **LIVE-9** In Services, the drawer of a server whose process has `BB_TERMINAL_SESSION_ID` and whose terminal bb knows shows that terminal's output, updating as it arrives, in the same view as LIVE-8, with an "Open terminal" button. A detached server keeps its log-file tail (SVC-5); any other terminal server still says its output goes to its terminal. (ADR 202612120650)
-- **LIVE-10** The skill tells agents to run long commands with `bb undershell run` when the hook did not, and to start servers with `bb undershell up`. (ADR 202612120650)
+- **LIVE-10** The skill tells agents to run long commands with `bb undershell run` when the hook did not, and to start servers with `bb undershell up`, both only in a Full Access thread (LIVE-17); in any other thread it tells them to run commands directly and to start servers detached with the agent service record (AGENT-10). (ADR 202612120650, 202612120936)
 - **LIVE-11** What `run` prints for the agent is the command's output made compact with `rtk pipe -f <filter>` when `rtk` is on `PATH` and the command's runner has a filter in a fixed table (for example `vitest`, `jest`, `pytest`, `cargo test`, `tsc`, `eslint`, matched as the first word or after `npx`, `pnpm`, `npm run`, `bun`), else its last 64 KB. When `rtk pipe` fails, it prints the last 64 KB. The terminal always shows the full output. (ADR 202612120650)
 - **LIVE-12** A running Commands row whose command runs through `bb undershell run` is linked to its terminal by thread and title: the thread's open terminal titled with the unwrapped command whose start is closest to the command's. With no such terminal, the row shows "running" as any other command (CMD-7). (ADR 202612120650)
 - **LIVE-13** A command recorded as denied is the redirected attempt that LIVE-7 hides when the thread's next command in the same turn is `bb undershell run -- <the same command>`. Any other denied command is listed as today (CMD-7). (ADR 202612120650)
 - **LIVE-14** The hook redirects a command (LIVE-3) only when bb reports the calling thread's `executionOptions.permissionMode` as `full`. In any other mode, or when the mode can't be read, it lets the command run unchanged. (ADR 202612120936)
 - **LIVE-15** Before starting a command, `run` gives the inner command, as the agent's Bash tool input, to every other `PreToolUse` hook that matches Bash in `~/.claude/settings.json`, the project's `.claude/settings.json` and `.claude/settings.local.json`, and `~/.codex/hooks.json`. If any of them denies it (exit code 2, or `hookSpecificOutput.permissionDecision` `deny`), `run` does not start it, prints that hook's reason and exits 2. Their rewrites are ignored, Undershell's own hook is skipped, and a hook that fails otherwise or runs longer than 5 s does not block. (ADR 202612120936)
 - **LIVE-16** The hook's deny reason and the skill tell the agent not to run a command through `bb undershell run` when another hook or a permission rule blocked it. (ADR 202612120936)
+- **LIVE-17** `bb undershell run` and `bb undershell up` start nothing unless bb reports the calling thread's `permissionMode` as `full` (as LIVE-14). Otherwise, or when the mode can't be read, they print that the thread's shell is sandboxed and the command should be run directly, and exit 2. (ADR 202612120936)
 
 ## Open questions
 
