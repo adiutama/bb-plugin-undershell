@@ -18,15 +18,37 @@ afterEach(async () => {
 
 const ctx = { threadId: "thr_map", cwd: "/Users/me/worktrees/thr-1/repo/apps/web" };
 
+/**
+ * The server, with bb's terminals for `up`: each created terminal is listed
+ * and read back with the status in `statuses` (running unless set), next to
+ * the environment's terminals in `others`.
+ */
 async function upServer(
   m = servicesMachine(),
-  terminals: { id: string; title: string; status: string }[] = [],
+  others: { id: string; title: string; status: string }[] = [],
 ) {
   const server = await startServer(servicesWorld(), m);
-  const create = vi.fn(async (args: any) => ({ id: "term_upabcdefgh", title: args.title }));
+  const statuses = new Map<string, string>();
+  let made = 0;
+  const create = vi.fn(async (args: any) => {
+    // A turn of the event loop, as a call to bb takes.
+    await new Promise((resolve) => setTimeout(resolve, 1));
+    const id = `term_up${String(++made).padStart(8, "0")}`;
+    statuses.set(id, "running");
+    return { id, title: args.title };
+  });
+  const sessions = () => [
+    ...others,
+    ...[...statuses].map(([id, status]) => ({ id, title: "web", status })),
+  ];
   server.harness.sdk.stub("terminals.create", create as any);
-  server.harness.sdk.stub("terminals.list", (async () => ({ sessions: terminals })) as any);
-  return { server, create };
+  server.harness.sdk.stub("terminals.list", (async () => ({ sessions: sessions() })) as any);
+  server.harness.sdk.stub("terminals.get", (async ({ terminalId }: { terminalId: string }) => {
+    const found = sessions().find((t) => t.id === terminalId);
+    if (!found) throw Object.assign(new Error("Terminal not found"), { status: 404 });
+    return found;
+  }) as any);
+  return { server, create, statuses };
 }
 
 /** The record the terminal's shell writes, read back from its start command. */
@@ -89,13 +111,34 @@ describe("live output: up", () => {
     expect(result.stdout).toContain("pid 33438");
   });
 
-  it("LIVE-6: reuses a terminal of the environment with that name that is still running", async () => {
+  it("LIVE-6: a terminal that up did not start is not the server, even with its name", async () => {
     const { server, create } = await upServer(servicesMachine(), [
       { id: "term_webwebwebw", title: "web", status: "running" },
     ]);
     const result = await server.runCli(["up", "--name", "web", "--", "npm", "run", "dev"], ctx);
-    expect(create).not.toHaveBeenCalled();
-    expect(result.stdout).toContain('web is already running in terminal "web"');
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(result.stdout).toContain("Started web");
+  });
+
+  it("LIVE-6: reuses the terminal up started for that name while it still runs", async () => {
+    const { server, create, statuses } = await upServer();
+    await server.runCli(["up", "--name", "web", "--", "npm", "run", "dev"], ctx);
+    const again = await server.runCli(["up", "--name", "web", "--", "npm", "run", "dev"], ctx);
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(again.stdout).toContain('web is already running in terminal "web" (term_up00000001)');
+    // Once it has exited, up starts it again.
+    statuses.set("term_up00000001", "exited");
+    const after = await server.runCli(["up", "--name", "web", "--", "npm", "run", "dev"], ctx);
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(after.stdout).toContain("Started web");
+  });
+
+  it("LIVE-6: two up calls at once start the server once", async () => {
+    const { server, create } = await upServer();
+    const args = ["up", "--name", "web", "--", "npm", "run", "dev"];
+    const [first, second] = await Promise.all([server.runCli(args, ctx), server.runCli(args, ctx)]);
+    expect(create).toHaveBeenCalledTimes(1);
+    expect([first.stdout, second.stdout].join("\n")).toContain("web is already running");
   });
 
   it("LIVE-6: needs a thread, a service name the record accepts, and a command", async () => {

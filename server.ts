@@ -12,7 +12,7 @@ import { hostContract } from "./lib/host-contract";
 import { hookDecision } from "./lib/live-commands";
 import { type RtkPipe, rtkPipe, runLive, type ShellRun, shellRun } from "./lib/live-run";
 import { setUpHooks } from "./lib/live-setup";
-import { SERVICE_NAME, upServer } from "./lib/live-up";
+import { SERVICE_NAME, UpServers } from "./lib/live-up";
 import { Services, type ServicesOptions } from "./lib/services";
 import {
   formatServicesText,
@@ -84,6 +84,8 @@ export async function createPlugin(
     },
     "commands.output": ({ threadId, itemId }) => commands.output(threadId, itemId),
   });
+
+  const upServers = new UpServers(bb.sdk.terminals);
 
   bb.cli.register(
     defineCli({
@@ -180,11 +182,9 @@ export async function createPlugin(
                 hint: "Run it from a bb thread with an environment.",
               });
             }
-            const listing = servicesIn(await services.list({ environmentId }), environmentId);
-            const stdout = await upServer(
+            const stdout = await upServers.up(
               { name, command, threadId: ctx.threadId, environmentId, cwd: ctx.cwd },
-              listing,
-              bb.sdk.terminals,
+              async () => servicesIn(await services.list({ environmentId }), environmentId),
             );
             return { exitCode: 0, stdout };
           },
