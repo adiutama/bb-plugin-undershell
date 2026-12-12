@@ -180,15 +180,18 @@ it can run. [Codex hook documentation](https://learn.chatgpt.com/docs/hooks#revi
 In a bb thread running in **Full Access**, the hook denies each Bash command
 that is not quick with the exact `bb undershell run -- …` to run instead, and
 the agent runs that. Quick commands only read or print: `ls`, `cat`, `head`,
-`tail` without `-f`, `wc`, `grep`, `rg` without `--pre`, `--pre-glob` or
-`--hostname-bin`, `find` without `-exec`, `-execdir`, `-ok`, `-okdir`,
-`-delete`, `-fprint`, `-fprint0`, `-fprintf` or `-fls`, `sed -n` that only prints (addresses and
+`tail`, `wc`, `grep`, `rg`, `find`, `sed -n` that only prints (addresses and
 `p`, as in `sed -n '10,20p' f`; not `-i`, `-f`, or a script with `w`, `e`,
-`r` or `s`), `pwd`, `echo`, `printf` without `-v`, `which`, `bb`, and
-`git status`, `diff`, `log`, `show`, `rev-parse` and `branch` in its listing
-forms (`git branch -a`, `git branch --list feat`; not `git branch new` or
-`git branch -d old`), without `--ext-diff`, `--textconv` or `--output`, also
-as `git -C <folder> …`. A bare `git diff`, `show` or `log -p` stays quick
+`r` or `s`), `pwd`, `echo`, `printf`, `which`, `bb`, and `git status`,
+`diff`, `log`, `show`, `rev-parse` and `branch` in its listing forms
+(`git branch -a`, `git branch --list feat`; not `git branch new` or
+`git branch -d old`), also as `git -C <folder> …`. `tail`, `rg`, `find`,
+`printf`, `sed` and `git diff`, `log` and `show` are quick only with the
+read-only options the check lists (such as `tail -n 50`, `rg -i -g '*.ts'`,
+`find . -name x -type f`, `git log --oneline -5`), so any other option sends
+the command to a terminal: never `tail -f`, `rg --pre` or `--hostname-bin`,
+`find -exec` or `-delete`, `printf -v`, or git's `--ext-diff`, `--textconv`
+or `--output`. A bare `git diff`, `show` or `log -p` stays quick
 even when your git config sets a diff or text-conversion helper, since that
 helper is your own configuration. They may be piped or chained
 together, and any part may write its output to a file with `>` or `>>`

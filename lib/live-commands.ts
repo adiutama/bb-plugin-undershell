@@ -66,6 +66,353 @@ const GIT_WRITES = /^--output(?:=|$)/;
 /** LIVE-4: a `git` option the quick list leaves out. */
 const gitLeavesOut = (arg: string): boolean => GIT_RUNS.has(arg) || GIT_WRITES.test(arg);
 
+/** LIVE-4: the options a program is quick with; any other option makes it not quick. */
+interface Listed {
+  /** Short letters that take no value, alone or in a cluster (`-iw`). */
+  shortFlags: string;
+  /** Short letters that take a value, attached (`-n5`) or as the next word, ending a cluster. */
+  shortValued: string;
+  /** Whole words that take no value. */
+  flags: ReadonlySet<string>;
+  /** Whole words that take a value as the next word, or after `=` for a long one. */
+  valued: ReadonlySet<string>;
+  /** Long options that take a value only after `=`. */
+  attached: ReadonlySet<string>;
+  /** Other whole words that are listed, such as a count (`-5`). */
+  words: RegExp;
+  /** A word starting with `+` is an option too, as for BSD tail. */
+  plus: boolean;
+  /** `--` ends the options, so every word after it is an operand; not so for `find`, which reads its expression after it. */
+  endsOptions: boolean;
+}
+
+const NONE: ReadonlySet<string> = new Set();
+const NO_WORDS = /(?!)/;
+
+/** The listed short cluster at `arg`: how many words it takes (1, or 2 when its value is the next word), or 0 when a letter is not listed. */
+function clusterWords(listed: Listed, arg: string): number {
+  for (const [at, letter] of [...arg.slice(1)].entries()) {
+    if (listed.shortValued.includes(letter)) return at + 2 < arg.length ? 1 : 2;
+    if (!listed.shortFlags.includes(letter)) return 0;
+  }
+  return 1;
+}
+
+/** How many words the option at `arg` takes (1 or 2), or 0 when it is not listed. */
+function optionWords(listed: Listed, arg: string, at: number, args: readonly string[]): number {
+  if (listed.flags.has(arg) || listed.words.test(arg)) return 1;
+  if (listed.valued.has(arg)) return at + 1 < args.length ? 2 : 1;
+  const name = arg.includes("=") ? arg.slice(0, arg.indexOf("=")) : "";
+  if (arg.startsWith("--")) return listed.valued.has(name) || listed.attached.has(name) ? 1 : 0;
+  return arg.startsWith("-") ? clusterWords(listed, arg) : 0;
+}
+
+/**
+ * LIVE-4: every option is listed. A word is an option when it starts with `-`
+ * (or `+`, for BSD tail) and is more than that one character; a value it takes
+ * is no option, and after `--` every word is an operand, except for `find`. Read anywhere, not
+ * just before the first operand: a listed option only reads or prints, whether
+ * the program reads it as an option (GNU) or as a file (BSD). A loop, so no
+ * command is too long to read (LIVE-3).
+ */
+function listedOnly(listed: Listed, args: readonly string[]): boolean {
+  for (let at = 0; at < args.length; ) {
+    const arg = args[at] ?? "";
+    if (arg === "--" && listed.endsOptions) return true;
+    const isOption =
+      arg.length > 1 && (arg.startsWith("-") || (listed.plus && arg.startsWith("+")));
+    const words = isOption ? optionWords(listed, arg, at, args) : 1;
+    if (words === 0) return false;
+    at += words;
+  }
+  return true;
+}
+
+/** LIVE-4: `tail`'s listed options: counts in lines or bytes, quiet or verbose headers, and BSD's reverse. */
+const TAIL: Listed = {
+  shortFlags: "qvr",
+  shortValued: "nc",
+  flags: new Set(["--quiet", "--silent", "--verbose"]),
+  valued: new Set(["--lines", "--bytes"]),
+  attached: NONE,
+  words: /^[-+]\d+[bcl]?$/,
+  plus: true,
+  endsOptions: true,
+};
+
+/** LIVE-4: `rg`'s listed options: what to search, how to match, and how to print, never one that runs a program. */
+const RG: Listed = {
+  shortFlags: "zsFivxUPSaL.ubnN0opqHIclhVw",
+  shortValued: "efEmjgdtTABCMr",
+  flags: new Set(
+    [
+      "search-zip",
+      "case-sensitive",
+      "crlf",
+      "fixed-strings",
+      "ignore-case",
+      "invert-match",
+      "line-regexp",
+      "multiline",
+      "multiline-dotall",
+      "no-unicode",
+      "null-data",
+      "pcre2",
+      "smart-case",
+      "stop-on-nonmatch",
+      "text",
+      "word-regexp",
+      "auto-hybrid-regex",
+      "no-pcre2-unicode",
+      "binary",
+      "follow",
+      "glob-case-insensitive",
+      "hidden",
+      "ignore-file-case-insensitive",
+      "no-ignore",
+      "no-ignore-global",
+      "no-ignore-dot",
+      "no-ignore-exclude",
+      "no-ignore-files",
+      "no-ignore-parent",
+      "no-ignore-vcs",
+      "no-require-git",
+      "one-file-system",
+      "unrestricted",
+      "block-buffered",
+      "byte-offset",
+      "vimgrep",
+      "column",
+      "no-context-separator",
+      "heading",
+      "no-heading",
+      "help",
+      "include-zero",
+      "line-buffered",
+      "line-number",
+      "no-line-number",
+      "max-columns-preview",
+      "null",
+      "only-matching",
+      "passthru",
+      "pretty",
+      "quiet",
+      "trim",
+      "with-filename",
+      "no-filename",
+      "sort-files",
+      "count",
+      "count-matches",
+      "files-with-matches",
+      "files-without-match",
+      "json",
+      "debug",
+      "no-ignore-messages",
+      "no-messages",
+      "stats",
+      "trace",
+      "files",
+      "no-config",
+      "pcre2-version",
+      "type-list",
+      "version",
+    ].map((name) => `--${name}`),
+  ),
+  valued: new Set(
+    [
+      "regexp",
+      "file",
+      "encoding",
+      "engine",
+      "max-count",
+      "threads",
+      "glob",
+      "iglob",
+      "ignore-file",
+      "max-depth",
+      "max-filesize",
+      "type",
+      "type-not",
+      "after-context",
+      "before-context",
+      "context",
+      "color",
+      "colors",
+      "context-separator",
+      "field-context-separator",
+      "field-match-separator",
+      "max-columns",
+      "path-separator",
+      "replace",
+      "sort",
+      "sortr",
+      "dfa-size-limit",
+      "regex-size-limit",
+    ].map((name) => `--${name}`),
+  ),
+  attached: NONE,
+  words: NO_WORDS,
+  plus: false,
+  endsOptions: true,
+};
+
+/** LIVE-4: `find`'s listed options and primaries: tests, operators, and actions that only print. */
+const FIND: Listed = {
+  shortFlags: "",
+  shortValued: "",
+  flags: new Set([
+    "--",
+    "-H",
+    "-L",
+    "-P",
+    "-empty",
+    "-prune",
+    "-not",
+    "-a",
+    "-o",
+    "-and",
+    "-or",
+    "-print",
+    "-print0",
+    "-ls",
+    "-follow",
+    "-depth",
+    "-xdev",
+    "-mount",
+    "-readable",
+    "-writable",
+    "-executable",
+  ]),
+  valued: new Set([
+    "-name",
+    "-iname",
+    "-path",
+    "-ipath",
+    "-wholename",
+    "-iwholename",
+    "-regex",
+    "-iregex",
+    "-type",
+    "-maxdepth",
+    "-mindepth",
+    "-newer",
+    "-mtime",
+    "-mmin",
+    "-atime",
+    "-amin",
+    "-ctime",
+    "-cmin",
+    "-size",
+    "-perm",
+    "-user",
+    "-group",
+    "-links",
+    "-samefile",
+    "-inum",
+    "-printf",
+  ]),
+  attached: NONE,
+  words: NO_WORDS,
+  plus: false,
+  endsOptions: false,
+};
+
+/**
+ * LIVE-4: the listed options of `git diff`, `log` and `show`: what to show and
+ * how to print it. Only the options git 2.54 reads with the next word as
+ * their value are in `valued`; the others take theirs after `=` or attached.
+ */
+const GIT_READS: Listed = {
+  shortFlags: "",
+  shortValued: "",
+  flags: new Set([
+    "-p",
+    "-u",
+    "-s",
+    "-w",
+    "-b",
+    "-i",
+    "-M",
+    "-C",
+    "--patch",
+    "--no-patch",
+    "--stat",
+    "--numstat",
+    "--shortstat",
+    "--name-only",
+    "--name-status",
+    "--raw",
+    "--summary",
+    "--compact-summary",
+    "--oneline",
+    "--graph",
+    "--decorate",
+    "--no-decorate",
+    "--pretty",
+    "--abbrev-commit",
+    "--no-abbrev-commit",
+    "--all",
+    "--branches",
+    "--tags",
+    "--remotes",
+    "--cached",
+    "--staged",
+    "--word-diff",
+    "--color",
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--ignore-space-change",
+    "--ignore-all-space",
+    "--merges",
+    "--no-merges",
+    "--first-parent",
+    "--reverse",
+    "--date-order",
+    "--topo-order",
+    "--relative",
+    "--follow",
+    "--full-diff",
+    "--regexp-ignore-case",
+    "--find-renames",
+    "--no-renames",
+  ]),
+  valued: new Set([
+    "-n",
+    "-S",
+    "-G",
+    "--max-count",
+    "--skip",
+    "--author",
+    "--committer",
+    "--grep",
+    "--since",
+    "--after",
+    "--until",
+    "--before",
+    "--date",
+    "--diff-filter",
+  ]),
+  attached: new Set([
+    "--format",
+    "--pretty",
+    "--decorate",
+    "--color",
+    "--stat",
+    "--relative",
+    "--word-diff",
+    "--abbrev",
+    "--unified",
+    "--find-renames",
+    "--branches",
+    "--tags",
+    "--remotes",
+  ]),
+  words: /^-(?:\d+|[nUMCSG].+)$/,
+  plus: false,
+  endsOptions: true,
+};
+
 /** LIVE-4: one `sed` address: a line number, `$`, or `/re/` with no flag after it. */
 const SED_ADDRESS = String.raw`(?:\d+|\$|/(?:[^/\\]|\\.)*/)`;
 
@@ -190,9 +537,9 @@ function branchLists(args: readonly string[]): boolean {
 /** LIVE-4: the quick `git` subcommands, each with the test its own words must pass. */
 const QUICK_GIT: Readonly<Record<string, (args: readonly string[]) => boolean>> = {
   status: () => true,
-  diff: () => true,
-  log: () => true,
-  show: () => true,
+  diff: (args) => listedOnly(GIT_READS, args),
+  log: (args) => listedOnly(GIT_READS, args),
+  show: (args) => listedOnly(GIT_READS, args),
   branch: branchLists,
   "rev-parse": () => true,
 };
@@ -213,15 +560,17 @@ const QUICK: Readonly<Record<string, QuickTest>> = {
   ls: always,
   cat: always,
   head: always,
-  tail: asWritten((args) => !args.some((arg) => FOLLOWS.test(arg))),
+  tail: asWritten((args) => listedOnly(TAIL, args) && !args.some((arg) => FOLLOWS.test(arg))),
   wc: always,
   grep: always,
-  rg: unexpanded((args) => !args.some((arg) => PREPROCESSES.test(arg))),
-  find: unexpanded((args) => !args.some((arg) => FIND_ACTIONS.has(arg))),
+  rg: unexpanded((args) => listedOnly(RG, args) && !args.some((arg) => PREPROCESSES.test(arg))),
+  find: unexpanded((args) => listedOnly(FIND, args) && !args.some((arg) => FIND_ACTIONS.has(arg))),
   sed: asWritten(sedPrints),
   pwd: always,
   echo: always,
-  printf: asWritten((args) => !args.some((arg) => ASSIGNS.test(arg))),
+  printf: asWritten(
+    (args) => !(args[0] ?? "").startsWith("-") && !args.some((arg) => ASSIGNS.test(arg)),
+  ),
   which: always,
   bb: always,
   cd: always,
