@@ -35,7 +35,7 @@ opens a drawer with the full command and its output, like Services.
 - Rows follow time, so there are no group headers: the thread (its name, a
   link) and the project are columns, as in Services.
 - The drawer shows the exact command, whole, with a copy button.
-- The thread is a link to the message that ran the command.
+- The thread is a link to the request that started the command's turn.
 - A failed command's exit code is shown in the destructive colour.
 - The marked row is selected, and its output is in the drawer.
 - While threads are still being read, the status line says so; an empty
@@ -49,7 +49,7 @@ opens a drawer with the full command and its output, like Services.
 - **CMD-3** Commands from every thread bb lists are shown, in every project, including archived threads, hidden threads (side and quick chats) and threads on another machine. (ADR 202612110819)
 - **CMD-4** The table has the columns Time, Command, Thread, Project and Exit, and a `⋯` menu per row, newest first by the event's `createdAt`. Time shows the time of day for today, else the date and time; hovering shows the full date and time. (ADR 202612110819, 202612111134)
 - **CMD-5** A row's command is shown on one line, cut with an ellipsis; hovering shows it whole, wrapped. A command recorded as `<shell> -lc '<command>'` or `<shell> -lc "<command>"` (Codex) is shown as `<command>`, unquoted (inside double quotes, `\"`, `\\`, `` \` `` and `\$` read as the character); the drawer and Copy command give the same unwrapped text. (ADR 202612110819)
-- **CMD-6** A row's thread cell shows the thread's title, as a link that opens the thread at the message that ran the command: the last message recorded before it in its thread, which is the agent's message, else the user's request that started the turn. Clicking it does not select the row. (ADR 202612110819)
+- **CMD-6** A row's thread cell shows the thread's title, as a link that opens the thread at the request that started the command's turn. Clicking it does not select the row. (ADR 202612110819)
 - **CMD-7** The Exit cell shows the exit code in monospace tabular digits, with no glyph, in the destructive colour when not 0, and an accessible name such as "Exit code 1, failed". A command with `item/started` and no `item/completed` shows "running" while its thread's turn is active, else "no result recorded". A command that completed with no exit code shows "denied" when bb recorded it as denied, else its `status` (for example "interrupted"). (ADR 202612110819)
 - **CMD-8** Rows have no group headers. The Project column shows the project's name. The environment is not a column: hovering the thread cell and the drawer show `project › environment` (SVC-14) whole. A command's environment is its thread's. (ADR 202612110819, 202612111134)
 - **CMD-9** A command's folder is its `cwd`, or its thread's environment path when `cwd` is empty (Claude Code). When `cwd` is empty and the environment no longer has a path (a removed worktree), the folder is unknown: the drawer leaves it out and `⋯` has no Copy folder. (ADR 202612110819)

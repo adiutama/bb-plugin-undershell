@@ -648,8 +648,8 @@ function CommandsTable({
 }
 
 /**
- * CMD-6: the thread's title, from the index, as bb's link to the message that
- * ran the command; bb routes it in the app. A click opens the thread there
+ * CMD-6: the thread's title, from the index, as bb's link to the request that
+ * started the command's turn; bb routes it in the app. A click opens the thread there
  * and does not select the row.
  */
 function ThreadLink({ row, thread }: { row: CommandRow; thread: CommandThread | undefined }) {
