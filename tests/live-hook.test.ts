@@ -170,6 +170,13 @@ describe("live output: the quick list", () => {
     "tail -n 50 -qF server.log",
     "tail --follow=name server.log",
     "tail --follow server.log",
+    // GNU tail takes any prefix of --follow down to --f.
+    "tail --f server.log",
+    "tail --fo server.log",
+    "tail --foll=name server.log",
+    "tail --follo=descriptor server.log",
+    "tail -n 5 --fol server.log",
+    "tail --retry --f server.log",
     "sed -i s/a/b/ file",
     "git commit -m wip",
     "git push",

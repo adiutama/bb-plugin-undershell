@@ -14,8 +14,12 @@ type QuickTest = (args: readonly string[], part: Part) => boolean;
 
 const always: QuickTest = () => true;
 
-/** `tail` follows with `-f` or `-F`, alone or in a cluster of short flags, or any `--follow…`. */
-const FOLLOWS = /^-[^-\s]*[fF]|^--follow(?:=|$)/;
+/**
+ * `tail` follows with `-f` or `-F`, alone or in a cluster of short flags, or
+ * `--follow` in any prefix GNU tail accepts for it, down to `--f`, with or
+ * without a value after `=`.
+ */
+const FOLLOWS = /^-[^-\s]*[fF]|^--f(?:o(?:l(?:l(?:o(?:w)?)?)?)?)?(?:=|$)/;
 
 /** What bash expands in a word after the check: braces, globs, a leading tilde. */
 const EXPANDS = /[{}*?[]|^~/;
