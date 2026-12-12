@@ -174,15 +174,30 @@ bb undershell setup --dry-run  # shows the change without writing it
 bb undershell setup --remove   # takes it out
 ```
 
-In a bb thread, the hook denies each Bash command that is not quick (`ls`,
-`cat`, `head`, `tail` without `-f`, `wc`, `grep`, `rg`, `find`, `sed -n`,
-`pwd`, `echo`, `which`, `bb`, and `git status`, `diff`, `log`, `show`,
-`branch`, `rev-parse`, alone or piped together) with the exact
-`bb undershell run -- …` to run instead, and the agent runs that. It never
-rewrites a command, so it does not race other hooks such as `rtk`. Outside bb
-it does nothing, and if anything fails it lets the command run. Each
-redirected command costs the agent one extra tool call, and each Bash call
-about 0.15 s for the hook.
+In a bb thread running in **Full Access**, the hook denies each Bash command
+that is not quick (`ls`, `cat`, `head`, `tail` without `-f`, `wc`, `grep`,
+`rg`, `find`, `sed -n`, `pwd`, `echo`, `which`, `bb`, and `git status`,
+`diff`, `log`, `show`, `branch`, `rev-parse`, alone or piped together) with
+the exact `bb undershell run -- …` to run instead, and the agent runs that. It
+never rewrites a command, so it does not race other hooks such as `rtk`.
+
+- **Sandboxed threads keep their sandbox.** A bb terminal runs outside the
+  agent's sandbox, so in Accept Edits and Approve for me (or when bb can't say
+  the thread's mode) the hook lets every command run where the agent runs it,
+  and you see it when it ends. Run the thread in Full Access for live output.
+- **Your other guards still apply.** Before it starts a command, `run` gives
+  it to your other `PreToolUse` Bash hooks (`~/.claude/settings.json`, the
+  project's `.claude/settings.json` and `settings.local.json`,
+  `~/.codex/hooks.json`) as the agent's Bash call, and refuses it with that
+  hook's reason when one denies it. A hook that fails or takes over 5 s does
+  not block. Your Claude Code `permissions` rules are not re-checked; the
+  hook's message and the skill tell agents not to route a command one of them
+  blocked.
+- Outside bb the hook does nothing, and if anything fails, or it takes over
+  10 s, it lets the command run. Each redirected command costs the agent one
+  extra tool call, and each Bash call about 0.15 s for the hook.
+- `setup` keeps a symlinked settings file a symlink and changes the file it
+  points to.
 
 ### For agents
 

@@ -217,11 +217,13 @@ command as the agent typed it, so a routed row's command is literally
 title, not by an ID.
 
 ```
-agent Bash call ──► PreToolUse hook: [ -z "$BB_THREAD_ID" ] || bb undershell hook --input-stdin … || true
-                      └─► server.ts `hook` ──► lib/live-commands.ts hookDecision: allow, or deny with
-                                                 "bb undershell run -- <command>" (LIVE-3, LIVE-4)
-agent runs that ──► server.ts `run` ──► lib/live-run.ts ──► bb.sdk.terminals.create (thread scope,
-                                                             title = command, /bin/sh → bash/zsh -lc `cd <cwd> && <command>`)
+agent Bash call ──► PreToolUse hook (timeout 10 s): [ -z "$BB_THREAD_ID" ] || bb undershell hook --input-stdin … || true
+                      └─► server.ts `hook` ──► lib/live-commands.ts hookDecision: allow, or, when quick (LIVE-4)
+                                                 is false and threads.defaultExecutionOptions says `full` (LIVE-14),
+                                                 deny with "bb undershell run -- <command>" (LIVE-3)
+agent runs that ──► server.ts `run` ──► lib/live-guards.ts guardDenial: the user's other Bash hooks (LIVE-15)
+                                    ──► lib/live-run.ts ──► bb.sdk.terminals.create (thread scope,
+                                                             title = command, /bin/sh → bash/zsh -lc `cd <cwd> || exit 1⏎<command>`)
                                          polls terminals.output until exited ──► rtk pipe -f / last 64 KB
 Commands page ──► hooks/useLiveTerminals.ts: terminals.list per thread of a running routed row,
                   lib/live-output.ts linkTerminal (LIVE-12) ──► components/live-output.tsx LiveOutput
@@ -252,13 +254,32 @@ Services page ──► a process's BB_TERMINAL_SESSION_ID ──► the same Li
   `$HOME/.local/state/undershell/<environment>/<name>/services.json`, so the
   record is on the host the server runs on.
 - **`setup` writes only through `lib/live-setup.ts`**: one `PreToolUse` group
-  of its own in each file, every other key kept, the file replaced whole.
+  of its own in each file, with a 10 s `timeout` (both agents' hook config
+  takes one, in seconds), every other key kept, the file replaced whole. A
+  symlinked file's target is replaced, so the link stays.
+- **The hook reads the sandbox from the thread's mode** (ADR 202612120936):
+  `threads.defaultExecutionOptions` gives the `permissionMode` bb last ran
+  the thread with, and only `full` runs the agent's shell unsandboxed. Any
+  other answer, or none, lets the command run.
+- **`run` re-checks the other guards itself** (LIVE-15): it runs every other
+  Bash hook of the four settings files at once, with the inner command as a
+  Claude-shaped Bash `PreToolUse` input on stdin, `CLAUDE_PROJECT_DIR` set,
+  and each stopped (its process group killed) after 5 s. The project is the
+  nearest folder up from the command's folder that has a `.claude` folder.
+  The files are read on the server's host, so a thread on another host is
+  checked only against the server host's user hooks.
+- **`up` keeps the terminals it started in memory**, by environment and name,
+  and serialises calls for the same name, so two at once start one server. A
+  terminal merely titled with the name is not taken for the server. After a
+  plugin restart, a server is found again once it listens on a port and is
+  listed with its label.
 
 | File | Role |
 | --- | --- |
-| `lib/live-commands.ts` | Pure: the quick list (LIVE-4), the hook's decision and reason (LIVE-2, LIVE-3), the `run` command for a command and reading it back (LIVE-7), a terminal's title for a command. |
+| `lib/live-commands.ts` | The quick list (LIVE-4), the hook's decision and reason (LIVE-2, LIVE-3, LIVE-14, LIVE-16), the `run` command for a command and reading it back (LIVE-7), a terminal's title for a command. |
 | `lib/shell-words.ts` | Pure: reading and writing single shell words (CMD-5, LIVE-3, LIVE-7). |
 | `lib/live-run.ts` | `run`: the terminal, waiting, the rtk filter table and the 64 KB tail (LIVE-1, LIVE-2, LIVE-11). |
+| `lib/live-guards.ts` | `run`'s check of the user's other `PreToolUse` Bash hooks, and running one with a timeout (LIVE-15). |
 | `lib/live-up.ts` | `up`: the reuse check and the terminal's start command with the record (LIVE-6). |
 | `lib/live-setup.ts` | `setup`: adding and removing the hook in each agent's settings (LIVE-5). |
 | `lib/terminal-text.ts` | Pure: a terminal's chunks decoded, escapes dropped, rewritten lines as they last read. |
