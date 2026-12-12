@@ -9,7 +9,8 @@ import {
   singleQuotedShellScript,
 } from "./shell-words";
 
-type QuickTest = (args: readonly string[]) => boolean;
+/** A quick-list test: it reads a part's arguments and the targets of its redirections, as the shell builds them. */
+type QuickTest = (args: readonly string[], targets: readonly string[]) => boolean;
 
 const always: QuickTest = () => true;
 
@@ -19,11 +20,14 @@ const FOLLOWS = /^-[^-\s]*[fF]|^--follow(?:=|$)/;
 /** What bash expands in a word after the check: braces, globs, a leading tilde. */
 const EXPANDS = /[{}*?[]|^~/;
 
-/** LIVE-4: a test that reads the arguments holds only when bash passes them on as written. */
+/** LIVE-4: a test that reads the arguments holds only when bash passes them, and the redirections' targets, on as written. */
 const asWritten =
   (test: QuickTest): QuickTest =>
-  (args) =>
-    !args.some((arg) => EXPANDS.test(arg)) && test(args);
+  (args, targets) =>
+    ![...args, ...targets].some((word) => EXPANDS.test(word)) && test(args, targets);
+
+/** `printf -v <name>` sets a variable instead of printing, the name apart or attached. */
+const ASSIGNS = /^-v/;
 
 const QUICK_GIT: ReadonlySet<string> = new Set([
   "status",
@@ -51,7 +55,7 @@ const QUICK: Readonly<Record<string, QuickTest>> = {
   sed: asWritten((args) => args.includes("-n")),
   pwd: always,
   echo: always,
-  printf: always,
+  printf: asWritten((args) => !args.some((arg) => ASSIGNS.test(arg))),
   which: always,
   bb: always,
   cd: always,
@@ -62,27 +66,25 @@ const QUICK: Readonly<Record<string, QuickTest>> = {
 const STATUS = "$?";
 const READS_STATUS = "echo";
 
-/** What a quick command is made of (LIVE-4): each piece is a blank, a separator, or (part of) a word. */
-type PieceKind = "blank" | "separator" | "word";
+/** What a quick command is made of (LIVE-4): each piece is a blank, a separator, a redirection operator, or (part of) a word. */
+type PieceKind = "blank" | "separator" | "redirect" | "word";
 
 /**
  * LIVE-4: the only pieces a quick command may be made of, tried in this order
  * at each place: blanks; a pipe, `;`, `&&`, `||`, a line break or `&` between
- * parts; single-quoted text with no line break; double-quoted text with no
- * `$` but `$?`, backtick, backslash or line break; and plain characters and
- * `$?`, with `<`, `>` and `&` only as redirections. Anything else (any other
- * `$`, backtick, backslash, parenthesis, `<(` or `>(`, a quote left open)
- * makes the command not quick.
+ * parts; a redirection operator made of `<`, `>` and `&`; single-quoted text
+ * with no line break; double-quoted text with no `$` but `$?`, backtick,
+ * backslash or line break; and plain characters and `$?`. Anything else (any
+ * other `$`, backtick, backslash, parenthesis, `<(` or `>(`, a quote left
+ * open) makes the command not quick.
  */
-const PIECES: readonly { kind: PieceKind; pattern: RegExp }[] = [
+const PIECES: readonly { kind: PieceKind; pattern: RegExp; plain?: true }[] = [
   { kind: "blank", pattern: /[ \t]+/y },
   { kind: "separator", pattern: /\|\||&&|\||;|\n|&(?!>)/y },
+  { kind: "redirect", pattern: /(?:[<>](?!\()&?|&>)+/y },
   { kind: "word", pattern: /'([^'\n]*)'/y },
   { kind: "word", pattern: /"((?:[^"$`\\\n]|\$\?)*)"/y },
-  {
-    kind: "word",
-    pattern: /((?:[\p{L}\p{N}_./:=@%+,*?~^[\]{}!#-]|[<>](?!\()&?|&>|\$\?)+)/uy,
-  },
+  { kind: "word", pattern: /((?:[\p{L}\p{N}_./:=@%+,*?~^[\]{}!#-]|\$\?)+)/uy, plain: true },
 ];
 
 interface Piece {
@@ -90,14 +92,18 @@ interface Piece {
   /** A word piece's text, its quotes dropped. */
   text: string;
   length: number;
+  /** The piece is unquoted text. */
+  plain: boolean;
 }
 
 /** The piece at `at`; null when nothing a quick command is made of starts there. */
 function pieceAt(command: string, at: number): Piece | null {
-  for (const { kind, pattern } of PIECES) {
+  for (const { kind, pattern, plain } of PIECES) {
     pattern.lastIndex = at;
     const found = pattern.exec(command);
-    if (found) return { kind, text: found[1] ?? found[0], length: found[0].length };
+    if (found) {
+      return { kind, text: found[1] ?? found[0], length: found[0].length, plain: plain ?? false };
+    }
   }
   return null;
 }
@@ -114,35 +120,81 @@ function piecesOf(command: string): Piece[] | null {
   return pieces;
 }
 
-/** The parts the separators split the pieces into, each as its words; word pieces with no blank between them are one word. */
-function partsOf(pieces: readonly Piece[]): string[][] {
-  const parts: string[][] = [[]];
-  pieces.forEach((piece, at) => {
-    const words = parts.at(-1) ?? [];
-    if (piece.kind === "separator") parts.push([]);
-    if (piece.kind !== "word") return;
-    if (pieces[at - 1]?.kind === "word") words.push(`${words.pop() ?? ""}${piece.text}`);
-    else words.push(piece.text);
-  });
-  return parts;
+/** A part as the shell builds it: the words its program gets, and the targets of its redirections. */
+interface Part {
+  words: string[];
+  targets: string[];
+}
+
+/** The redirection at `at` follows, with no blank, a word of unquoted digits alone: they name the file descriptor it opens and are no word of the program's. */
+const isDescriptor = (pieces: readonly Piece[], at: number): boolean => {
+  const word = pieces[at - 1];
+  const before = pieces[at - 2];
+  return word?.kind === "word" && word.plain && /^\d+$/.test(word.text) && before?.kind !== "word";
+};
+
+/** bash and zsh store the file descriptor a `{name}>` redirection opens in the variable `name`. */
+const NAMES_DESCRIPTOR = /^\{.*\}$/;
+
+/**
+ * LIVE-3, LIVE-4: the parts the separators split the pieces into, as the shell
+ * builds them: word pieces with no blank between them are one word, and a
+ * redirection's operator, its file descriptor and its target word are no
+ * word of the program's. Null when a redirection has no target, follows
+ * another's target with no blank, or names its descriptor with a variable.
+ */
+function partsOf(pieces: readonly Piece[]): Part[] | null {
+  const parts: Part[] = [{ words: [], targets: [] }];
+  let awaitsTarget = false;
+  let gluesTo: "words" | "targets" | null = null;
+  for (const [at, piece] of pieces.entries()) {
+    const part = parts.at(-1) ?? { words: [], targets: [] };
+    if (piece.kind === "blank") gluesTo = null;
+    if (piece.kind === "separator") {
+      if (awaitsTarget) return null;
+      parts.push({ words: [], targets: [] });
+      gluesTo = null;
+    }
+    if (piece.kind === "redirect") {
+      if (awaitsTarget || gluesTo === "targets") return null;
+      if (gluesTo === "words" && NAMES_DESCRIPTOR.test(part.words.at(-1) ?? "")) return null;
+      if (gluesTo === "words" && isDescriptor(pieces, at)) part.words.pop();
+      awaitsTarget = true;
+      gluesTo = null;
+    }
+    if (piece.kind !== "word") continue;
+    const into: keyof Part = awaitsTarget ? "targets" : (gluesTo ?? "words");
+    const list = part[into];
+    if (gluesTo === null) list.push(piece.text);
+    else list.push(`${list.pop() ?? ""}${piece.text}`);
+    awaitsTarget = false;
+    gluesTo = into;
+  }
+  return awaitsTarget ? null : parts;
 }
 
 /** LIVE-4: a part is on the quick list, and expands `$?` (a single-quoted one counts too) only in an `echo`. */
-function quickPart(words: readonly string[]): boolean {
+function quickPart({ words, targets }: Part): boolean {
   const [first, ...args] = words;
   const test = first === undefined ? undefined : QUICK[first];
-  const statusFits = first === READS_STATUS || !words.some((word) => word.includes(STATUS));
-  return statusFits && (test?.(args) ?? false);
+  const statusFits =
+    first === READS_STATUS || ![...words, ...targets].some((word) => word.includes(STATUS));
+  return statusFits && (test?.(args, targets) ?? false);
 }
 
-/** LIVE-4: every part is there and on the quick list. */
-const quickParts = (parts: readonly string[][]): boolean =>
-  parts.every((words) => words.length > 0 && quickPart(words));
+/** LIVE-4: every part has a program on the quick list. */
+const quickParts = (parts: readonly Part[]): boolean => parts.every(quickPart);
+
+/** The script as the parts the shell builds; null when it is not made only of the pieces a quick command is made of. */
+function partsIn(script: string): Part[] | null {
+  const pieces = piecesOf(script);
+  return pieces === null ? null : partsOf(pieces);
+}
 
 /** LIVE-4: the script, read only from the pieces a quick command is made of, is parts that are each quick. */
 function readsQuick(script: string): boolean {
-  const pieces = piecesOf(script);
-  return pieces !== null && quickParts(partsOf(pieces));
+  const parts = partsIn(script);
+  return parts !== null && quickParts(parts);
 }
 
 const RUN_PREFIX = "bb undershell run -- ";
@@ -159,10 +211,8 @@ function afterSuggestedRun(script: string): string | null {
 
 /** LIVE-3: what follows the suggested run is nothing, or a separator and then parts that are each quick. */
 function followsQuick(rest: string): boolean {
-  const pieces = piecesOf(rest);
-  if (pieces === null) return false;
-  const [first, ...parts] = partsOf(pieces);
-  return first?.length === 0 && quickParts(parts);
+  const [first, ...parts] = partsIn(rest) ?? [];
+  return first?.words.length === 0 && first.targets.length === 0 && quickParts(parts);
 }
 
 /**
@@ -225,6 +275,25 @@ const denyLead = (command: string): string => `${DENY_OPENING}${runCommandFor(co
 /** LIVE-3: a call the hook never suggests wrapping in another `run`. */
 const RUN_CALL = "bb undershell run";
 
+/** LIVE-3: the `run` call's words. */
+const RUN_WORDS = RUN_CALL.split(" ");
+
+/** The words hold the `run` call's words in a row. */
+const holdsRunWords = (words: readonly string[]): boolean =>
+  words.some((_, at) => RUN_WORDS.every((word, offset) => words[at + offset] === word));
+
+/** The text's words, loosely: quotes and backslashes dropped, split at blanks and shell operators, so a call inside a quoted script counts too. */
+const looseWords = (text: string): string[] => text.replace(/['"\\]/g, "").split(/[\s;&|()<>`$]+/);
+
+/**
+ * LIVE-3: the command holds a `run` call: some part's words, as the shell
+ * builds them, hold `bb undershell run` in a row, or its words read loosely
+ * do, which errs towards finding one.
+ */
+const holdsRunCall = (command: string): boolean =>
+  (partsIn(command) ?? []).some(({ words }) => holdsRunWords(words)) ||
+  holdsRunWords(looseWords(command));
+
 /** LIVE-2, LIVE-3: the reason's opening for a command: the `run` command to use, and where it runs. */
 const runLines = (command: string): readonly string[] => [
   denyLead(command),
@@ -240,7 +309,7 @@ const SPLIT_LINES: readonly string[] = [
 /** What the hook tells the agent (LIVE-2, LIVE-3, LIVE-16). */
 function denyReason(command: string): string {
   return [
-    ...(command.includes(RUN_CALL) ? SPLIT_LINES : runLines(command)),
+    ...(holdsRunCall(command) ? SPLIT_LINES : runLines(command)),
     "If your wait is cut off (a tool timeout), the command keeps running in that terminal; give the Bash tool a longer timeout for a long command.",
     "If another hook or a permission rule blocked this command, that block stands: do not run it through bb undershell run.",
   ].join("\n");

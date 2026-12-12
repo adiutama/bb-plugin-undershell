@@ -57,8 +57,12 @@ keeps running there, so give the Bash tool a longer timeout for a long one.
 
 When the Undershell hook is set up (`bb undershell setup`) and the thread
 runs in Full Access, a long command is denied with the exact
-`bb undershell run -- …` to use: run that. Quick read-only commands (`ls`,
-`cat`, `grep`, `git status`, …) run as usual.
+`bb undershell run -- …` to use: run that. Quick commands that only read or
+print (`ls`, `cat`, `grep`, `git status`, `echo`, `cd`, …) run as usual, also
+when they write their output to a file. A command that already holds a
+`bb undershell run` is denied with no command to use: run each
+`bb undershell run` call on its own, and the rest through
+`bb undershell run -- '<the rest>'`.
 
 In any other thread your shell is sandboxed and a bb terminal is not, so
 `run` starts nothing and exits 2: run commands directly, in your own shell.

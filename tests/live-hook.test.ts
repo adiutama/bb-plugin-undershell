@@ -87,6 +87,10 @@ describe("live output: the quick list", () => {
     "git -C app status",
     "git -C ../other log --oneline -3",
     "git -C 'my app' diff --stat",
+    // A redirection is not a word git gets, so it never stands in the folder's place.
+    "git -C app status 2>/dev/null",
+    "git 2>/dev/null -C app status",
+    "git -C 'a<b' status",
     // An echo of the last exit code.
     "echo $?",
     "ls; echo $?",
@@ -99,6 +103,8 @@ describe("live output: the quick list", () => {
     "printf 'done\\n' >> notes.txt",
     'printf "%s" x > notes.txt',
     "printf x",
+    "printf 'v=%s\\n' x",
+    "echo done>out.txt",
     // The suggested run followed by quick parts.
     "bb undershell run -- 'npm test'; echo $?",
     `bb undershell run -- 'npm test'; echo "exit=$?"`,
@@ -142,6 +148,24 @@ describe("live output: the quick list", () => {
     "git -C status",
     "git -C",
     "git -Cx status",
+    // A redirection in the folder's place: git gets the next word as the folder.
+    "git -C </dev/null status push",
+    "git -C < /dev/null status push",
+    "git -C 2>/dev/null status push",
+    "git -C >x status push",
+    "git -C &>x status push",
+    "git -C app >x push",
+    "git -C app 2>&1 push",
+    // printf -v sets a variable instead of printing.
+    "printf -v CDPATH '%s' /tmp && cd sample",
+    "printf -v x hi",
+    "printf -vx hi",
+    "printf >f -v x hi",
+    "printf {-v,x} hi",
+    // A redirection with no target, or one that stores its file descriptor in a variable.
+    "ls >",
+    "ls > | wc -l",
+    "echo hi {fd}>f",
     // $? only in an echo, and no other $.
     "npm test; echo $?",
     "ls; echo $HOME",
@@ -274,6 +298,21 @@ const ESCAPES = [
   "echo $(npm test) > f",
   `bb undershell run -- 'npm test'; echo "exit=$?"`,
   "bb undershell run -- 'npm test'; npm run build",
+  // A redirection in git's folder place, printf -v, and a run call spelled with other blanks or quotes.
+  "git -C </dev/null status push",
+  "git -C 2>/dev/null status push",
+  "git -C app status 2>/dev/null",
+  "git 2>/dev/null -C app status",
+  "git -C 'a<b' status",
+  "printf -v CDPATH '%s' /tmp && cd sample",
+  "printf >f -v x hi",
+  "printf {-v,x} hi",
+  "printf 'v=%s\\n' x",
+  "bb  undershell run -- 'x'; npm test",
+  "bb undershell\trun -- 'x'; npm test",
+  `bb "undershell" run -- 'x'; npm test`,
+  "bb 2>/dev/null undershell run -- 'x'; npm test",
+  `bash -lc "bb  undershell run -- 'x'; npm test"`,
   // Braces, globs and a tilde, which bash expands after the check.
   "ls {a,b}",
   "cat {a,b}.md *.log ~",
@@ -354,8 +393,12 @@ describe.each(["bash", "zsh"] as const)("live output: what %s runs after the hoo
         return;
       }
       const reason: string = denial.hookSpecificOutput.permissionDecisionReason;
-      // A command that holds a run gets no run to wrap it in.
-      if (command.includes("bb undershell run")) {
+      // A command that holds a run, as the shell builds its words, gets no run to wrap it in.
+      const holdsRun = runIn(shell, command).some(
+        ([program, group, action]) =>
+          program === "bb" && group === "undershell" && action === "run",
+      );
+      if (holdsRun || command.includes("bb undershell run")) {
         expect(reason).not.toMatch(/Run this instead/);
         return;
       }
@@ -573,6 +616,12 @@ describe("live output: the hook", () => {
       "bb undershell run -- 'npm test'; npm run build",
       `bash -lc "bb undershell run -- '$(printf x >&2)'"`,
       `bash -lc "bb undershell run -- 'npm test'; echo $?"`,
+      // The call as the shell builds its words: other blanks, quotes or a redirection between them.
+      "bb  undershell run -- 'npm test'; npm run build",
+      "npm run build; bb undershell\t run -- 'npm test'",
+      `bb "undershell" r'un' -- 'npm test'; npm run build`,
+      "bb 2>/dev/null undershell run -- 'npm test'; npm run build",
+      `bash -lc "bb  undershell run -- 'x'; npm test"`,
     ]) {
       const output = JSON.parse((await hook(command)).stdout || "null");
       expect(output?.hookSpecificOutput.permissionDecision, command).toBe("deny");
