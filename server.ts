@@ -15,6 +15,7 @@ import {
   runsUnsandboxed,
   SANDBOXED,
 } from "./lib/live-commands";
+import { threadExports } from "./lib/live-context";
 import { threadGuardDenial } from "./lib/live-guard-call";
 import { NO_THREAD, type RtkPipe, rtkPipe, runLive } from "./lib/live-run";
 import { setUpHooks } from "./lib/live-setup";
@@ -45,6 +46,8 @@ export interface LiveOptions {
   rtk?: RtkPipe;
   /** How long `run` waits for the host's answer on the user's other hooks (LIVE-15). */
   guardCallTimeoutMs?: number;
+  /** How long `run` and `up` wait for bb to report the thread's variables (LIVE-19). */
+  threadLookupTimeoutMs?: number;
 }
 
 /** LIVE-2: what `run --help` tells the agent before it waits. */
@@ -153,7 +156,17 @@ export async function createPlugin(
             );
             if (denial !== null) return { exitCode: 2, stderr: denial };
             return runLive(
-              { command, threadId: ctx.threadId, cwd: ctx.cwd, signal: ctx.signal },
+              {
+                command,
+                threadId: ctx.threadId,
+                cwd: ctx.cwd,
+                signal: ctx.signal,
+                threadExports: await threadExports(
+                  bb.sdk,
+                  ctx.threadId,
+                  liveOptions.threadLookupTimeoutMs,
+                ),
+              },
               {
                 terminals: bb.sdk.terminals,
                 rtk: liveOptions.rtk ?? rtkPipe,
@@ -204,7 +217,18 @@ export async function createPlugin(
               return { exitCode: 2, stderr: SANDBOXED.up };
             }
             const stdout = await upServers.up(
-              { name, command, threadId: ctx.threadId, environmentId, cwd: ctx.cwd },
+              {
+                name,
+                command,
+                threadId: ctx.threadId,
+                environmentId,
+                cwd: ctx.cwd,
+                threadExports: await threadExports(
+                  bb.sdk,
+                  ctx.threadId,
+                  liveOptions.threadLookupTimeoutMs,
+                ),
+              },
               async () => servicesIn(await services.list({ environmentId }), environmentId),
             );
             return { exitCode: 0, stdout };

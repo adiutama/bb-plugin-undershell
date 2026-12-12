@@ -26,6 +26,8 @@ export interface UpInput {
   threadId: string;
   environmentId: string;
   cwd: string | undefined;
+  /** LIVE-19: the line that exports the thread's bb variables. */
+  threadExports: string;
 }
 
 const LIVE_STATUSES: ReadonlySet<string> = new Set(["running", "starting"]);
@@ -49,6 +51,7 @@ export function upCommand(input: UpInput): string {
   return [
     `(umask 077 && mkdir -p ${folder} && printf '%s\\n' ${shellWord(recordFor(input.name))} > ${folder}/.services.json.tmp && mv -f ${folder}/.services.json.tmp ${record})`,
     `export AGENT_SERVICE_RECORD=${record} AGENT_SERVICE_NAME=${input.name}`,
+    input.threadExports,
     inFolder(input.command, input.cwd),
   ].join("; ");
 }

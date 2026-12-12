@@ -212,6 +212,11 @@ export function fakeSdk(w: World) {
         if (!found) throw Object.assign(new Error("Thread not found"), { status: 404 });
         return listedThread(w, found);
       }),
+      storageLocation: vi.fn(async ({ threadId }: { threadId: string }) => {
+        const found = w.threads.find((t) => t.id === threadId);
+        if (!found) throw Object.assign(new Error("Thread not found"), { status: 404 });
+        return { hostId: "host_1", storageRootPath: `/Users/me/.bb/thread-storage/${threadId}` };
+      }),
       defaultExecutionOptions: vi.fn(async ({ threadId }: { threadId: string }) => {
         const found = w.threads.find((t) => t.id === threadId);
         if (!found) throw Object.assign(new Error("Thread not found"), { status: 404 });

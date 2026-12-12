@@ -54,6 +54,7 @@ Undershell › Services
 - **LIVE-16** The hook's deny reason and the skill tell the agent not to run a command through `bb undershell run` when another hook or a permission rule blocked it. (ADR 202612120936)
 - **LIVE-17** `bb undershell run` and `bb undershell up` start nothing unless bb reports the calling thread's `permissionMode` as `full` (as LIVE-14). Otherwise, or when the mode can't be read, they print that the thread's shell is sandboxed and the command should be run directly, and exit 2. (ADR 202612120936)
 - **LIVE-18** `run` starts its command with `PAGER=cat`, `GIT_PAGER=cat`, `GIT_EDITOR=true` and `EDITOR=true`, so a command that would open a pager or an editor ends instead of waiting for input. (ADR 202612120650)
+- **LIVE-19** `run` and `up` start their command with `BB_THREAD_ID`, `BB_PROJECT_ID`, `BB_ENVIRONMENT_ID` and `BB_THREAD_STORAGE` set to the calling thread's, as in the agent's own shell, so a command that calls `bb` for its thread works in the terminal. One bb can't report is left unset, and the variables bb sets for the terminal itself (such as `BB_TERMINAL_SESSION_ID`) are kept. `BB_THREAD_TOKEN` is not passed, since bb gives plugins no way to read it; `bb` calls from the terminal count as unverified for the thread. (ADR 202612120650)
 
 ## Known limitations
 

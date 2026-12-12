@@ -192,6 +192,57 @@ describe("live output: run", () => {
     expect(ran.stdout).toBe("cat\ncat\ntrue\ntrue\n");
   });
 
+  it("LIVE-19: gives the command the calling thread's bb variables and keeps the terminal's own", async () => {
+    const terminals = terminalsFor([], 0);
+    const server = await runServer(terminals);
+    // A storage folder the shell must not split or expand.
+    server.harness.sdk.stub("threads.storageLocation", (async () => ({
+      hostId: "host_1",
+      storageRootPath: "/Users/me/bb data/it's $HOME",
+    })) as any);
+    const names = ["BB_THREAD_ID", "BB_PROJECT_ID", "BB_ENVIRONMENT_ID", "BB_THREAD_STORAGE"];
+    const command = `${names.map((name) => `printenv ${name}`).join("; ")}; printenv BB_TERMINAL_SESSION_ID`;
+    await server.runCli(["run", "--", command], { ...ctx, cwd: home });
+    const ran = spawnSync(
+      "/bin/sh",
+      ["-c", terminals.create.mock.calls[0]?.[0].start.argv.at(-1)],
+      {
+        encoding: "utf8",
+        env: {
+          PATH: "/usr/bin:/bin",
+          BB_TERMINAL_SESSION_ID: "term_own",
+          BB_THREAD_ID: "thr_other",
+        },
+      },
+    );
+    expect(ran.stdout).toBe("thr_map\nproj_1\nenv_wt\n/Users/me/bb data/it's $HOME\nterm_own\n");
+  });
+
+  it("LIVE-19: a variable bb can't report, or doesn't in time, is left unset, and the command still runs", async () => {
+    const terminals = terminalsFor([], 0);
+    const server = await runServer(terminals, {
+      guardCallTimeoutMs: 50,
+      threadLookupTimeoutMs: 50,
+    });
+    server.harness.sdk.stub("threads.storageLocation", (async () => {
+      throw Object.assign(new Error("unavailable"), { status: 503 });
+    }) as any);
+    server.harness.sdk.stub("threads.get", (() => new Promise(() => {})) as any);
+    const command =
+      "printenv BB_THREAD_ID; printenv BB_PROJECT_ID || echo unset; printenv BB_THREAD_STORAGE || echo unset";
+    const result = await server.runCli(["run", "--", command], { ...ctx, cwd: home });
+    const ran = spawnSync(
+      "/bin/sh",
+      ["-c", terminals.create.mock.calls[0]?.[0].start.argv.at(-1)],
+      {
+        encoding: "utf8",
+        env: { PATH: "/usr/bin:/bin" },
+      },
+    );
+    expect(result.exitCode).toBe(0);
+    expect(ran.stdout).toBe("thr_map\nunset\nunset\n");
+  });
+
   it("LIVE-1: without a thread, starts nothing, says to run the command directly, and exits 2", async () => {
     const terminals = terminalsFor([], 0);
     const runHook = vi.fn<HookRunner>(async () => null);
@@ -497,7 +548,10 @@ describe("live output: run checks the user's other guards", () => {
     "LIVE-15: when bb's %s never answers, the check does not block",
     async (lookup) => {
       const terminals = terminalsFor(["ok\n"], 0);
-      const server = await runServer(terminals, { guardCallTimeoutMs: 50 });
+      const server = await runServer(terminals, {
+        guardCallTimeoutMs: 50,
+        threadLookupTimeoutMs: 50,
+      });
       server.harness.sdk.stub(lookup, (() => new Promise(() => {})) as any);
       const result = await server.runCli(["run", "--", "npm", "test"], ctx);
       expect(result.exitCode).toBe(0);

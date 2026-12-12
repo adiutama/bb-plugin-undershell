@@ -80,6 +80,24 @@ describe("live output: up", () => {
     expect(result.stdout).toContain('terminal "web"');
   });
 
+  it("LIVE-19: gives the server the calling thread's bb variables and keeps the terminal's own", async () => {
+    const { server, create } = await upServer();
+    const home = mkdtempSync(join(tmpdir(), "undershell-up-"));
+    const names = ["BB_THREAD_ID", "BB_PROJECT_ID", "BB_ENVIRONMENT_ID", "BB_THREAD_STORAGE"];
+    const command = [...names, "BB_TERMINAL_SESSION_ID"]
+      .map((name) => `printenv ${name}`)
+      .join("; ");
+    await server.runCli(["up", "--name", "web", "--", command], { ...ctx, cwd: home });
+    const ran = spawnSync("/bin/sh", ["-c", create.mock.calls[0]?.[0].start.argv.at(-1)], {
+      encoding: "utf8",
+      env: { PATH: "/usr/bin:/bin", HOME: home, BB_TERMINAL_SESSION_ID: "term_own" },
+    });
+    rmSync(home, { recursive: true, force: true });
+    expect(ran.stdout).toBe(
+      "thr_map\nproj_1\nenv_wt\n/Users/me/.bb/thread-storage/thr_map\nterm_own\n",
+    );
+  });
+
   it("LIVE-6: a server whose folder is gone runs none of its command's parts", async () => {
     const { server, create } = await upServer();
     await server.runCli(["up", "--name", "web", "--", "printf first; printf second"], {

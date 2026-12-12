@@ -92,6 +92,8 @@ export interface RunInput {
   threadId: string;
   cwd: string | undefined;
   signal: AbortSignal | undefined;
+  /** LIVE-19: the line that exports the thread's bb variables. */
+  threadExports: string;
 }
 
 export interface RunDeps {
@@ -117,7 +119,7 @@ const RUN_ENV = "export PAGER=cat GIT_PAGER=cat GIT_EDITOR=true EDITOR=true";
 
 /** LIVE-1, LIVE-2: waits for the terminal's command, reading its output; stops waiting, and leaves it running, on abort. */
 async function waitInTerminal(input: RunInput, deps: RunDeps) {
-  const script = inFolder(`${RUN_ENV}\n${input.command}`, input.cwd);
+  const script = inFolder(`${RUN_ENV}\n${input.threadExports}\n${input.command}`, input.cwd);
   const { id } = await deps.terminals.create({
     cols: 120,
     rows: 32,
