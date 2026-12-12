@@ -1,8 +1,8 @@
 # Live output
 
-- Status: implemented
+- Status: agreed
 - Prefix: LIVE
-- Decisions: 202612120650
+- Decisions: 202612120650, 202612120936
 
 Agents' long commands and servers run in bb terminals, so the user can watch
 them live, in the thread or from Undershell, instead of seeing their output only
@@ -49,6 +49,9 @@ Undershell › Services
 - **LIVE-11** What `run` prints for the agent is the command's output made compact with `rtk pipe -f <filter>` when `rtk` is on `PATH` and the command's runner has a filter in a fixed table (for example `vitest`, `jest`, `pytest`, `cargo test`, `tsc`, `eslint`, matched as the first word or after `npx`, `pnpm`, `npm run`, `bun`), else its last 64 KB. When `rtk pipe` fails, it prints the last 64 KB. The terminal always shows the full output. (ADR 202612120650)
 - **LIVE-12** A running Commands row whose command runs through `bb undershell run` is linked to its terminal by thread and title: the thread's open terminal titled with the unwrapped command whose start is closest to the command's. With no such terminal, the row shows "running" as any other command (CMD-7). (ADR 202612120650)
 - **LIVE-13** A command recorded as denied is the redirected attempt that LIVE-7 hides when the thread's next command in the same turn is `bb undershell run -- <the same command>`. Any other denied command is listed as today (CMD-7). (ADR 202612120650)
+- **LIVE-14** The hook redirects a command (LIVE-3) only when bb reports the calling thread's `executionOptions.permissionMode` as `full`. In any other mode, or when the mode can't be read, it lets the command run unchanged. (ADR 202612120936)
+- **LIVE-15** Before starting a command, `run` gives the inner command, as the agent's Bash tool input, to every other `PreToolUse` hook that matches Bash in `~/.claude/settings.json`, the project's `.claude/settings.json` and `.claude/settings.local.json`, and `~/.codex/hooks.json`. If any of them denies it (exit code 2, or `hookSpecificOutput.permissionDecision` `deny`), `run` does not start it, prints that hook's reason and exits 2. Their rewrites are ignored, Undershell's own hook is skipped, and a hook that fails otherwise or runs longer than 5 s does not block. (ADR 202612120936)
+- **LIVE-16** The hook's deny reason and the skill tell the agent not to run a command through `bb undershell run` when another hook or a permission rule blocked it. (ADR 202612120936)
 
 ## Open questions
 
