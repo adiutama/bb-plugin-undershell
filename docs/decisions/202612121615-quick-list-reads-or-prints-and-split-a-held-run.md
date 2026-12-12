@@ -1,6 +1,6 @@
 # Let the quick list hold commands that only read or print, and split a command that holds a run
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-12
 - Supersedes: none
 - Superseded by: none
