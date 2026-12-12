@@ -2,7 +2,7 @@
 
 - Status: implemented
 - Prefix: CMD
-- Decisions: 202612110819, 202612121654, 202612120650
+- Decisions: 202612110819, 202612121654, 202612120650, 202612121835
 
 A read-only audit log of the shell commands agents ran, across every thread of
 every project, so the user can see what ran, from which thread, where, and how
@@ -72,4 +72,4 @@ opens a drawer with the full command and its output, like Services.
 - **CMD-26** The drawer's top edge is a handle that sets its height: dragged, or ↑ and ↓ by 24 px while focused; a double-click resets it to 42% of the view. The height stays between 150 px and the view's height less 150 px, and is a local preference shared with Services (SVC-37), kept across reloads. (ADR 202612121654)
 - **CMD-27** When the user changes Where, Failed, Running, find or the thread chip and the selected row is no longer listed, the drawer closes and no row is selected; undoing the change does not reopen it. A row that leaves the list because it changed (a live row ending while Running is on) keeps its drawer until the user closes it or changes a filter. (ADR 202612110819)
 - **CMD-28** A command run through `bb undershell run` (CMD-22) whose recorded output starts with one of `run`'s own refusals (LIVE-1's no thread, LIVE-15's blocking hook, LIVE-17's sandboxed thread) shows "not started", muted, in the Exit cell, with an accessible name that says why, and Failed does not include it. Its drawer shows "not started" in place of the exit, and under the header "Undershell didn't start it: <reason>." (the thread isn't in Full Access, another hook blocked it, the call had no bb thread), with the output as recorded. (ADR 202612120650)
-- **CMD-29** The columns follow the table's width, as in Services (SVC-39): under 680 px Project is left out. Time, Command, Thread, Exit and `⋯` always show, and a header is cut with an ellipsis rather than drawn over another. While Project is left out, hovering the Thread cell and the drawer still show it (CMD-8) (approved by the user on 2026-12-13; proposed as ADR 202612121835, which amends ADR 202612121654). (ADR 202612121654)
+- **CMD-29** The columns follow the table's width, as in Services (SVC-39): under 680 px Project is left out. Time, Command, Thread, Exit and `⋯` always show, and a header is cut with an ellipsis rather than drawn over another. While Project is left out, hovering the Thread cell and the drawer still show it (CMD-8) (approved by the user on 2026-12-13). (ADR 202612121654) (ADR 202612121835)

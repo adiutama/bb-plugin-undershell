@@ -1,6 +1,6 @@
 # The Commands table narrows the way the Services table does
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-13
 - Supersedes: none
 - Superseded by: none
