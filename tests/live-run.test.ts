@@ -454,6 +454,19 @@ describe("live output: run checks the user's other guards", () => {
     },
   );
 
+  it.each(["threads.get", "environments.get"])(
+    "LIVE-15: when bb's %s never answers, the check does not block",
+    async (lookup) => {
+      const terminals = terminalsFor(["ok\n"], 0);
+      const server = await runServer(terminals, { guardCallTimeoutMs: 50 });
+      server.harness.sdk.stub(lookup, (() => new Promise(() => {})) as any);
+      const result = await server.runCli(["run", "--", "npm", "test"], ctx);
+      expect(result.exitCode).toBe(0);
+      expect(terminals.create).toHaveBeenCalledTimes(1);
+    },
+    2000,
+  );
+
   it("LIVE-15: a hook runs in a shell with the input on stdin, and one that runs too long is stopped", async () => {
     const input = JSON.stringify({ tool_input: { command: "npm test" } });
     const blocked = await runHookCommand(

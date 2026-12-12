@@ -278,7 +278,8 @@ Services page ──► a process's BB_TERMINAL_SESSION_ID ──► the same Li
 - **`run` re-checks the other guards on the thread's host** (LIVE-15, ADR
   202612121011): the server finds the host of the calling thread's
   environment and calls the host entry's `guards` there (`lib/host-call.ts`,
-  the same time-limited call Services scans with, 10 s). The host entry reads
+  the same time-limited call Services scans with). One 10 s limit covers the
+  whole check, bb's thread and environment lookups included. The host entry reads
   `~/.claude/settings.json` and `~/.codex/hooks.json` in its own home, opened
   without blocking and read only when regular files, within 2 s, and runs
   every other Bash hook at once, with the inner command as a Claude-shaped

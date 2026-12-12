@@ -103,7 +103,7 @@ async function readJson(path: string, read: SettingsReader): Promise<unknown> {
 }
 
 /** The work's result, or `fallback` once `ms` have passed without one. */
-async function withinTime<T>(work: Promise<T>, ms: number, fallback: T): Promise<T> {
+export async function withinTime<T>(work: Promise<T>, ms: number, fallback: T): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<T>((resolve) => {
     timer = setTimeout(() => resolve(fallback), ms);

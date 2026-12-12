@@ -2,7 +2,7 @@
 // environment (LIVE-15, ADR 202612121011), through the plugin's host entry, as
 // Services scans each host (ADR 202612111332). Whatever fails lets it run.
 import { callHost, type HostClient } from "./host-call";
-import { DISCOVERY_TIMEOUT_MS, GUARD_TIMEOUT_MS } from "./live-guards";
+import { DISCOVERY_TIMEOUT_MS, GUARD_TIMEOUT_MS, withinTime } from "./live-guards";
 
 /** How long `run` waits for a host's answer: finding the hooks, running them at once, and the call. */
 export const GUARD_CALL_TIMEOUT_MS = DISCOVERY_TIMEOUT_MS + GUARD_TIMEOUT_MS + 3000;
@@ -27,8 +27,9 @@ async function hostOfThread(sdk: GuardSdk, threadId: string): Promise<string | n
 
 /**
  * LIVE-15: why another of the user's Bash hooks, on the thread's host, denies
- * the command; null when none does, and when the host can't be asked or
- * doesn't answer in time, so the check never blocks on its own failure.
+ * the command; null when none does, and when bb or the host can't be asked or
+ * doesn't answer in time, so the check never blocks on its own failure. One
+ * time limit holds for the whole check: the lookups and the host's answer.
  */
 export async function threadGuardDenial(
   sdk: GuardSdk,
@@ -36,11 +37,13 @@ export async function threadGuardDenial(
   check: ThreadGuardCheck,
   timeoutMs = GUARD_CALL_TIMEOUT_MS,
 ): Promise<string | null> {
+  const deadline = Date.now() + timeoutMs;
   try {
-    const hostId = await hostOfThread(sdk, check.threadId);
+    const hostId = await withinTime(hostOfThread(sdk, check.threadId), timeoutMs, null);
     if (hostId === null) return null;
     const input = { command: check.command, cwd: check.cwd ?? null };
-    return (await callHost(client, hostId, "guards", input, timeoutMs)).denial;
+    const left = Math.max(deadline - Date.now(), 0);
+    return (await callHost(client, hostId, "guards", input, left)).denial;
   } catch {
     return null;
   }
