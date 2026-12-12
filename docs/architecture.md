@@ -307,7 +307,7 @@ Services page ──► a process's BB_TERMINAL_SESSION_ID ──► the same Li
 | --- | --- |
 | `lib/live-commands.ts` | The quick list (LIVE-4), the hook's decision and reason (LIVE-2, LIVE-3, LIVE-14, LIVE-16), the `run` command for a command and reading it back (LIVE-7), a terminal's title for a command. |
 | `lib/shell-words.ts` | Pure: reading and writing single shell words (CMD-5, LIVE-3, LIVE-7). |
-| `lib/live-run.ts` | `run`: the terminal, waiting, the rtk filter table and the 64 KB tail (LIVE-1, LIVE-2, LIVE-11). |
+| `lib/live-run.ts` | `run`: the terminal, pager and editor environment, waiting, the rtk filter table and the 64 KB tail (LIVE-1, LIVE-2, LIVE-11, LIVE-18). |
 | `lib/live-guards.ts` | On the host: `run`'s check of the user's other `PreToolUse` Bash hooks, and running one with a timeout (LIVE-15). |
 | `lib/live-guard-call.ts` | On the server: asking the host of the calling thread's environment for that check, failing open (LIVE-15). |
 | `lib/host-call.ts` | A call to one host's host entry with a time limit, shared by Services and `run`. |

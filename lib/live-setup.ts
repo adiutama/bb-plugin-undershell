@@ -150,7 +150,11 @@ async function setUpTarget(target: Target, options: SetupOptions): Promise<Outco
     };
   }
   await writeConfig(path, next, read.kind === "json" ? read.mode : 0o644);
-  return { line: `${label}: ${verbs.done}`, failed: false };
+  const trust =
+    !options.remove && target.agent === "Codex"
+      ? "\nIn Codex, review and trust the new hook with /hooks before it runs."
+      : "";
+  return { line: `${label}: ${verbs.done}${trust}`, failed: false };
 }
 
 /** LIVE-5: sets up each agent's file, one at a time; a file that fails does not stop the other. */

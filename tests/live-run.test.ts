@@ -120,7 +120,8 @@ describe("live output: run", () => {
     // Through /bin/sh, so a fish user's terminal still reads the command as agents wrote it.
     expect(args.start.mode).toBe("argv");
     expect(args.start.argv.slice(0, 2)).toEqual(["/bin/sh", "-c"]);
-    expect(args.start.argv.at(-1)).toBe("cd /Users/me/kai/apps/api || exit 1\nnpm test");
+    expect(args.start.argv.at(-1)).toMatch(/^cd \/Users\/me\/kai\/apps\/api \|\| exit 1\n/);
+    expect(args.start.argv.at(-1)).toMatch(/\nnpm test$/);
     expect(result.exitCode).toBe(3);
     expect(result.stdout).toBe("✓ one\n✗ two\n");
     expect(terminals.close).not.toHaveBeenCalled();
@@ -134,9 +135,9 @@ describe("live output: run", () => {
       cwd: "/Users/me/my repo",
     });
     const args = terminals.create.mock.calls[0]?.[0];
-    expect(args.start.argv.at(-1)).toBe(
-      "cd '/Users/me/my repo' || exit 1\nnpm test 2>&1 | tail -5",
-    );
+    const script: string = args.start.argv.at(-1);
+    expect(script.startsWith("cd '/Users/me/my repo' || exit 1\n")).toBe(true);
+    expect(script.endsWith("\nnpm test 2>&1 | tail -5")).toBe(true);
     expect(args.title).toBe("npm test 2>&1 | tail -5");
   });
 
@@ -151,6 +152,27 @@ describe("live output: run", () => {
     const ran = spawnSync("/bin/sh", ["-c", script], { encoding: "utf8" });
     expect(ran.stdout).toBe("");
     expect(ran.status).not.toBe(0);
+  });
+
+  it("LIVE-18: gives the command and its children non-interactive pagers and editors", async () => {
+    const terminals = terminalsFor([], 0);
+    const server = await runServer(terminals);
+    const command = "printenv PAGER; printenv GIT_PAGER; printenv GIT_EDITOR; printenv EDITOR";
+    await server.runCli(["run", "--", command], { ...ctx, cwd: home });
+    const args = terminals.create.mock.calls[0]?.[0];
+    const ran = spawnSync("/bin/sh", ["-c", args.start.argv.at(-1)], {
+      encoding: "utf8",
+      env: {
+        PATH: "/usr/bin:/bin",
+        PAGER: "less",
+        GIT_PAGER: "less",
+        GIT_EDITOR: "vim",
+        EDITOR: "vim",
+      },
+    });
+    expect(args.title).toBe(command);
+    expect(ran.status).toBe(0);
+    expect(ran.stdout).toBe("cat\ncat\ntrue\ntrue\n");
   });
 
   it("LIVE-1: without a thread, starts nothing, says to run the command directly, and exits 2", async () => {

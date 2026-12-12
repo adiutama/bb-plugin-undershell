@@ -75,7 +75,9 @@ describe("live output: setup", () => {
     expect(claude.hooks.PreToolUse[0]).toEqual(USER_CLAUDE.hooks.PreToolUse[0]);
     expect(codex.hooks.PreToolUse[0]).toEqual(USER_CODEX.hooks.PreToolUse[0]);
     expect(result.stdout).toContain("Claude Code");
-    expect(result.stdout).toContain("Codex");
+    expect(result.stdout).toContain(
+      "In Codex, review and trust the new hook with /hooks before it runs.",
+    );
   });
 
   it("LIVE-5: the hook does nothing outside bb and lets the command run when bb fails", () => {

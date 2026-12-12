@@ -244,8 +244,28 @@ const ZSH = ["/bin/zsh", "/usr/bin/zsh"].find(existsSync);
 /** Codex's wrapper as the whole command: a shell called with one single-quoted script. */
 const SINGLE_QUOTED_WRAPPER = /^\s*(?:\/[\w.+-]+)*\/?(?:ba|z)?sh -lc (?:'[^']*'|\\')+\s*$/;
 
+const SHELL_STATE_CASES = new Map<string, string[][] | null>([
+  ["cd ./app", [["cd", "./app"]]],
+  ["export MODE=test", [["export", "MODE=test"]]],
+  ["source './test env.sh'", [["source", "./test env.sh"]]],
+  [
+    "/bin/zsh -lc 'cd ./app && export MODE=test; source ./env.sh'",
+    [
+      ["cd", "./app"],
+      ["export", "MODE=test"],
+      ["source", "./env.sh"],
+    ],
+  ],
+  ["cd $HOME", null],
+  ["export MODE=`echo test`", null],
+  ["source ./test\\ env.sh", null],
+  ["source <(echo test)", null],
+  ["export MODE='test", null],
+  ["cd ./app && npm test", null],
+]);
+
 describe.each(["bash", "zsh"] as const)("live output: what %s runs after the hook", (shell) => {
-  it.skipIf(shell === "zsh" && !ZSH).each(ESCAPES)(
+  it.skipIf(shell === "zsh" && !ZSH).each([...ESCAPES, ...SHELL_STATE_CASES.keys()])(
     "LIVE-3, LIVE-4: for %j, the shell runs only quick programs, or the suggested run gets the command byte for byte",
     async (command) => {
       const server = await startServer(servicesWorld(), servicesMachine());
@@ -256,8 +276,13 @@ describe.each(["bash", "zsh"] as const)("live output: what %s runs after the hoo
         return result.stdout ? JSON.parse(result.stdout) : null;
       };
       const denial = await decide(command);
+      const expected = SHELL_STATE_CASES.get(command);
+      if (expected === null) expect(denial).not.toBeNull();
+      else if (expected !== undefined) expect(denial).toBeNull();
       if (denial === null) {
-        for (const words of programsIn(runIn(shell, command))) {
+        const ran = programsIn(runIn(shell, command));
+        if (expected !== undefined) expect(ran).toEqual(expected);
+        for (const words of ran) {
           expect(ranQuick(words), words.join(" ")).toBe(true);
         }
         return;
@@ -328,7 +353,7 @@ const WRAPPERS: readonly (readonly [string, "bash" | "zsh"])[] = [
 /** How a stubbed shell starts another one with its prelude, through `env` so the stub functions don't catch it. */
 const STUBBED = {
   bash: '/usr/bin/env /bin/bash -c "$PRELUDE$2"',
-  zsh: `/usr/bin/env ${ZSH} -f -c "$ZPRELUDE$2"`,
+  zsh: `/usr/bin/env ${ZSH} -f -c "$ZPRELUDE" zsh "$2"`,
 } as const;
 
 /**
@@ -349,14 +374,16 @@ const PRELUDE = [
 ].join("\n");
 
 const ZPRELUDE = [
+  "disable -r export",
   'command_not_found_handler() { "$RECORD" "$@"; }',
+  ...["cd", "export", "source"].map((name) => `function ${name} { "$RECORD" ${name} "$@"; }`),
   ...WRAPPERS.map(
     ([wrapper, runsIn]) =>
       `function ${wrapper} { if [[ $1 == -lc && $# == 2 ]]; then "$RECORD" '${SHELL_SCRIPT}' "$2"; ${STUBBED[runsIn]}; else "$RECORD" ${wrapper} "$@"; fi }`,
   ),
+  // Read the command after disabling the reserved word so `export` reaches its stub.
   // biome-ignore lint/suspicious/noTemplateCurlyInString: a zsh parameter expansion, not a template.
-  "disable ${(k)builtins}",
-  "",
+  "eval 'disable ${(k)builtins}\n'\"$1\"",
 ].join("\n");
 
 /** The stub programs and the recorder, written once: macOS checks each new executable the first time it runs. */
@@ -396,7 +423,7 @@ function runIn(shell: "bash" | "zsh", command: string): string[][] {
     const log = join(root, "ran.log");
     const [program, args] =
       shell === "zsh"
-        ? [ZSH ?? "zsh", ["-f", "-c", ZPRELUDE + command]]
+        ? [ZSH ?? "zsh", ["-f", "-c", ZPRELUDE, "zsh", command]]
         : ["/bin/bash", ["-c", PRELUDE + command]];
     const ran = spawnSync(program, args, {
       cwd: work,

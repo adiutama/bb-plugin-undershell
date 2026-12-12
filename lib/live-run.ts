@@ -112,13 +112,17 @@ const sleep = (ms: number, signal: AbortSignal | undefined) =>
 /** A terminal's exit code; a terminal that closed with none (closed by hand) counts as failed. */
 const EXIT_UNKNOWN = 1;
 
+/** LIVE-18: export these after the login shell initializes and before it runs the command. */
+const RUN_ENV = "export PAGER=cat GIT_PAGER=cat GIT_EDITOR=true EDITOR=true";
+
 /** LIVE-1, LIVE-2: waits for the terminal's command, reading its output; stops waiting, and leaves it running, on abort. */
 async function waitInTerminal(input: RunInput, deps: RunDeps) {
+  const script = inFolder(`${RUN_ENV}\n${input.command}`, input.cwd);
   const { id } = await deps.terminals.create({
     cols: 120,
     rows: 32,
     scope: { kind: "thread", threadId: input.threadId },
-    start: { mode: "argv", argv: posixShellArgv(inFolder(input.command, input.cwd)) },
+    start: { mode: "argv", argv: posixShellArgv(script) },
     title: terminalTitleFor(input.command),
   });
   const decode = chunkDecoder();
