@@ -178,9 +178,16 @@ describe("commands page", () => {
       "aria-pressed",
       "true",
     );
+    // The view shown is the switch's raised segment.
+    const switchButton = (name: RegExp) => screen.getByRole("button", { name });
+    expect(switchButton(/^Commands$/)).toHaveClass("bg-background");
+    expect(switchButton(/^Services/)).not.toHaveClass("bg-background");
     fireEvent.click(screen.getByRole("button", { name: /^Services/ }));
     expect(screen.queryByRole("region", { name: "Commands" })).toBeNull();
     expect(screen.getByRole("region", { name: "Services" })).toBeInTheDocument();
+    expect(switchButton(/^Services/)).toHaveAttribute("aria-pressed", "true");
+    expect(switchButton(/^Services/)).toHaveClass("bg-background");
+    expect(switchButton(/^Commands$/)).not.toHaveClass("bg-background");
     expect(localStorage.getItem(VIEW_STORAGE_KEY)).toBe("services");
     expect(first.slot.inspection.navigateCalls ?? []).toEqual([]);
     cleanup();
@@ -377,11 +384,22 @@ describe("commands page", () => {
     menu = await openMenu(where());
     fireEvent.click(within(menu).getByRole("menuitemradio", { name: "Everywhere" }));
     await advance(5);
-    fireEvent.click(screen.getByRole("button", { name: "Failed" }));
+    // Failed and Running are toggles: off, outlined; on, pressed, filled and checked.
+    const toggle = (name: string) => screen.getByRole("button", { name });
+    for (const name of ["Failed", "Running"]) {
+      expect(toggle(name)).toHaveAttribute("aria-pressed", "false");
+      expect(toggle(name)).toHaveClass("border");
+      expect(toggle(name).querySelector('[data-icon="Check"]')).toBeNull();
+    }
+    fireEvent.click(toggle("Failed"));
+    expect(toggle("Failed")).toHaveAttribute("aria-pressed", "true");
+    expect(toggle("Failed")).toHaveClass("bg-state-active");
+    expect(toggle("Failed").querySelector('[data-icon="Check"]')).not.toBeNull();
     expect(shownCommands()).toEqual(["pnpm test apps/api"]);
-    fireEvent.click(screen.getByRole("button", { name: "Failed" }));
-    fireEvent.click(screen.getByRole("button", { name: "Running" }));
-    expect(screen.getByRole("button", { name: "Running" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(toggle("Failed"));
+    expect(toggle("Failed")).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(toggle("Running"));
+    expect(toggle("Running")).toHaveAttribute("aria-pressed", "true");
     expect(shownCommands()).toEqual(["bun dev"]);
   });
 

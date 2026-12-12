@@ -127,7 +127,7 @@ page (Commands view shown)
 
 ```
 components/undershell-page.tsx ── view: lib/view-store.ts (localStorage, CMD-1)
-  ├─ ViewSwitch (headerContent): Commands · Services <n>
+  ├─ ViewSwitch (headerContent): (Commands|Services <n>), segmented
   └─ UndershellPage
        ├─ useServicesPolling ──► lib/services-store.ts ◄── ViewSwitch's count
        └─ CommandsView (components/commands-page.tsx)
