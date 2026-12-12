@@ -5,6 +5,7 @@
 import { spawn } from "node:child_process";
 import { readFile, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { HOOK_COMMAND } from "./live-setup";
 
 /** LIVE-15: how long one hook may take before it is stopped; it then does not block. */
 export const GUARD_TIMEOUT_MS = 5000;
@@ -40,8 +41,8 @@ const isObject = (value: unknown): value is Json =>
 
 const array = (value: unknown): readonly unknown[] => (Array.isArray(value) ? value : []);
 
-/** Undershell's own hook (LIVE-3), which `run` skips. */
-const isOwnHook = (command: string) => command.includes("bb undershell hook");
+/** Undershell's own hook (LIVE-3), exactly as `setup` installs it, which `run` skips. */
+const isOwnHook = (command: string) => command === HOOK_COMMAND;
 
 /** Matchers that match every tool. */
 const ANY_TOOL: ReadonlySet<string> = new Set(["", "*"]);

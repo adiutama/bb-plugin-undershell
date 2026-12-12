@@ -323,6 +323,22 @@ describe("live output: run checks the user's other guards", () => {
     expect(terminals.create.mock.calls[0]?.[0].title).toBe("npm test");
   });
 
+  it("LIVE-15: skips only the exact hook setup installs, not another that mentions it", async () => {
+    const lookalike = "sh my-guard.sh; bb undershell hook --input-stdin";
+    await hooksFile(join(home, ".claude", "settings.json"), [
+      bashHook(HOOK_COMMAND),
+      bashHook(lookalike),
+    ]);
+    const runHook = hookRunner({ [lookalike]: { exitCode: 2, stdout: "", stderr: "mine" } });
+    const terminals = terminalsFor(["ok\n"], 0);
+    const server = await runServer(terminals, { runHook });
+    const result = await server.runCli(["run", "--", "npm", "test"], ctx);
+    expect(runHook.mock.calls.map(([hook]) => hook.command)).toEqual([lookalike]);
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr).toContain("mine");
+    expect(terminals.create).not.toHaveBeenCalled();
+  });
+
   it("LIVE-15: a hook runs in a shell with the input on stdin, and one that runs too long is stopped", async () => {
     const input = JSON.stringify({ tool_input: { command: "npm test" } });
     const blocked = await runHookCommand(
