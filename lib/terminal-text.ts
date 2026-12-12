@@ -2,8 +2,11 @@
 // decoded as UTF-8, with the terminal's escape sequences dropped and lines
 // a carriage return rewrote (progress bars) as they last read.
 
-/** The characters after ESC that open a string sequence: OSC (`ESC ]`). */
-const STRING_OPENERS = String.raw`\]`;
+/**
+ * The characters after ESC that open a string sequence: OSC (`ESC ]`), DCS
+ * (`ESC P`), SOS (`ESC X`), PM (`ESC ^`) and APC (`ESC _`).
+ */
+const STRING_OPENERS = String.raw`\]PX^_`;
 
 /**
  * A string sequence, whole: it ends only at BEL, ST (`ESC \`), CAN or SUB,

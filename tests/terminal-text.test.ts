@@ -94,6 +94,29 @@ describe("live output: escapes the live view drops", () => {
     expect(terminalText(raw)).toBe("ABCDEFG");
   });
 
+  it("LIVE-20, LIVE-11: DCS, SOS, PM and APC strings end only at BEL, ST, CAN or SUB; without one, only their two characters are dropped", () => {
+    for (const opener of ["P", "X", "^", "_"]) {
+      const stray = `FAIL a.test\n\x1b${opener}\nAssertionError: x\n2 failed\n`;
+      const kept = "FAIL a.test\n\nAssertionError: x\n2 failed\n";
+      expect(terminalText(stray), opener).toBe(kept);
+      expect(read(stray), opener).toEqual([
+        [["FAIL a.test", {}]],
+        [],
+        [["AssertionError: x", {}]],
+        [["2 failed", {}]],
+        [],
+      ]);
+      for (const end of ["\x07", "\x1b\\", "\x18", "\x1a"]) {
+        const whole = `A\x1b${opener}body;1${end}B`;
+        expect(terminalText(whole), `${opener} ${JSON.stringify(end)}`).toBe("AB");
+        expect(read(whole), `${opener} ${JSON.stringify(end)}`).toEqual([[["AB", {}]]]);
+      }
+    }
+    // ESC ( B and ESC 7 are still dropped.
+    expect(terminalText("A\x1b(BB\x1b7C")).toBe("ABC");
+    expect(read("A\x1b(BB\x1b7C")).toEqual([[["ABC", {}]]]);
+  });
+
   it("LIVE-20: white is a background colour, though as a text colour it is the default", () => {
     expect(read("\x1b[47ma\x1b[0mb\x1b[107mc\x1b[0md\x1b[37;48;2;250;250;250me")).toEqual([
       [
