@@ -36,7 +36,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Icon } from "@/components/ui/icon";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
-import { usePulsePhase } from "@/hooks/useMotion";
+import { usePulse } from "@/hooks/useMotion";
 import { useNow } from "@/hooks/useNow";
 import { type TableKeyboard, useTableKeyboard } from "@/hooks/useTableKeyboard";
 import { useWidth } from "@/hooks/useWidth";
@@ -940,10 +940,9 @@ function OutputCell({
 
 /** SVC-39, LIVE-21: a live server's mark alone, pulsing in the shared phase as the pill's dot does. */
 function LiveMark() {
-  const dot = useRef<HTMLSpanElement>(null);
-  usePulsePhase(dot);
+  const dot = usePulse<HTMLSpanElement>();
   return (
-    <span ref={dot} data-live-dot="" className="us-pulse inline-block">
+    <span ref={dot.ref} style={dot.style} data-live-dot="" className="us-pulse inline-block">
       {OUTPUT_MARKS.live}
     </span>
   );

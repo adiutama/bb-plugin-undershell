@@ -1576,7 +1576,7 @@ describe("commands page: live output", () => {
       await advance(5);
       const dot = exitCell().querySelector("[data-live-dot]") as HTMLElement;
       expect(dot).toHaveClass("us-pulse");
-      expect(animations.at(-1)?.currentTime).toBe(Date.now() % PULSE_MS);
+      expect(animations.at(-1)?.currentTime).toBe(performance.now() % PULSE_MS);
       await advance(700);
       const show = (state: DocumentVisibilityState) =>
         act(() => {
@@ -1586,8 +1586,54 @@ describe("commands page: live output", () => {
       await show("hidden");
       expect(document.querySelector("main")).toHaveAttribute("data-motion-paused");
       await show("visible");
-      expect(animations.at(-1)?.currentTime).toBe(Date.now() % PULSE_MS);
+      expect(animations.at(-1)?.currentTime).toBe(performance.now() % PULSE_MS);
       expect(document.querySelector("main")).not.toHaveAttribute("data-motion-paused");
+    } finally {
+      delete (Element.prototype as Partial<Element>).getAnimations;
+    }
+  });
+
+  it("LIVE-21: a new dot starts in the page clock's phase on its first frame: its delay is set as it is drawn, and stays", async () => {
+    await mountPage(liveWorld(), liveFake().rpc);
+    await advance(5);
+    const dot = exitCell().querySelector("[data-live-dot]") as HTMLElement;
+    const delay = () => dot.style.animationDelay;
+    // Drawn within the last 5 ms: started that far into the shared cycle.
+    const drawnAt = -Number.parseFloat(delay());
+    expect(delay()).toMatch(/^-\d+ms$/);
+    expect((performance.now() - drawnAt) % PULSE_MS).toBeLessThanOrEqual(5);
+    const first = delay();
+    await advance(1300);
+    expect(exitCell().querySelector("[data-live-dot]")).toBe(dot);
+    expect(delay()).toBe(first);
+  });
+
+  it("LIVE-21: re-syncing a dot counts its delay, so it lands in the page clock's phase", async () => {
+    const animations: { currentTime: number | null }[] = [];
+    Element.prototype.getAnimations = function (this: Element) {
+      if (!this.matches("[data-live-dot]")) return [];
+      const delay = Number.parseFloat((this as HTMLElement).style.animationDelay) || 0;
+      const animation = {
+        currentTime: null as number | null,
+        effect: { getTiming: () => ({ delay }) },
+      };
+      animations.push(animation);
+      return [animation as unknown as Animation];
+    };
+    try {
+      await mountPage(liveWorld(), liveFake().rpc);
+      await advance(5);
+      const dot = exitCell().querySelector("[data-live-dot]") as HTMLElement;
+      await advance(700);
+      dot.dispatchEvent(
+        Object.assign(new Event("animationstart", { bubbles: true }), {
+          animationName: "us-pulse",
+        }),
+      );
+      // Active time = current time − delay: in the page clock's phase.
+      const delay = Number.parseFloat(dot.style.animationDelay);
+      const active = (animations.at(-1)?.currentTime ?? Number.NaN) - delay;
+      expect(active % PULSE_MS).toBe(performance.now() % PULSE_MS);
     } finally {
       delete (Element.prototype as Partial<Element>).getAnimations;
     }
@@ -1614,7 +1660,7 @@ describe("commands page: live output", () => {
         }),
       );
       expect(animations.length).toBeGreaterThan(before);
-      expect(animations.at(-1)?.currentTime).toBe(Date.now() % PULSE_MS);
+      expect(animations.at(-1)?.currentTime).toBe(performance.now() % PULSE_MS);
     } finally {
       delete (Element.prototype as Partial<Element>).getAnimations;
     }

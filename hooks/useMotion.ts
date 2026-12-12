@@ -1,7 +1,14 @@
 // LIVE-21: the state behind the views' motion; app.css draws it. Motion only
 // marks something running (the pulse) or something that just changed (a live
 // run ending, a row arriving).
-import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  type RefObject,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 /** LIVE-21: `--motion-pulse`, in ms. */
 export const PULSE_MS = 1600;
@@ -9,10 +16,28 @@ export const PULSE_MS = 1600;
 /** LIVE-21: `--motion-settle`, in ms: how long an end tint or a row's settle lasts. */
 export const SETTLE_MS = 1200;
 
-/** LIVE-21: every pulsing dot takes its phase from the page clock, so all beat together. */
+/**
+ * LIVE-21: the page clock every dot's phase is read from: the animation
+ * timeline's time, which is when a frame's animations start (performance.now()
+ * where there is none).
+ */
+export function pageClock(): number {
+  const time = document.timeline?.currentTime;
+  return typeof time === "number" ? time : performance.now();
+}
+
+const cycle = (ms: number) => ((ms % PULSE_MS) + PULSE_MS) % PULSE_MS;
+
+/**
+ * LIVE-21: puts a dot's pulse in the page clock's phase. An animation's
+ * active time is its current time less its delay, so the delay counts.
+ */
 export function syncPulse(element: Element): void {
-  const phase = Date.now() % PULSE_MS;
-  for (const animation of element.getAnimations?.() ?? []) animation.currentTime = phase;
+  const now = pageClock();
+  for (const animation of element.getAnimations?.() ?? []) {
+    const delay = Number(animation.effect?.getTiming().delay ?? 0) || 0;
+    animation.currentTime = cycle(now + delay);
+  }
 }
 
 /**
@@ -36,6 +61,24 @@ export function usePulsePhase(ref: RefObject<Element | null>): void {
       document.removeEventListener("visibilitychange", resync);
     };
   }, [ref]);
+}
+
+/**
+ * LIVE-21: a pulsing dot's ref and style. Its animation starts that far into
+ * the cycle the page clock is in as it is drawn, so its first frame is already
+ * in phase; the delay is fixed for the dot's life, since changing it would
+ * move the pulse. usePulsePhase then keeps it there.
+ */
+export function usePulse<T extends Element>(): {
+  ref: RefObject<T | null>;
+  style: CSSProperties;
+} {
+  const ref = useRef<T>(null);
+  const [style] = useState<CSSProperties>(() => ({
+    animationDelay: `-${Math.round(cycle(pageClock()))}ms`,
+  }));
+  usePulsePhase(ref);
+  return { ref, style };
 }
 
 export type EndTint = "ok" | "bad";
