@@ -134,6 +134,7 @@ components/undershell-page.tsx ── view: lib/view-store.ts (localStorage, CMD
             ├─ useCommandsSync: commands.sync every 1 s while shown and visible
             │    └─► lib/commands-store.ts (rows, threads, cursor, window)
             ├─ lib/commands-view.ts: order, Where, filters, find, labels (pure)
+            ├─ hooks/useVirtualRows.ts: the rows in view in the DOM, scroll anchor
             └─ drawer: commands.output once per command (again once it completes)
 ```
 
@@ -146,10 +147,18 @@ components/undershell-page.tsx ── view: lib/view-store.ts (localStorage, CMD
 - Rows carry no output. The drawer reads it with `commands.output` when it
   opens, and reads it again when the row's outcome changes, as when a running
   command completes.
+- The table holds tens of thousands of rows, so only the rows in view, eight
+  more past each edge, and the row that is the table's tab stop are in the
+  DOM; spacer rows of the right height stand in for the rest. Every row is
+  38 px, so a row's place is its index times that, and nothing is measured.
+  The tab stop stays in the DOM however far it scrolls, so Tab and Esc reach
+  it; moving to a row out of view scrolls it in below the sticky header and
+  focuses it once it renders (CMD-20).
 - New rows arrive above the ones shown. Before the browser paints, the view
-  puts the selected row, else the first row in view once scrolled, back where
-  it was on screen by moving the scroll position by as much (CMD-17); the
-  browser's own scroll anchoring is off there so the two don't add up.
+  keeps the selected row, else the first row in view once scrolled, where it
+  was on screen by moving the scroll position by one row per row that arrived
+  above it (CMD-17); the browser's own scroll anchoring is off there so the
+  two don't add up.
 - The thread cell and Open in thread are bb's own message link: the app SDK's
   `Markdown` renders `@thread:<id>#msg=<seq>` as a link that shows the thread's
   title and opens the thread at that message (CMD-6); the SDK has no other way
@@ -163,9 +172,10 @@ components/undershell-page.tsx ── view: lib/view-store.ts (localStorage, CMD
 | File | Role |
 | --- | --- |
 | `components/undershell-page.tsx` | The page and the title bar's switch (CMD-1, SVC-1). |
-| `components/commands-page.tsx` | The Commands view: sync cadence, toolbar, status line, table, `⋯` menu, drawer, scroll anchoring. |
+| `components/commands-page.tsx` | The Commands view: sync cadence, toolbar, status line, table, `⋯` menu, drawer. |
 | `components/copy.tsx` | Copy to the clipboard with a toast, and the drawers' copy button. |
 | `lib/view-store.ts` | The view last shown, a local preference. |
 | `lib/commands-store.ts` | The page's copy of the index, built from `commands.sync` answers. |
 | `lib/commands-view.ts` | Pure: row order (CMD-4), Where and filters (CMD-10, CMD-11), find (CMD-12), whether the narrowed scope is fully read and so which empty message shows (CMD-18, CMD-19), Exit labels (CMD-7), times and durations, the message mention (CMD-6), where bb cut the output (CMD-13). |
 | `hooks/useTableKeyboard.ts` | Rows by keyboard, shared by both views (CMD-20, SVC-34). |
+| `hooks/useVirtualRows.ts` | The Commands table's rows in view, in the DOM, and its scroll anchor (CMD-4, CMD-17, CMD-20). |

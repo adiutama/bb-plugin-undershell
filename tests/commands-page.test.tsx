@@ -589,11 +589,11 @@ describe("commands page", () => {
     expect(fake.rpc["commands.sync"].mock.calls.length).toBeGreaterThan(5);
     expect(links.rendered).toEqual([]);
 
-    fake.row(commandRow({ itemId: "c5", createdAt: NOW - MIN, command: "git status" }));
+    // Older than every row: it goes last, and no other row's place changes.
+    fake.row(commandRow({ itemId: "c5", createdAt: NOW - 50 * MIN, command: "git status" }));
     await advance(COMMANDS_SYNC_MS);
-    expect(shownCommands()[0]).toBe("git status");
-    // The new row, and the row that was the table's tab stop until now (CMD-20).
-    expect(links.rendered).toEqual(["@thread:thr_1#msg=9", "@thread:thr_3#msg=9"]);
+    expect(shownCommands().at(-1)).toBe("git status");
+    expect(links.rendered).toEqual(["@thread:thr_1#msg=9"]);
   });
 
   it("CMD-18: with nothing in range, no match, or only filters, the view says so, once every thread in scope is read", async () => {
@@ -712,6 +712,151 @@ async function mountRealCommands(
 }
 
 const recent = NOW - MIN;
+
+describe("commands page: 30,000 rows", () => {
+  const COUNT = 30_000;
+  const ROW = 38;
+  const VIEW = 600;
+
+  /** 30,000 rows over 50 threads, a minute apart, newest first: row i is `cmd-<i>`. */
+  function many(): FakeCommands {
+    const threads = Array.from({ length: 50 }, (_, t) =>
+      commandThread({ id: `thr_${t}`, title: `Thread number ${t}` }),
+    );
+    const fake = new FakeCommands(threads);
+    for (let i = 0; i < COUNT; i++) {
+      fake.row(
+        commandRow({
+          itemId: `c${i}`,
+          threadId: `thr_${i % 50}`,
+          createdAt: NOW - 1000 - i * 10_000,
+          command: `cmd-${i}`,
+        }),
+      );
+    }
+    return fake;
+  }
+
+  /** The scroller, laid out as a browser would: VIEW px tall, scrolled by `scrollTop`. */
+  function layOut() {
+    const scroller = table().parentElement as HTMLElement;
+    let top = 0;
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, get: () => VIEW });
+    Object.defineProperty(scroller, "scrollTop", {
+      configurable: true,
+      get: () => top,
+      set: (value: number) => {
+        top = Math.max(0, value);
+      },
+    });
+    const scrollTo = (value: number) => {
+      top = value;
+      fireEvent.scroll(scroller);
+    };
+    return { scroller, scrollTo, top: () => top };
+  }
+
+  const domRows = () => Array.from(table().querySelectorAll<HTMLElement>("tbody [data-row-key]"));
+  /** The heights the gaps stand in for, in px. */
+  const gapHeight = () =>
+    Array.from(table().querySelectorAll<HTMLElement>("tbody [data-gap] td")).reduce(
+      (sum, cell) => sum + Number.parseFloat(cell.style.height),
+      0,
+    );
+
+  it("CMD-4: only the rows in view and a few more are in the DOM, under a sticky header, with Load older at the end; scrolling renders the rows scrolled to", async () => {
+    const fake = many();
+    fake.earliest = NOW - 30 * DAY;
+    await mountCommands(fake);
+    const { scrollTo } = layOut();
+    scrollTo(0);
+    expect(table()).toHaveAttribute("aria-rowcount", String(COUNT + 1));
+    expect(domRows().length).toBeLessThan(60);
+    expect(domRows().length + gapHeight() / ROW).toBe(COUNT);
+    expect(shownCommands()[0]).toBe("cmd-0");
+    expect(table().querySelector("thead")).toHaveClass("sticky", "top-0");
+    // Every row is one height, the cells' own.
+    expect(domRows()[0]?.querySelector("td")).toHaveClass(`h-[${ROW}px]`);
+    expect(table().querySelector("tbody tr:last-child")).toHaveAttribute("data-load-older");
+    scrollTo(15_000 * ROW);
+    expect(shownCommands()).toContain("cmd-15000");
+    expect(shownCommands()).toContain(`cmd-${15_000 + Math.floor(VIEW / ROW)}`);
+    expect(row("c15000", "thr_0")).toHaveAttribute("aria-rowindex", "15002");
+    expect(domRows().length).toBeLessThan(60);
+    expect(domRows().length + gapHeight() / ROW).toBe(COUNT);
+    scrollTo((COUNT - 5) * ROW);
+    expect(shownCommands().at(-1)).toBe(`cmd-${COUNT - 1}`);
+  });
+
+  it("CMD-17: a new row keeps the scroll on the rows in view, and the selected row in place", async () => {
+    const fake = many();
+    await mountCommands(fake);
+    const { scrollTo, top } = layOut();
+    scrollTo(10_000 * ROW);
+    const before = shownCommands();
+    fake.row(commandRow({ itemId: "n1", threadId: "thr_0", createdAt: NOW, command: "new-1" }));
+    await advance(COMMANDS_SYNC_MS);
+    expect(top()).toBe(10_001 * ROW);
+    // The same rows in view; the first is the table's tab stop, kept in the DOM (CMD-20).
+    expect(shownCommands().slice(1)).toEqual(before.slice(1));
+    expect(shownCommands()[0]).toBe("new-1");
+    // At the top with a row selected, the selected row keeps its place.
+    scrollTo(0);
+    fireEvent.click(row("c3", "thr_3"));
+    fake.row(commandRow({ itemId: "n2", threadId: "thr_0", createdAt: NOW + 1, command: "new-2" }));
+    await advance(COMMANDS_SYNC_MS);
+    expect(top()).toBe(ROW);
+    expect(row("c3", "thr_3")).toHaveAttribute("data-selected");
+  });
+
+  it("CMD-20: ↓ from the last row in view scrolls the next into view and focuses it; the focused row stays reachable once scrolled away; Esc returns focus to the drawer's row", async () => {
+    await mountCommands(many());
+    const { scrollTo, top } = layOut();
+    scrollTo(0);
+    const visibleRows = Math.floor(VIEW / ROW);
+    domRows()[0]?.focus();
+    for (let i = 0; i < visibleRows + 2; i++) {
+      fireEvent.keyDown(document.activeElement as HTMLElement, { key: "ArrowDown" });
+    }
+    const focused = document.activeElement as HTMLElement;
+    expect(focused.dataset.rowKey).toBe(`thr_${(visibleRows + 2) % 50}/c${visibleRows + 2}`);
+    // The row sits at the bottom of the view.
+    expect(top()).toBe((visibleRows + 3) * ROW - VIEW);
+    fireEvent.keyDown(focused, { key: "Enter" });
+    await advance(5);
+    expect(drawer().querySelector("[data-command]")).toHaveTextContent(`cmd-${visibleRows + 2}`);
+    // Scrolled far away, the focused row stays in the DOM as the table's tab stop.
+    scrollTo(20_000 * ROW);
+    expect(focused.isConnected).toBe(true);
+    expect(focused.tabIndex).toBe(0);
+    expect(document.activeElement).toBe(focused);
+    within(drawer()).getByRole("button", { name: "Close output" }).focus();
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Escape" });
+    expect(screen.queryByRole("region", { name: "Output" })).toBeNull();
+    expect(document.activeElement).toBe(focused);
+    expect(top()).toBe((visibleRows + 2) * ROW);
+    // ↑ from there moves through rows that were not in the DOM a moment ago.
+    scrollTo(20_000 * ROW);
+    fireEvent.keyDown(focused, { key: "ArrowUp" });
+    expect((document.activeElement as HTMLElement).dataset.rowKey).toBe(
+      `thr_${(visibleRows + 1) % 50}/c${visibleRows + 1}`,
+    );
+    expect(top()).toBe((visibleRows + 1) * ROW);
+  });
+
+  it("CMD-18, CMD-19: the status line and the no-match message show as with a few rows", async () => {
+    const fake = many();
+    fake.progress = { total: 80, read: 50, failed: [], reading: true };
+    await mountCommands(fake);
+    layOut().scrollTo(0);
+    expect(statusLine()).toHaveTextContent(/^Checking more threads… \(50\/80\)$/);
+    fireEvent.change(find(), { target: { value: "no-such-command" } });
+    expect(screen.queryByRole("table", { name: "Commands" })).toBeNull();
+    expect(screen.getByText("No command matches “no-such-command”.")).toBeInTheDocument();
+    fireEvent.change(find(), { target: { value: "cmd-29999" } });
+    expect(shownCommands()).toEqual(["cmd-29999"]);
+  });
+});
 
 describe("commands page: sync regressions", () => {
   it("CMD-17: the visible page reads 13 changed threads within two seconds of an idle sync", async () => {
