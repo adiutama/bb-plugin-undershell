@@ -2,7 +2,7 @@ import { lstat, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { HOOK_COMMAND } from "../lib/live-setup";
+import { HOOK_COMMAND, HOOK_TIMEOUT_SECONDS } from "../lib/live-setup";
 import {
   disposeServers,
   servicesMachine,
@@ -82,6 +82,17 @@ describe("live output: setup", () => {
     expect(HOOK_COMMAND).toBe(
       '[ -z "$BB_THREAD_ID" ] || bb undershell hook --input-stdin 2>/dev/null || true',
     );
+  });
+
+  it("LIVE-5: gives the hook a short timeout, so a hung bb lets the command run", async () => {
+    await setup();
+    const hookOf = (config: any) =>
+      config.hooks.PreToolUse.flatMap((group: any) => group.hooks).find(
+        (hook: any) => hook.command === HOOK_COMMAND,
+      );
+    expect(hookOf(await readJson(CLAUDE())).timeout).toBe(HOOK_TIMEOUT_SECONDS);
+    expect(hookOf(await readJson(CODEX())).timeout).toBe(HOOK_TIMEOUT_SECONDS);
+    expect(HOOK_TIMEOUT_SECONDS).toBeLessThanOrEqual(10);
   });
 
   it("LIVE-5: creates the files when they are missing", async () => {

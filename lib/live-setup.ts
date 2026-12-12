@@ -12,6 +12,13 @@ import { dirname, join } from "node:path";
 export const HOOK_COMMAND =
   '[ -z "$BB_THREAD_ID" ] || bb undershell hook --input-stdin 2>/dev/null || true';
 
+/**
+ * How long either agent waits for the hook, in seconds (Claude Code's and
+ * Codex's `timeout`). A hook that runs out of time does not block the command,
+ * so a hung bb CLI costs one Bash call this long instead of stalling it.
+ */
+export const HOOK_TIMEOUT_SECONDS = 10;
+
 /** Where each agent keeps its user hooks, and how it matches the Bash tool. */
 const TARGETS = [
   { agent: "Claude Code", file: ".claude/settings.json", matcher: "Bash" },
@@ -32,7 +39,7 @@ const hasOurs = (group: unknown) => isObject(group) && array(group.hooks).some(i
 
 const groupFor = (target: Target) => ({
   matcher: target.matcher,
-  hooks: [{ type: "command", command: HOOK_COMMAND }],
+  hooks: [{ type: "command", command: HOOK_COMMAND, timeout: HOOK_TIMEOUT_SECONDS }],
 });
 
 /** The settings with `PreToolUse` as given; an empty list and an empty `hooks` are left out. */
