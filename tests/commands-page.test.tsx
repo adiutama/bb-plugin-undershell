@@ -1499,10 +1499,10 @@ describe("commands page: live output", () => {
     expect(output).toHaveTextContent("✓ a.test.ts✗ b.test.ts");
     const green = output.querySelector('[data-fg="green"]') as HTMLElement;
     expect(green).toHaveTextContent("✓");
-    expect(green.className).toContain("var(--success)");
+    expect(green.className).toContain("var(--success,");
     const red = output.querySelector('[data-fg="red"]') as HTMLElement;
     expect(red).toHaveTextContent("✗ b.test.ts");
-    expect(red).toHaveClass("text-[var(--destructive-text)]", "font-bold");
+    expect(red).toHaveClass("text-[var(--destructive-text,#d85e5e)]", "font-bold");
     expect(output.textContent).not.toContain("[K");
     expect(output).toHaveClass("whitespace-pre-wrap");
     fireEvent.click(within(drawer()).getByRole("button", { name: "Wrap lines" }));
@@ -1550,6 +1550,33 @@ describe("commands page: live output", () => {
       await show("visible");
       expect(animations.at(-1)?.currentTime).toBe(Date.now() % PULSE_MS);
       expect(document.querySelector("main")).not.toHaveAttribute("data-motion-paused");
+    } finally {
+      delete (Element.prototype as Partial<Element>).getAnimations;
+    }
+  });
+
+  it("LIVE-21: a dot whose pulse restarts, moved with its row or drawn again, joins the page clock's phase", async () => {
+    const animations: { currentTime: number | null }[] = [];
+    Element.prototype.getAnimations = function (this: Element) {
+      if (!this.matches("[data-live-dot]")) return [];
+      const animation = { currentTime: null as number | null };
+      animations.push(animation);
+      return [animation as unknown as Animation];
+    };
+    try {
+      await mountPage(liveWorld(), liveFake().rpc);
+      await advance(5);
+      const dot = exitCell().querySelector("[data-live-dot]") as HTMLElement;
+      await advance(530);
+      // The browser restarts a CSS animation when its element moves in the DOM.
+      const before = animations.length;
+      dot.dispatchEvent(
+        Object.assign(new Event("animationstart", { bubbles: true }), {
+          animationName: "us-pulse",
+        }),
+      );
+      expect(animations.length).toBeGreaterThan(before);
+      expect(animations.at(-1)?.currentTime).toBe(Date.now() % PULSE_MS);
     } finally {
       delete (Element.prototype as Partial<Element>).getAnimations;
     }

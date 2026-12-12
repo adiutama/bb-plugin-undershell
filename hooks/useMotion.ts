@@ -15,17 +15,26 @@ export function syncPulse(element: Element): void {
   for (const animation of element.getAnimations?.() ?? []) animation.currentTime = phase;
 }
 
-/** LIVE-21: keeps a dot's pulse in the shared phase: when it appears and when the page shows again. */
+/**
+ * LIVE-21: keeps a dot's pulse in the shared phase: when it appears, whenever
+ * its animation starts again (a browser restarts it when the element moves in
+ * the DOM, as rows reorder), and when the page shows again.
+ */
 export function usePulsePhase(ref: RefObject<Element | null>): void {
   useLayoutEffect(() => {
     const element = ref.current;
     if (!element) return;
     syncPulse(element);
+    const restarted = () => syncPulse(element);
     const resync = () => {
       if (document.visibilityState !== "hidden") syncPulse(element);
     };
+    element.addEventListener("animationstart", restarted);
     document.addEventListener("visibilitychange", resync);
-    return () => document.removeEventListener("visibilitychange", resync);
+    return () => {
+      element.removeEventListener("animationstart", restarted);
+      document.removeEventListener("visibilitychange", resync);
+    };
   }, [ref]);
 }
 
