@@ -333,6 +333,19 @@ describe("live output: run", () => {
     );
     expect(terminalText("\x1b]0;title\x07ok\x1b[?25h\n")).toBe("ok\n");
   });
+
+  it("LIVE-11: an OSC string ends only at BEL, ST, CAN or SUB, and a stray ESC ] drops just itself", () => {
+    // Terminated: the whole string goes, whichever terminator ends it.
+    expect(terminalText("\x1b]0;title\x07ok\n")).toBe("ok\n");
+    expect(terminalText("\x1b]0;title\x1b\\ok\n")).toBe("ok\n");
+    expect(terminalText("a\x1b]0;x\x18b\n")).toBe("ab\n");
+    expect(terminalText("a\x1b]0;x\x1ab\n")).toBe("ab\n");
+    // No terminator: only the two characters go, so the failure summary after them stays.
+    expect(terminalText("FAIL a.test\n\x1b]\nAssertionError: x\n2 failed\n")).toBe(
+      "FAIL a.test\n\nAssertionError: x\n2 failed\n",
+    );
+    expect(terminalText("before\x1b]0;t\x1b[31mafter\n")).toBe("before0;tafter\n");
+  });
 });
 
 /** Writes a settings file with these PreToolUse groups. */

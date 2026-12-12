@@ -2,8 +2,18 @@
 // decoded as UTF-8, with the terminal's escape sequences dropped and lines
 // a carriage return rewrote (progress bars) as they last read.
 
-/** CSI and OSC sequences, and other two-character escapes. */
-const ESCAPES = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b[@-Z\\-_]/g;
+/** The characters after ESC that open a string sequence: OSC (`ESC ]`). */
+const STRING_OPENERS = String.raw`\]`;
+
+/**
+ * A string sequence, whole: it ends only at BEL, ST (`ESC \`), CAN or SUB,
+ * and must have one. Without one it doesn't match, so only its two-character
+ * opener is dropped and the text after it is kept.
+ */
+const STRING = String.raw`\x1b[${STRING_OPENERS}][^\x07\x1b\x18\x1a]*(?:\x07|\x1b\\|[\x18\x1a])`;
+
+/** CSI sequences, string sequences, and other two-character escapes. */
+const ESCAPES = new RegExp(String.raw`\x1b\[[0-?]*[ -/]*[@-~]|${STRING}|\x1b[@-Z\\-_]`, "g");
 
 /** Control characters other than a tab and a line break, once escapes are gone. */
 const CONTROLS = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
