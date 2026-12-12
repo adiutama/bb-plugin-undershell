@@ -26,6 +26,7 @@ import {
   commandOutcome,
   foldEvents,
   isHookDenial,
+  isRecordedDenial,
   isRedirectedAttempt,
   isRouted,
   NO_TURNS,
@@ -504,7 +505,11 @@ export class Commands {
       routed: isRouted(row.command),
       redirected:
         isHookDenial(record) &&
-        isRedirectedAttempt(row.command, this.nextInTurn(row)?.command ?? null),
+        isRedirectedAttempt(
+          row.command,
+          this.nextInTurn(row)?.command ?? null,
+          isRecordedDenial(record),
+        ),
     };
   }
 

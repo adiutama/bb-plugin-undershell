@@ -296,7 +296,7 @@ const letsRun = (command: string): boolean => isQuick(command);
  * command whole, a double-quoted wrapper too, so `run` gets byte for byte
  * what the agent's shell would have run, with nothing decoded.
  */
-const commandToRun = (command: string): string =>
+export const commandToRun = (command: string): string =>
   singleQuotedShellScript(command.trim()) ?? command;
 
 /** LIVE-14: reads the calling thread's `executionOptions.permissionMode`; null when bb has none. */

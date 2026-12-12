@@ -79,7 +79,7 @@ describe("live output: Commands", () => {
     // zsh expands a word that starts with `=`, so the CLI got other words.
     expect(routedCommand("bb undershell run -- npm test =ls")).toBeNull();
     expect(routedCommand("bb undershell run -- 'npm test =ls'")).toBe("npm test =ls");
-    expect(isRedirectedAttempt("npm test", "bb undershell run -- npm\ntest")).toBe(false);
+    expect(isRedirectedAttempt("npm test", "bb undershell run -- npm\ntest", true)).toBe(false);
     expect(unwrapCommand("bb undershell run -- npm test | cat")).toBe(
       "bb undershell run -- npm test | cat",
     );
@@ -115,23 +115,41 @@ describe("live output: Commands", () => {
   });
 
   it("LIVE-13: a denied command is the redirected attempt only when the next command in its turn runs it through run", () => {
-    expect(isRedirectedAttempt("npm test", "bb undershell run -- npm test")).toBe(true);
-    expect(isRedirectedAttempt("npm test | tail", "bb undershell run -- 'npm test | tail'")).toBe(
-      true,
-    );
-    expect(isRedirectedAttempt("npm test", "bb undershell run -- npm run build")).toBe(false);
-    expect(isRedirectedAttempt("npm test", "npm test")).toBe(false);
-    expect(isRedirectedAttempt("npm test | cat", "bb undershell run -- npm test | cat")).toBe(
-      false,
-    );
-    expect(isRedirectedAttempt("npm test", 'bb undershell run -- "npm test"')).toBe(true);
-    expect(isRedirectedAttempt("npm test", null)).toBe(false);
+    for (const recorded of [true, false]) {
+      expect(isRedirectedAttempt("npm test", "bb undershell run -- npm test", recorded)).toBe(true);
+      expect(
+        isRedirectedAttempt("npm test | tail", "bb undershell run -- 'npm test | tail'", recorded),
+      ).toBe(true);
+      expect(isRedirectedAttempt("npm test", "bb undershell run -- npm run build", recorded)).toBe(
+        false,
+      );
+      expect(isRedirectedAttempt("npm test", "npm test", recorded)).toBe(false);
+      expect(
+        isRedirectedAttempt("npm test | cat", "bb undershell run -- npm test | cat", recorded),
+      ).toBe(false);
+      expect(isRedirectedAttempt("npm test", 'bb undershell run -- "npm test"', recorded)).toBe(
+        true,
+      );
+      expect(isRedirectedAttempt("npm test", null, recorded)).toBe(false);
+    }
     // A double-quoted wrapper is given to run whole; older rows ran its script.
     const wrapped = 'bash -lc "npm test"';
-    expect(isRedirectedAttempt(wrapped, runCommandFor(wrapped))).toBe(true);
-    expect(isRedirectedAttempt(wrapped, "bb undershell run -- npm test")).toBe(true);
-    expect(isRedirectedAttempt("bash -lc 'npm test'", runCommandFor("npm test"))).toBe(true);
-    expect(isRedirectedAttempt(wrapped, "bb undershell run -- npm run build")).toBe(false);
+    expect(isRedirectedAttempt(wrapped, runCommandFor(wrapped), true)).toBe(true);
+    expect(isRedirectedAttempt(wrapped, "bb undershell run -- npm test", true)).toBe(true);
+    expect(isRedirectedAttempt("bash -lc 'npm test'", runCommandFor("npm test"), true)).toBe(true);
+    expect(isRedirectedAttempt(wrapped, "bb undershell run -- npm run build", true)).toBe(false);
+  });
+
+  it("LIVE-13: an attempt known only by its deny reason is redirected only by the exact run that reason gave", () => {
+    // Its script can expand differently from the wrapper ($HOME here), so it is not the same command.
+    const wrapped = 'bash -lc "echo $HOME; npm test"';
+    expect(isRedirectedAttempt(wrapped, runCommandFor(wrapped), false)).toBe(true);
+    expect(isRedirectedAttempt(wrapped, runCommandFor("echo $HOME; npm test"), false)).toBe(false);
+    // A single-quoted wrapper's reason gives its script, as written.
+    expect(isRedirectedAttempt("bash -lc 'npm test'", runCommandFor("npm test"), false)).toBe(true);
+    expect(
+      isRedirectedAttempt("bash -lc 'npm test'", runCommandFor("bash -lc 'npm test'"), false),
+    ).toBe(false);
   });
 
   it("LIVE-13: an output is the hook's deny reason only when it gives that command's run, on its first line", async () => {
@@ -242,6 +260,29 @@ describe("live output: Commands", () => {
     });
     // Another command's reason is not this command's denial.
     expect(view.row("other-reason").redirected).toBe(false);
+  });
+
+  it("LIVE-13, CMD-23: an exit-1 attempt with a double-quoted wrapper is hidden by the exact suggested run, not by a run of its script", async () => {
+    const wrapped = 'bash -lc "echo $HOME; npm test"';
+    const w = commandsWorld();
+    w.events = {
+      thr_1: [
+        ...turn(1, T),
+        ...(await hookError(4, "script-run", wrapped)),
+        ...ran(6, T, { id: "script", command: runCommandFor("echo $HOME; npm test"), exitCode: 0 }),
+        ...turn(8, T),
+        ...(await hookError(11, "exact-run", wrapped)),
+        ...ran(13, T, { id: "exact", command: runCommandFor(wrapped), exitCode: 0 }),
+      ],
+    };
+    const { page } = await startCommands(w);
+    const view = page();
+    await view.settle();
+    expect(view.row("script-run")).toMatchObject({
+      redirected: false,
+      outcome: { kind: "exit", code: 1 },
+    });
+    expect(view.row("exact-run").redirected).toBe(true);
   });
 
   it("LIVE-13, CMD-23: an attempt read before its run is hidden once the run is read", async () => {

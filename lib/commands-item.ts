@@ -2,7 +2,7 @@
 // commands (CMD-2), how a command reads (CMD-5), how it ended (CMD-7), where it
 // ran (CMD-9), how long it took (CMD-13) and which message ran it (CMD-6).
 // Pure: events in, plain values out. lib/commands.ts reads and stores them.
-import { isDenyReason, routedCommand } from "./live-commands";
+import { commandToRun, isDenyReason, routedCommand } from "./live-commands";
 import { unwrapShell } from "./shell-words";
 
 /**
@@ -459,25 +459,42 @@ export function isRouted(command: string): boolean {
   return routedCommand(unwrapShell(command)) !== null;
 }
 
+/** LIVE-13: bb recorded the command as denied, as it does for Codex. */
+export const isRecordedDenial = (record: CommandRecord): boolean =>
+  record.approvalStatus === "denied";
+
 /**
  * LIVE-13: the hook denied the command: bb recorded it as denied, or it exited
  * 1 with the hook's deny reason as its output, as Claude Code records a deny.
  */
 export function isHookDenial(record: CommandRecord): boolean {
-  if (record.approvalStatus === "denied") return true;
+  if (isRecordedDenial(record)) return true;
   return record.exitCode === 1 && record.denyReason;
 }
 
 /**
+ * LIVE-13: what a run of the denied attempt may give `run`. One bb recorded
+ * as denied (`recorded`): the attempt as written (the hook gives a
+ * double-quoted `<shell> -lc` wrapper whole) or out of its wrapper. One known
+ * only by the deny reason it printed: exactly what that reason gave, since a
+ * wrapper's decoded script can expand differently.
+ */
+const runsOf = (denied: string, recorded: boolean): readonly string[] =>
+  recorded ? [denied, unwrapShell(denied)] : [commandToRun(denied)];
+
+/**
  * LIVE-13: a command the hook denied is the attempt it redirected when the
  * thread's next command in its turn (`next`, as recorded) runs it through
- * `bb undershell run`: as written (the hook gives a double-quoted
- * `<shell> -lc` wrapper whole), or out of its wrapper.
+ * `bb undershell run` (`runsOf`).
  */
-export function isRedirectedAttempt(denied: string, next: string | null): boolean {
+export function isRedirectedAttempt(
+  denied: string,
+  next: string | null,
+  recorded: boolean,
+): boolean {
   if (next === null) return false;
   const routed = routedCommand(unwrapShell(next));
-  return routed !== null && [denied, unwrapShell(denied)].includes(routed);
+  return routed !== null && runsOf(denied, recorded).includes(routed);
 }
 
 /** CMD-9: the command's `cwd`, else its environment's path; null when neither is known. */
