@@ -103,7 +103,12 @@ processes are never listed or stopped.
   point at it for the full command line), the thread that started it (a link
   to the thread; for a process no thread started, its environment's name),
   its project, the machine it runs on (when more than one has environments),
-  and how long it has been up. Point at the thread to see
+  where its output can be read (**live** for a bb terminal Undershell
+  streams, **log** for a log file, point at it for the path, or
+  **unreadable**, point at it for why), and how long it has been up. When the
+  table is narrow (say with bb's terminal panel open), Machine and then
+  Project are left out and Output shows only its mark; point at the thread
+  for what's missing. Point at the thread to see
   `project › environment`. **Find** narrows the rows by port, command line,
   PID, service or set name, thread, project or environment.
 - Servers labelled with an *agent service record* (see below) are named by
