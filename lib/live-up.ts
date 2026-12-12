@@ -3,7 +3,7 @@
 // agent service record (ADR 202610180513), unless one with that name already
 // runs in the environment.
 import type { EnvironmentServices } from "./services-cli";
-import { posixShellArgv, shellWord } from "./shell-words";
+import { inFolder, posixShellArgv, shellWord } from "./shell-words";
 
 /** The record's service names (SVC-26): what `--name` may be. */
 export const SERVICE_NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
@@ -51,7 +51,7 @@ export function upCommand(input: UpInput): string {
   return [
     `(umask 077 && mkdir -p ${folder} && printf '%s\\n' ${shellWord(recordFor(input.name))} > ${folder}/.services.json.tmp && mv -f ${folder}/.services.json.tmp ${record})`,
     `export AGENT_SERVICE_RECORD=${record} AGENT_SERVICE_NAME=${input.name}`,
-    input.cwd ? `cd ${shellWord(input.cwd)} && ${input.command}` : input.command,
+    inFolder(input.command, input.cwd),
   ].join("; ");
 }
 

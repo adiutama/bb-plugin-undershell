@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AGENT_OUTPUT_MAX_BYTES, rtkFilterFor } from "../lib/live-run";
 import { terminalText } from "../lib/terminal-text";
@@ -71,7 +72,7 @@ describe("live output: run", () => {
     // Through /bin/sh, so a fish user's terminal still reads the command as agents wrote it.
     expect(args.start.mode).toBe("argv");
     expect(args.start.argv.slice(0, 2)).toEqual(["/bin/sh", "-c"]);
-    expect(args.start.argv.at(-1)).toBe("cd /Users/me/kai/apps/api && npm test");
+    expect(args.start.argv.at(-1)).toBe("cd /Users/me/kai/apps/api || exit 1\nnpm test");
     expect(result.exitCode).toBe(3);
     expect(result.stdout).toBe("✓ one\n✗ two\n");
     expect(terminals.close).not.toHaveBeenCalled();
@@ -85,8 +86,23 @@ describe("live output: run", () => {
       cwd: "/Users/me/my repo",
     });
     const args = terminals.create.mock.calls[0]?.[0];
-    expect(args.start.argv.at(-1)).toBe("cd '/Users/me/my repo' && npm test 2>&1 | tail -5");
+    expect(args.start.argv.at(-1)).toBe(
+      "cd '/Users/me/my repo' || exit 1\nnpm test 2>&1 | tail -5",
+    );
     expect(args.title).toBe("npm test 2>&1 | tail -5");
+  });
+
+  it("LIVE-1: a command whose folder is gone runs none of its parts", async () => {
+    const terminals = terminalsFor(["ok\n"], 0);
+    const server = await runServer(terminals);
+    await server.runCli(["run", "--", "printf first; printf second"], {
+      threadId: "thr_map",
+      cwd: "/nonexistent/undershell",
+    });
+    const script: string = terminals.create.mock.calls[0]?.[0].start.argv.at(-1);
+    const ran = spawnSync("/bin/sh", ["-c", script], { encoding: "utf8" });
+    expect(ran.stdout).toBe("");
+    expect(ran.status).not.toBe(0);
   });
 
   it("LIVE-1: without a thread, runs the command in its own shell, with the same result", async () => {

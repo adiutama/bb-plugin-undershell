@@ -3,7 +3,7 @@
 // it, and gives the agent its output made compact, and its exit code.
 import { spawn } from "node:child_process";
 import { terminalTitleFor } from "./live-commands";
-import { posixShellArgv, shellWord } from "./shell-words";
+import { inFolder, posixShellArgv } from "./shell-words";
 import { chunkDecoder, terminalText } from "./terminal-text";
 
 /** LIVE-11: the most of the output the agent gets without an rtk filter. */
@@ -116,10 +116,6 @@ const sleep = (ms: number, signal: AbortSignal | undefined) =>
       resolve();
     });
   });
-
-/** The command as the terminal's shell runs it: in the caller's folder, which the terminal does not start in. */
-const inFolder = (command: string, cwd: string | undefined) =>
-  cwd ? `cd ${shellWord(cwd)} && ${command}` : command;
 
 /** A terminal's exit code; a terminal that closed with none (closed by hand) counts as failed. */
 const EXIT_UNKNOWN = 1;

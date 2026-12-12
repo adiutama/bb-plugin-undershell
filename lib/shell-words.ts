@@ -67,6 +67,15 @@ export function cliArgument(argument: string): string | null {
 }
 
 /**
+ * LIVE-1, LIVE-6: the command as a terminal's shell runs it, in the caller's
+ * folder, which the terminal does not start in. When that folder is gone,
+ * none of the command's parts runs.
+ */
+export function inFolder(command: string, cwd: string | undefined): string {
+  return cwd ? `cd ${shellWord(cwd)} || exit 1\n${command}` : command;
+}
+
+/**
  * A terminal's argv that runs `script` the way agents' shells do: in the
  * user's shell when it is bash or zsh, else bash, as a login shell. A bb
  * terminal's `command` start runs in the user's own shell, which may not read

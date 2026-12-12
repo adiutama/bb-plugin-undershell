@@ -1,3 +1,7 @@
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseRecord } from "../lib/service-record";
 import {
@@ -46,12 +50,30 @@ describe("live output: up", () => {
       'AGENT_SERVICE_RECORD="$HOME/.local/state/undershell/env_wt/web/services.json"',
     );
     expect(command).toContain("umask 077");
-    expect(command.endsWith("cd /Users/me/worktrees/thr-1/repo/apps/web && npm run dev")).toBe(
-      true,
-    );
+    expect(
+      command.endsWith("cd /Users/me/worktrees/thr-1/repo/apps/web || exit 1\nnpm run dev"),
+    ).toBe(true);
     const record = recordIn(command);
     expect(record?.services.map((s) => s.name)).toEqual(["web"]);
     expect(result.stdout).toContain('terminal "web"');
+  });
+
+  it("LIVE-6: a server whose folder is gone runs none of its command's parts", async () => {
+    const { server, create } = await upServer();
+    await server.runCli(["up", "--name", "web", "--", "printf first; printf second"], {
+      threadId: "thr_map",
+      cwd: "/nonexistent/undershell",
+    });
+    const script: string = create.mock.calls[0]?.[0].start.argv.at(-1);
+    // Only the folder's part: the record is written under $HOME, a temp one here.
+    const home = mkdtempSync(join(tmpdir(), "undershell-up-"));
+    const ran = spawnSync("/bin/sh", ["-c", script], {
+      encoding: "utf8",
+      env: { ...process.env, HOME: home },
+    });
+    rmSync(home, { recursive: true, force: true });
+    expect(ran.stdout).toBe("");
+    expect(ran.status).not.toBe(0);
   });
 
   it("LIVE-6: reuses a server with that name already running in the environment, and says where it is", async () => {
