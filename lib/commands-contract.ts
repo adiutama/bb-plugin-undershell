@@ -47,6 +47,8 @@ export const commandRowSchema = z.object({
   routed: z.boolean(),
   /** LIVE-13: the denied attempt the hook redirected to `run`; not listed. */
   redirected: z.boolean(),
+  /** CMD-28: why `run` refused to start it, read from its recorded output; null when it didn't refuse. */
+  notStarted: z.enum(["sandboxed", "blocked", "no-thread"]).nullable(),
 });
 
 /** What the view shows of a command's thread (CMD-6, CMD-8, CMD-10, CMD-11, CMD-19). */

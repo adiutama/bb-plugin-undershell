@@ -47,9 +47,12 @@ and MCP calls are not listed.
   shows **no result recorded**; one you denied shows **denied**. A command an
   agent ran through `bb undershell run` is listed as the command itself, and
   while it runs its Exit cell shows **live** and its running time; the denied
-  attempt the hook redirected is not listed.
+  attempt the hook redirected is not listed. One that `run` refused to start
+  (the thread isn't in Full Access, another hook blocked it, or there was no
+  bb thread) shows **not started**, and its drawer says why.
 - **Where** narrows to a project or one of its environments; **Failed** (exit
-  code not 0) and **Running** narrow further. A row's **⋯** menu copies the
+  code not 0; **not started** isn't a failure) and **Running** narrow further.
+  When a change leaves the open drawer's row out, the drawer closes. A row's **⋯** menu copies the
   command or its folder and offers **Show only this thread**, which shows a
   chip with the thread's title; **×** on the chip removes it. **Find** (press
   `/`) narrows by every word, in the command, its folder, the thread's title,

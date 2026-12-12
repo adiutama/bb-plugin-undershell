@@ -23,6 +23,7 @@ import { copy } from "@/components/copy";
 import { DrawerGrip, useDrawerSize } from "@/components/drawer-grip";
 import { LiveOutput, RunningTime } from "@/components/live-output";
 import { LivePill } from "@/components/live-pill";
+import { NotStarted } from "@/components/not-started";
 import { OpenTerminalButton } from "@/components/open-terminal";
 import { WrapToggle, wrapClass } from "@/components/output-text";
 import { Button } from "@/components/ui/button";
@@ -62,6 +63,7 @@ import {
   fullTime,
   messageHref,
   type Narrowing,
+  NOT_STARTED_REASONS,
   outputParts,
   rowKey,
   threadTitle,
@@ -231,6 +233,14 @@ export function CommandsView({ store, visible }: { store: CommandsStore; visible
     return commandsBody(snapshot, narrowing, find);
   }, [snapshot, where, failed, running, threadId, find]);
   const shownRows = body.rows;
+  // CMD-27: a narrowing the user changed that leaves the selected row out closes its drawer.
+  const narrowingKey = JSON.stringify([where, failed, running, threadId, find]);
+  const [narrowedBy, setNarrowedBy] = useState(narrowingKey);
+  if (narrowedBy !== narrowingKey) {
+    setNarrowedBy(narrowingKey);
+    const key = selected ? rowKey(selected) : null;
+    if (key !== null && !shownRows.some((row) => rowKey(row) === key)) setSelection(null);
+  }
   // Newest first: the last row is the oldest.
   const oldest = shownRows.at(-1)?.createdAt ?? now;
   const timeColumn = useTimeColumn(
@@ -731,7 +741,6 @@ const CommandTableRow = memo(function CommandTableRow({
   onShowThread: (threadId: string) => void;
 }) {
   const cell = "h-[38px] overflow-hidden text-ellipsis whitespace-nowrap px-[10px] align-middle";
-  const exit = exitLabel(row.outcome);
   return (
     <tr
       {...rowProps}
@@ -781,21 +790,8 @@ const CommandTableRow = memo(function CommandTableRow({
         <ThreadLink row={row} thread={thread} />
       </td>
       <td className={cn(cell, "text-foreground/80")}>{thread?.projectName ?? ""}</td>
-      {/* CMD-7; LIVE-8: live, with its running time. */}
-      {live ? (
-        <LiveExitCell className={cell} since={row.createdAt} />
-      ) : (
-        <td
-          aria-label={exit.label}
-          className={cn(
-            cell,
-            exit.code ? "font-mono tabular-nums" : cn("text-[12px]", SUBTLE),
-            exit.failed && DESTRUCTIVE_TEXT,
-          )}
-        >
-          {exit.text}
-        </td>
-      )}
+      {/* CMD-7; LIVE-8: live, with its running time; CMD-28: not started. */}
+      <ExitCell row={row} live={live} className={cell} />
       {/* biome-ignore lint/a11y/useKeyWithClickEvents: only keeps clicks on the menu from selecting the row. */}
       <td className={cn(cell, "pr-3")} onClick={(event) => event.stopPropagation()}>
         <span className="flex items-center justify-end">
@@ -805,6 +801,31 @@ const CommandTableRow = memo(function CommandTableRow({
     </tr>
   );
 });
+
+/** CMD-7, CMD-28, LIVE-8: the Exit cell: live, not started, or the recorded outcome. */
+function ExitCell({ row, live, className }: { row: CommandRow; live: boolean; className: string }) {
+  if (live) return <LiveExitCell className={className} since={row.createdAt} />;
+  if (row.notStarted) {
+    return (
+      <td aria-label={`Not started: ${NOT_STARTED_REASONS[row.notStarted]}`} className={className}>
+        <NotStarted />
+      </td>
+    );
+  }
+  const exit = exitLabel(row.outcome);
+  return (
+    <td
+      aria-label={exit.label}
+      className={cn(
+        className,
+        exit.code ? "font-mono tabular-nums" : cn("text-[12px]", SUBTLE),
+        exit.failed && DESTRUCTIVE_TEXT,
+      )}
+    >
+      {exit.text}
+    </td>
+  );
+}
 
 /** LIVE-8: the Exit cell of a command running live: "live" and its running time, every second. */
 function LiveExitCell({ className, since }: { className: string; since: number }) {
@@ -862,6 +883,13 @@ function RowMenu({
 
 /** CMD-13: the drawer's exit, as "exit 1", or the outcome's words. */
 function drawerExit(row: CommandRow): ReactNode {
+  if (row.notStarted) {
+    return (
+      <span data-exit="" className="shrink-0">
+        <NotStarted className="font-semibold text-foreground" />
+      </span>
+    );
+  }
   const exit = exitLabel(row.outcome);
   return (
     <span
@@ -1006,6 +1034,12 @@ function CommandDrawer({
           </Button>
         </span>
       </div>
+      {/* CMD-28: why Undershell didn't start it. */}
+      {row.notStarted ? (
+        <p className={cn("shrink-0 px-5 pb-2 text-[12.5px]", SUBTLE)}>
+          Undershell didn't start it: {NOT_STARTED_REASONS[row.notStarted]}.
+        </p>
+      ) : null}
       {/* CMD-13: the exact command, on one line, to expand, read and copy. */}
       <CommandLine key={rowKey(row)} command={row.command} />
       {live ? (

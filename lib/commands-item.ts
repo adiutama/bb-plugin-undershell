@@ -2,7 +2,9 @@
 // commands (CMD-2), how a command reads (CMD-5), how it ended (CMD-7), where it
 // ran (CMD-9), how long it took (CMD-13) and which message ran it (CMD-6).
 // Pure: events in, plain values out. lib/commands.ts reads and stores them.
-import { commandToRun, isDenyReason, routedCommand } from "./live-commands";
+import { commandToRun, isDenyReason, routedCommand, SANDBOXED } from "./live-commands";
+import { HOOK_BLOCKED } from "./live-guards";
+import { NO_THREAD } from "./live-run";
 import { unwrapShell } from "./shell-words";
 
 /**
@@ -46,6 +48,8 @@ interface CommandItem {
   truncated: boolean;
   /** LIVE-13: its output is Undershell's deny reason for it. */
   denyReason: boolean;
+  /** CMD-28: its output starts with one of `run`'s refusals. */
+  notStarted: NotStarted | null;
 }
 
 /** One event, reduced to what the index keeps; the output is never kept. */
@@ -100,6 +104,8 @@ export interface CommandRecord {
   truncated: boolean;
   /** LIVE-13: its recorded output is Undershell's deny reason for it. */
   denyReason: boolean;
+  /** CMD-28: its recorded output starts with one of `run`'s refusals. */
+  notStarted: NotStarted | null;
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -170,6 +176,7 @@ function commandItem(item: Record<string, unknown>): CommandItem {
     durationMs: numberOrNull(item.durationMs),
     truncated: isObject(truncation?.aggregatedOutput),
     denyReason: isDenyReason(stringOr(item.aggregatedOutput, ""), command),
+    notStarted: refusalOf(stringOr(item.aggregatedOutput, "")),
   };
 }
 
@@ -208,6 +215,7 @@ function itemFields(item: CommandItem) {
     durationMs: item.durationMs,
     truncated: item.truncated,
     denyReason: item.denyReason,
+    notStarted: item.notStarted,
   };
 }
 
@@ -453,6 +461,29 @@ export function unwrapCommand(command: string): string {
   const unwrapped = unwrapShell(command);
   return routedCommand(unwrapped) ?? unwrapped;
 }
+
+/** CMD-28: why `run` started nothing. */
+export type NotStarted = "sandboxed" | "blocked" | "no-thread";
+
+/** CMD-28: how each of `run`'s refusals starts (LIVE-17, LIVE-15, LIVE-1). */
+const REFUSALS: readonly { start: string; reason: NotStarted }[] = [
+  { start: SANDBOXED.run.slice(0, SANDBOXED.run.indexOf(",")), reason: "sandboxed" },
+  { start: HOOK_BLOCKED, reason: "blocked" },
+  { start: NO_THREAD.slice(0, NO_THREAD.indexOf(" (")), reason: "no-thread" },
+];
+
+/** How Claude Code records a failed command's output: "Exit code 2", then what it printed. */
+const EXIT_CODE_LINE = /^Exit code \d+\r?\n/;
+
+/** CMD-28: the refusal a recorded output starts with (after Claude Code's exit-code line); null when it starts with none. */
+export function refusalOf(output: string): NotStarted | null {
+  const text = output.trimStart().replace(EXIT_CODE_LINE, "");
+  return REFUSALS.find(({ start }) => text.startsWith(start))?.reason ?? null;
+}
+
+/** CMD-28: a stored refusal, read back; null for anything else. */
+export const notStartedOf = (stored: string | null): NotStarted | null =>
+  REFUSALS.find(({ reason }) => reason === stored)?.reason ?? null;
 
 /** LIVE-7: the command ran through `bb undershell run`. */
 export function isRouted(command: string): boolean {

@@ -93,7 +93,14 @@ export interface Narrowing {
   words: readonly string[];
 }
 
-/** CMD-10: a failed command's exit code is not 0. */
+/** CMD-28: why Undershell didn't start a run, as its drawer and accessible name say it. */
+export const NOT_STARTED_REASONS = {
+  sandboxed: "the thread isn't in Full Access",
+  blocked: "another hook blocked it",
+  "no-thread": "the call had no bb thread",
+} as const;
+
+/** CMD-10: a failed command's exit code is not 0 (and a not-started run, CMD-28, isn't one). */
 export function isFailed(outcome: CommandOutcomeView): boolean {
   return outcome.kind === "exit" && outcome.code !== 0;
 }
@@ -134,7 +141,7 @@ export function narrowRows(
     const thread = threads.get(row.threadId);
     if (!inWhere(thread, narrowing.where)) return false;
     if (narrowing.threadId !== null && row.threadId !== narrowing.threadId) return false;
-    if (narrowing.failed && !isFailed(row.outcome)) return false;
+    if (narrowing.failed && (!isFailed(row.outcome) || row.notStarted !== null)) return false;
     if (narrowing.running && row.outcome.kind !== "running") return false;
     if (narrowing.words.length === 0) return true;
     const text = haystack(row, thread);

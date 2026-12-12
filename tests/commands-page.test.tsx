@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { COMMANDS_SYNC_MS } from "../components/commands-page";
 import { COMMANDS_WINDOW_MS, type CommandsSyncInput } from "../lib/commands-contract";
 import { formatTime } from "../lib/commands-view";
+import { SANDBOXED } from "../lib/live-commands";
 import { LIVE_TERMINALS_MS } from "../lib/live-output";
 import { VIEW_STORAGE_KEY } from "../lib/view-store";
 import {
@@ -437,6 +438,68 @@ describe("commands page", () => {
     expect(slot.inspection.experimental_clipboardWrites).toEqual([
       { text: "/Users/me/w/undershell" },
     ]);
+  });
+
+  it("CMD-27: a filter change that leaves the selected row out closes the drawer; undoing it doesn't reopen it", async () => {
+    await mountCommands();
+    const find = screen.getByRole("textbox", { name: "Find command" });
+    // A change that keeps the row listed keeps the drawer.
+    fireEvent.click(row("c2", "thr_2"));
+    await advance(5);
+    fireEvent.change(find, { target: { value: "pnpm" } });
+    await advance(5);
+    expect(drawer()).toBeInTheDocument();
+    find.focus();
+    fireEvent.change(find, { target: { value: "bun" } });
+    await advance(5);
+    expect(screen.queryByRole("region", { name: "Output" })).toBeNull();
+    expect(document.activeElement).toBe(find);
+    fireEvent.change(find, { target: { value: "" } });
+    await advance(5);
+    expect(screen.queryByRole("region", { name: "Output" })).toBeNull();
+    expect(row("c2", "thr_2")).not.toHaveAttribute("data-selected");
+    // The same for a toggle.
+    fireEvent.click(row("c2", "thr_2"));
+    await advance(5);
+    fireEvent.click(screen.getByRole("button", { name: "Running" }));
+    await advance(5);
+    expect(screen.queryByRole("region", { name: "Output" })).toBeNull();
+  });
+
+  it("CMD-28, CMD-7: a run Undershell didn't start shows not started, with why, in the Exit cell and the drawer; Failed leaves it out", async () => {
+    const fake = new FakeCommands(
+      [commandThread({ id: "thr_1" })],
+      [
+        commandRow({
+          itemId: "ns",
+          createdAt: NOW - MIN,
+          outcome: { kind: "exit", code: 2 },
+          routed: true,
+          notStarted: "sandboxed",
+        }),
+        commandRow({ itemId: "bad", createdAt: NOW - 2 * MIN, outcome: { kind: "exit", code: 2 } }),
+      ],
+    );
+    fake.outputs.set("thr_1/ns", { outcome: "output", text: SANDBOXED.run, truncation: null });
+    await mountCommands(fake);
+    const cell = row("ns").querySelector("td:nth-last-child(2)") as HTMLElement;
+    expect(cell).toHaveTextContent(/^not started$/);
+    expect(cell).toHaveAccessibleName("Not started: the thread isn't in Full Access");
+    expect(cell.querySelector("[data-not-started]")).toHaveClass("border-dashed");
+    fireEvent.click(row("ns"));
+    await advance(5);
+    const header = drawer().querySelector<HTMLElement>("[data-drawer-header]")!;
+    expect(header.querySelector("[data-exit]")).toHaveTextContent(/^not started$/);
+    expect(
+      within(drawer()).getByText("Undershell didn't start it: the thread isn't in Full Access."),
+    ).toBeInTheDocument();
+    expect(drawer().querySelector("[data-output]")).toHaveTextContent(
+      "This thread's shell is sandboxed",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Failed" }));
+    await advance(5);
+    expect(shownCommands()).toEqual(["npm test"]);
+    expect(table().querySelector('[data-row-key="thr_1/ns"]')).toBeNull();
   });
 
   it("CMD-10: one Where menu narrows to a project or one of its environments; Failed and Running narrow further", async () => {
@@ -1417,6 +1480,22 @@ describe("commands page: live output", () => {
     expect(output).toHaveClass("whitespace-pre-wrap");
     fireEvent.click(within(drawer()).getByRole("button", { name: "Wrap lines" }));
     expect(output).not.toHaveClass("whitespace-pre-wrap");
+  });
+
+  it("CMD-27: a live row that ends while Running is on leaves the list but keeps its drawer", async () => {
+    const fake = liveFake();
+    const w = liveWorld();
+    await mountPage(w, fake.rpc);
+    await advance(5);
+    fireEvent.click(screen.getByRole("button", { name: "Running" }));
+    await advance(5);
+    fireEvent.click(row("live"));
+    await advance(5);
+    fake.row({ ...liveRow, outcome: { kind: "exit", code: 0 }, durationMs: 5000 });
+    w.terminals = (w.terminals ?? []).map((t) => ({ ...t, status: "exited" as const }));
+    await advance(LIVE_TERMINALS_MS + 5);
+    expect(document.querySelector('[data-row-key="thr_1/live"]')).toBeNull();
+    expect(within(drawer()).getByText("exit 0")).toBeInTheDocument();
   });
 
   it("LIVE-8: once it ends, the row and drawer are as for any completed command", async () => {

@@ -7,9 +7,12 @@ import {
   isDenyReason,
   routedCommand,
   runCommandFor,
+  SANDBOXED,
   terminalTitleFor,
 } from "../lib/live-commands";
+import { HOOK_BLOCKED } from "../lib/live-guards";
 import { isLinkable, linkTerminal, linkTerminals } from "../lib/live-output";
+import { NO_THREAD } from "../lib/live-run";
 import { singleQuoted } from "../lib/shell-words";
 import {
   commandsWorld,
@@ -265,6 +268,54 @@ describe("live output: Commands", () => {
     }).map((row) => row.itemId);
     expect(shown).not.toContain("attempt");
     expect(shown).toContain("rm");
+  });
+
+  it("CMD-28: a run whose recorded output starts with one of run's refusals is not started, and says which; Failed leaves it out", async () => {
+    const w = commandsWorld();
+    const refused = (seq: number, id: string, output: string) =>
+      ran(seq, T, {
+        id,
+        command: `bb undershell run -- ${id}`,
+        exitCode: 2,
+        aggregatedOutput: output,
+      });
+    w.events = {
+      thr_1: [
+        ...turn(1, T),
+        ...refused(4, "sandboxed", SANDBOXED.run),
+        ...refused(6, "blocked", `${HOOK_BLOCKED} (guard.sh):\nno deploys on Friday\n`),
+        // As Claude Code records a failed command: its exit code first.
+        ...refused(16, "claude-code", `Exit code 2\n${SANDBOXED.run}`),
+        ...refused(8, "no-thread", NO_THREAD),
+        // Its own command printed it, after starting: not a refusal.
+        ...refused(10, "later", `building…\n${SANDBOXED.run}`),
+        // Not run through run: what it printed is its own.
+        ...ran(12, T, {
+          id: "echo",
+          command: "cat notes.txt",
+          exitCode: 2,
+          aggregatedOutput: NO_THREAD,
+        }),
+      ],
+    };
+    const { page } = await startCommands(w);
+    const view = page();
+    await view.settle();
+    expect(view.row("sandboxed").notStarted).toBe("sandboxed");
+    expect(view.row("blocked").notStarted).toBe("blocked");
+    expect(view.row("no-thread").notStarted).toBe("no-thread");
+    expect(view.row("claude-code").notStarted).toBe("sandboxed");
+    expect(view.row("later").notStarted).toBeNull();
+    expect(view.row("echo").notStarted).toBeNull();
+    const rows = ["sandboxed", "blocked", "no-thread", "later", "echo"].map((id) => view.row(id));
+    const failed = narrowRows(rows, new Map(), {
+      where: { kind: "everywhere" },
+      failed: true,
+      running: false,
+      threadId: null,
+      words: [],
+    }).map((row) => row.itemId);
+    expect(failed).toEqual(["later", "echo"]);
   });
 
   it("LIVE-13, CMD-23: an attempt recorded as exit 1 with the hook's deny reason is hidden, any other exit 1 is listed", async () => {
