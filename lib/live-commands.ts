@@ -2,7 +2,7 @@
 // list a command must be on to stay in the agent's own shell (LIVE-4), the
 // `bb undershell run` command the hook redirects the rest to (LIVE-3), and how
 // a routed command reads back (LIVE-7). Pure: strings in, plain values out.
-import { shellArgument, unquoteArgument, unwrapShell } from "./shell-words";
+import { cliArgument, shellArgument, unwrapShell } from "./shell-words";
 
 type QuickTest = (args: readonly string[]) => boolean;
 
@@ -134,11 +134,11 @@ export function terminalTitleFor(command: string): string {
   return command.replace(/\s+/g, " ").trim();
 }
 
-/** LIVE-7: the command a recorded `bb undershell run -- <command>` ran; null for any other. */
+/** LIVE-7: the command a recorded `bb undershell run -- <command>` ran; null for any other, or for more than that call. */
 export function routedCommand(recorded: string): string | null {
   if (!recorded.startsWith(RUN_PREFIX)) return null;
   const argument = recorded.slice(RUN_PREFIX.length).trim();
-  return argument === "" ? null : unquoteArgument(argument);
+  return argument === "" ? null : cliArgument(argument);
 }
 
 /** What the hook tells the agent (LIVE-2, LIVE-3). */

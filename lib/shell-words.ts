@@ -45,9 +45,25 @@ export function shellWord(text: string): string {
   return PLAIN_WORD.test(text) ? text : singleQuoted(text);
 }
 
-/** `'a'\''b'`, the way `shellArgument` quotes, reads back as one word; anything else as written. */
-export function unquoteArgument(argument: string): string {
-  return singleQuotedWord(argument) ?? argument;
+/** A double-quoted word the shell passes on as written: one with no `$` or backtick to expand. */
+function literalDoubleQuotedWord(word: string): string | null {
+  const unescaped = word.replace(/\\[\s\S]/g, "");
+  return /[$`]/.test(unescaped) ? null : doubleQuotedWord(word);
+}
+
+/** Words the shell reads as written, joined by one space as a passthrough CLI joins them; null for any other. */
+function plainWords(text: string): string | null {
+  const words = text.trim().split(/\s+/);
+  return words.every((word) => PLAIN_WORD.test(word)) ? words.join(" ") : null;
+}
+
+/**
+ * LIVE-7: the shell words after `--` as `bb undershell run` receives them: one
+ * single- or double-quoted word, or words the shell reads as written; null
+ * for anything else (more words, operators, expansions).
+ */
+export function cliArgument(argument: string): string | null {
+  return singleQuotedWord(argument) ?? literalDoubleQuotedWord(argument) ?? plainWords(argument);
 }
 
 /**

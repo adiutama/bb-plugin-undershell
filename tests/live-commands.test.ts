@@ -39,6 +39,19 @@ describe("live output: Commands", () => {
     expect(routedCommand("bb undershell run --")).toBeNull();
   });
 
+  it("LIVE-7: the wrapper's argument reads as the CLI receives it: one quoted word, or plain words", () => {
+    expect(routedCommand('bb undershell run -- "npm test"')).toBe("npm test");
+    expect(routedCommand('bb undershell run -- "echo \\"hi\\""')).toBe('echo "hi"');
+    expect(routedCommand("bb undershell run --  npm   test")).toBe("npm test");
+    // More than the wrapper's call: not a routed command.
+    expect(routedCommand("bb undershell run -- npm test | cat")).toBeNull();
+    expect(routedCommand("bb undershell run -- 'npm test' && ls")).toBeNull();
+    expect(routedCommand("bb undershell run -- 'npm test' extra")).toBeNull();
+    expect(unwrapCommand("bb undershell run -- npm test | cat")).toBe(
+      "bb undershell run -- npm test | cat",
+    );
+  });
+
   it("LIVE-7, CMD-22: the row's command is the unwrapped command, and the row says it was routed", async () => {
     const w = commandsWorld();
     w.events = {
@@ -75,6 +88,10 @@ describe("live output: Commands", () => {
     );
     expect(isRedirectedAttempt("npm test", "bb undershell run -- npm run build")).toBe(false);
     expect(isRedirectedAttempt("npm test", "npm test")).toBe(false);
+    expect(isRedirectedAttempt("npm test | cat", "bb undershell run -- npm test | cat")).toBe(
+      false,
+    );
+    expect(isRedirectedAttempt("npm test", 'bb undershell run -- "npm test"')).toBe(true);
     expect(isRedirectedAttempt("npm test", null)).toBe(false);
   });
 
