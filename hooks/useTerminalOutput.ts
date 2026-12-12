@@ -19,17 +19,23 @@ export function useTerminalOutput(terminalId: string, active: boolean): Terminal
     const decode = chunkDecoder();
     let raw = "";
     let sinceSeq = 0;
+    // Whether the output shown is the latest read: a read with no new chunks then changes nothing.
+    let shown = false;
     const read = async () => {
       try {
         const answer = await sdk.terminals.output({ terminalId, sinceSeq });
         if (cancelled) return;
-        raw = (raw + decode(answer.chunks)).slice(-LIVE_OUTPUT_MAX_CHARS);
         sinceSeq = answer.nextSeq;
-        setState({ id: terminalId, output: { kind: "output", lines: ansiLines(raw) } });
+        if (!shown || answer.chunks.length > 0) {
+          raw = (raw + decode(answer.chunks)).slice(-LIVE_OUTPUT_MAX_CHARS);
+          setState({ id: terminalId, output: { kind: "output", lines: ansiLines(raw) } });
+          shown = true;
+        }
       } catch (cause) {
         if (cancelled) return;
         const message = cause instanceof Error ? cause.message : String(cause);
         setState({ id: terminalId, output: { kind: "error", message } });
+        shown = false;
       }
       if (!cancelled) timer = setTimeout(read, LIVE_OUTPUT_MS);
     };

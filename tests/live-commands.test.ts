@@ -223,6 +223,23 @@ describe("live output: Commands", () => {
     expect(both.get(second)?.id).toBe("t2");
   });
 
+  it("LIVE-12: a terminal goes to the row that started closest before it, not a later row that started nearer, and never to a row Undershell refused", () => {
+    const terminal = { id: "t1", title: "npm test", status: "running", createdAt: T + 200 };
+    const ran = { command: "npm test", createdAt: T };
+    const later = { command: "npm test", createdAt: T + 300 };
+    const links = linkTerminals([ran, later], [terminal]);
+    expect(links.get(ran)?.id).toBe("t1");
+    expect(links.has(later)).toBe(false);
+    // A refused run of the same command, recorded between the two, takes nothing.
+    const refused = { command: "npm test", createdAt: T + 150, notStarted: "sandboxed" as const };
+    const withRefused = linkTerminals([ran, refused], [terminal]);
+    expect(withRefused.get(ran)?.id).toBe("t1");
+    expect(withRefused.has(refused)).toBe(false);
+    expect(linkTerminal(refused, [terminal])).toBeNull();
+    // With no row started before it, the 2 s lead lets a terminal whose clock runs early link.
+    expect(linkTerminals([later], [terminal]).get(later)?.id).toBe("t1");
+  });
+
   it("LIVE-12: running routed rows link, and completed routed rows link only when they started in the last 24 hours", () => {
     const row = (outcome: CommandRow["outcome"], createdAt: number, routed = true) =>
       commandRow({ itemId: "r", outcome, createdAt, routed });

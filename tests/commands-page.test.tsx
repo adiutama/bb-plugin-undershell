@@ -160,6 +160,10 @@ async function openMenu(trigger: HTMLElement) {
 }
 
 const table = () => screen.getByRole("table", { name: "Commands" });
+/** CMD-26: a drawer never resized: 42% of the view, between 150 px and the view less 150 px. */
+const DEFAULT_HEIGHT = "h-[clamp(150px,42%,calc(100%-150px))]";
+/** CMD-7: the Exit column, fifth of the six. */
+const exitCol = () => table().querySelector("colgroup > col:nth-child(5)") as HTMLElement;
 const row = (itemId: string, threadId = "thr_1") => {
   const found = table().querySelector<HTMLElement>(`[data-row-key="${threadId}/${itemId}"]`);
   if (!found) throw new Error(`no row for ${itemId}`);
@@ -312,15 +316,23 @@ describe("commands page", () => {
     Object.defineProperty(view, "clientHeight", { configurable: true, value: 1000 });
     const height = () => drawer().style.getPropertyValue("--drawer-height");
     expect(height()).toBe("");
-    expect(drawer()).toHaveClass("h-[42%]");
+    // 42% of the view, kept inside it as a resized height is.
+    expect(drawer()).toHaveClass(DEFAULT_HEIGHT);
     expect(grip()).toHaveAttribute("tabindex", "0");
     fireEvent.keyDown(grip(), { key: "ArrowUp" });
     expect(height()).toBe("444px");
+    expect(grip()).toHaveAttribute("aria-valuenow", "444");
     fireEvent.keyDown(grip(), { key: "ArrowDown" });
     fireEvent.keyDown(grip(), { key: "ArrowDown" });
     expect(height()).toBe("396px");
     for (let i = 0; i < 40; i++) fireEvent.keyDown(grip(), { key: "ArrowUp" });
     expect(height()).toBe("850px");
+    // The view shrinks: the drawer shows 250 px, and ↓ steps from what it shows.
+    Object.defineProperty(view, "clientHeight", { configurable: true, value: 400 });
+    fireEvent.keyDown(grip(), { key: "ArrowDown" });
+    expect(height()).toBe("226px");
+    expect(grip()).toHaveAttribute("aria-valuenow", "226");
+    Object.defineProperty(view, "clientHeight", { configurable: true, value: 1000 });
     for (let i = 0; i < 60; i++) fireEvent.keyDown(grip(), { key: "ArrowDown" });
     expect(height()).toBe("150px");
     // Dragged: follows the pointer.
@@ -340,7 +352,7 @@ describe("commands page", () => {
     expect(height()).toBe("250px");
     fireEvent.doubleClick(grip());
     expect(height()).toBe("");
-    expect(drawer()).toHaveClass("h-[42%]");
+    expect(drawer()).toHaveClass(DEFAULT_HEIGHT);
   });
 
   it("CMD-6: the thread cell shows the thread's title, archived and hidden threads too, as a link to the request that started the command's turn; following it does not select the row", async () => {
@@ -497,6 +509,8 @@ describe("commands page", () => {
     expect(cell).toHaveTextContent(/^not started$/);
     expect(cell).toHaveAccessibleName("Not started: the thread isn't in Full Access");
     expect(cell.querySelector("[data-not-started]")).toHaveClass("border-dashed");
+    // Every row's outcome is an exit code, but the pill needs the wide column.
+    expect(exitCol()).toHaveClass("w-[132px]");
     fireEvent.click(row("ns"));
     await advance(5);
     const header = drawer().querySelector<HTMLElement>("[data-drawer-header]")!;
@@ -1402,6 +1416,8 @@ describe("commands page: live output", () => {
     await mountPage(w, fake.rpc);
     await advance(5);
     expect(exitCell()).toHaveTextContent("live 0:42");
+    // Its recorded outcome is an exit code, but the live pill needs the wide column.
+    expect(exitCol()).toHaveClass("w-[132px]");
     fireEvent.click(row("live"));
     await advance(5);
     expect(within(drawer()).getByRole("log", { name: "Live output" })).toHaveTextContent(
@@ -1586,6 +1602,31 @@ describe("commands page: live output", () => {
     await advance(1200);
     expect(exitCell()).not.toHaveClass("us-tint-bad");
     expect(drawer().querySelector("[data-exit]")).not.toHaveClass("us-tint-bad");
+  });
+
+  it("LIVE-21: switching the drawer from a live run to one that ended earlier carries no tint", async () => {
+    const fake = new FakeCommands(
+      [commandThread({ id: "thr_1", turnActive: true })],
+      [
+        liveRow,
+        commandRow({
+          itemId: "done",
+          createdAt: NOW - 60 * MIN,
+          command: "ls",
+          outcome: { kind: "exit", code: 0 },
+        }),
+      ],
+    );
+    await mountPage(liveWorld(), fake.rpc);
+    await advance(5);
+    fireEvent.click(row("live"));
+    await advance(5);
+    expect(within(drawer()).getByText(/running · 0:42/)).toBeInTheDocument();
+    fireEvent.click(row("done"));
+    await advance(5);
+    const exit = drawer().querySelector("[data-exit]") as HTMLElement;
+    expect(exit).toHaveTextContent("exit 0");
+    expect(exit.className).not.toMatch(/us-tint|us-swap-in/);
   });
 
   it("LIVE-21: a run already ended when the view opens carries no tint", async () => {

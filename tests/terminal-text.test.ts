@@ -78,3 +78,40 @@ describe("live output: terminal colours", () => {
     expect(terminalText(raw)).toBe("link\nload done\n");
   });
 });
+
+describe("live output: escapes the live view drops", () => {
+  it("LIVE-20: charset designations, ESC 7 and 8, keypad modes, and DCS, APC and PM strings are dropped whole", () => {
+    const raw =
+      "A\x1b(BB\x1b)0\x1b7C\x1b8\x1b=\x1b>\x1bPq#0;1\x1b\\D\x1b_apc\x1b\\E\x1b^pm\x1b\\F\x1b#8G\x1bc";
+    expect(read(raw)).toEqual([[["ABCDEFG", {}]]]);
+    // What `tput sgr0` prints ends a colour without leaving "(B" behind.
+    expect(read("\x1b[31mred\x1b(B\x1b[m plain")).toEqual([
+      [
+        ["red", { fg: "red" }],
+        [" plain", {}],
+      ],
+    ]);
+    expect(terminalText(raw)).toBe("ABCDEFG");
+  });
+
+  it("LIVE-20: white is a background colour, though as a text colour it is the default", () => {
+    expect(read("\x1b[47ma\x1b[0mb\x1b[107mc\x1b[0md\x1b[37;48;2;250;250;250me")).toEqual([
+      [
+        ["a", { bg: "white" }],
+        ["b", {}],
+        ["c", { bg: "white" }],
+        ["d", {}],
+        ["e", { bg: "white" }],
+      ],
+    ]);
+  });
+
+  it("LIVE-20: one huge SGR sequence is read in linear time", () => {
+    const params = "38;5;1;".repeat(36_000);
+    const raw = `\x1b[${params}0;31mx`;
+    expect(raw.length).toBeGreaterThan(250_000);
+    const started = performance.now();
+    expect(read(raw)).toEqual([[["x", { fg: "red" }]]]);
+    expect(performance.now() - started).toBeLessThan(150);
+  });
+});

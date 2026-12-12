@@ -32,6 +32,8 @@ export const LINK_WINDOW_MS = 24 * 60 * 60 * 1000;
 interface Linkable {
   command: string;
   createdAt: number;
+  /** Set when Undershell refused to start it (CMD-28); such a row never links. */
+  notStarted?: string | null;
 }
 
 /**
@@ -54,13 +56,28 @@ function closest<T>(items: readonly T[], distance: (item: T) => number): T | nul
   );
 }
 
-/** LIVE-12: whether `terminal` could be `row`'s: same title, open, started no earlier than 2 s before it. */
+/**
+ * LIVE-12: whether `terminal` could be `row`'s: a row Undershell started, same
+ * title, open, started no earlier than 2 s before it.
+ */
 function fits(row: Linkable, terminal: LiveTerminal): boolean {
   return (
+    !row.notStarted &&
     terminal.title === terminalTitleFor(row.command) &&
     OPEN_STATUSES.has(terminal.status) &&
     terminal.createdAt >= row.createdAt - LINK_LEAD_MS
   );
+}
+
+/**
+ * LIVE-12: which of `candidates` a terminal starting at `at` belongs to: the
+ * row that started closest before it; only when none did, the earliest of
+ * those the 2 s lead lets in (a terminal whose clock runs early).
+ */
+function ownerOf<T extends Linkable>(candidates: readonly T[], at: number): T | null {
+  const before = candidates.filter((row) => row.createdAt <= at);
+  const pool = before.length > 0 ? before : candidates;
+  return closest(pool, (row) => Math.abs(at - row.createdAt));
 }
 
 /**
@@ -75,7 +92,7 @@ export function linkTerminals<T extends Linkable>(
   const owned = new Map<T, LiveTerminal[]>();
   for (const terminal of terminals) {
     const candidates = rows.filter((row) => fits(row, terminal));
-    const owner = closest(candidates, (row) => Math.abs(terminal.createdAt - row.createdAt));
+    const owner = ownerOf(candidates, terminal.createdAt);
     if (owner) owned.set(owner, [...(owned.get(owner) ?? []), terminal]);
   }
   return new Map(

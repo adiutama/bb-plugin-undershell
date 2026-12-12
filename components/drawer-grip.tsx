@@ -1,7 +1,14 @@
 // The drawers' top edge (CMD-26, SVC-37): a handle that sets their height by
 // dragging, ↑ and ↓, and resets it on a double-click; the height is one
 // local preference shared by Commands and Services.
-import type { CSSProperties, KeyboardEvent, PointerEvent } from "react";
+import {
+  type CSSProperties,
+  type KeyboardEvent,
+  type PointerEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   clampDrawerHeight,
   DRAWER_DEFAULT_SHARE,
@@ -14,9 +21,9 @@ import { cn } from "@/lib/utils";
 /** The view a drawer sits in: the grip's drawer's parent. */
 const viewOf = (grip: HTMLElement) => grip.parentElement?.parentElement ?? null;
 
-/** CMD-26: the drawer's height now, in px: its stored height, else 42% of the view. */
-function currentHeight(stored: number | null, viewHeight: number): number {
-  return stored ?? Math.round(viewHeight * DRAWER_DEFAULT_SHARE);
+/** CMD-26: the drawer's height as shown, in px: its stored height, else 42% of the view, kept inside the view. */
+function shownHeight(stored: number | null, viewHeight: number): number {
+  return clampDrawerHeight(stored ?? Math.round(viewHeight * DRAWER_DEFAULT_SHARE), viewHeight);
 }
 
 const KEY_STEPS: Readonly<Record<string, number>> = {
@@ -29,7 +36,10 @@ export function useDrawerSize(): { className: string; style: CSSProperties | und
   const { height } = useDrawerHeight();
   // LIVE-21: a reset eases back to 42%; a drag follows the pointer.
   if (height === null) {
-    return { className: cn("h-[42%]", easingReset() && "us-ease-height"), style: undefined };
+    return {
+      className: cn("h-[clamp(150px,42%,calc(100%-150px))]", easingReset() && "us-ease-height"),
+      style: undefined,
+    };
   }
   return {
     className: "h-[clamp(150px,var(--drawer-height),calc(100%-150px))]",
@@ -40,6 +50,19 @@ export function useDrawerSize(): { className: string; style: CSSProperties | und
 /** CMD-26, SVC-37: the handle along the drawer's top edge. */
 export function DrawerGrip() {
   const { height, setHeight, reset } = useDrawerHeight();
+  const ref = useRef<HTMLDivElement>(null);
+  // CMD-26: the view's height, so the grip reports the height the drawer shows.
+  const [viewHeight, setViewHeight] = useState(0);
+  useLayoutEffect(() => {
+    const view = ref.current && viewOf(ref.current);
+    if (!view) return;
+    const measure = () => setViewHeight(view.clientHeight);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(view);
+    return () => observer.disconnect();
+  }, []);
   const resize = (grip: HTMLElement, px: number) => {
     if (Number.isFinite(px)) setHeight(clampDrawerHeight(px, viewOf(grip)?.clientHeight ?? 0));
   };
@@ -49,7 +72,9 @@ export function DrawerGrip() {
     if (step === undefined) return;
     event.preventDefault();
     const grip = event.currentTarget;
-    resize(grip, currentHeight(height, viewOf(grip)?.clientHeight ?? 0) + step);
+    const view = viewOf(grip)?.clientHeight ?? 0;
+    setViewHeight(view);
+    resize(grip, shownHeight(height, view) + step);
   };
 
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
@@ -58,7 +83,7 @@ export function DrawerGrip() {
     const grip = event.currentTarget;
     const startY = event.clientY;
     const startHeight = grip.parentElement?.getBoundingClientRect().height || 0;
-    const from = startHeight || currentHeight(height, viewOf(grip)?.clientHeight ?? 0);
+    const from = startHeight || shownHeight(height, viewOf(grip)?.clientHeight ?? 0);
     const move = (moved: globalThis.PointerEvent) => resize(grip, from + (startY - moved.clientY));
     const end = () => {
       window.removeEventListener("pointermove", move);
@@ -73,10 +98,11 @@ export function DrawerGrip() {
   return (
     // biome-ignore lint/a11y/useSemanticElements: a focusable separator (a splitter) has no element of its own.
     <div
+      ref={ref}
       role="separator"
       aria-orientation="horizontal"
       aria-label="Resize the output"
-      aria-valuenow={height ?? undefined}
+      aria-valuenow={viewHeight > 0 ? shownHeight(height, viewHeight) : (height ?? undefined)}
       tabIndex={0}
       data-grip=""
       onKeyDown={onKeyDown}

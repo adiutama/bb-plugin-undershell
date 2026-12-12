@@ -36,6 +36,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Icon } from "@/components/ui/icon";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { usePulsePhase } from "@/hooks/useMotion";
 import { useNow } from "@/hooks/useNow";
 import { type TableKeyboard, useTableKeyboard } from "@/hooks/useTableKeyboard";
 import { useWidth } from "@/hooks/useWidth";
@@ -835,7 +836,10 @@ function ServiceTableRow({
         <Program command={service.command} name={service.name} set={service.set} />
       </td>
       {/* SVC-18, SVC-14: the starting thread, else the environment; where it runs on hover. */}
-      <td className={cell} title={threadHover(row, machines && !columns.machine)}>
+      <td
+        className={cell}
+        title={threadHover(row, !columns.project || (machines && !columns.machine))}
+      >
         {service.threadId && service.threadTitle !== null ? (
           <button
             type="button"
@@ -920,7 +924,7 @@ function OutputCell({
           title={detail ? `${output.kind}: ${detail}` : output.kind}
           className={output.kind === "live" ? "text-[var(--success)]" : SUBTLE}
         >
-          {OUTPUT_MARKS[output.kind]}
+          {output.kind === "live" ? <LiveMark /> : OUTPUT_MARKS[output.kind]}
         </span>
       </td>
     );
@@ -931,6 +935,17 @@ function OutputCell({
         <OutputWords output={output} />
       </span>
     </td>
+  );
+}
+
+/** SVC-39, LIVE-21: a live server's mark alone, pulsing in the shared phase as the pill's dot does. */
+function LiveMark() {
+  const dot = useRef<HTMLSpanElement>(null);
+  usePulsePhase(dot);
+  return (
+    <span ref={dot} data-live-dot="" className="us-pulse inline-block">
+      {OUTPUT_MARKS.live}
+    </span>
   );
 }
 

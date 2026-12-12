@@ -12,8 +12,15 @@ const STRING_OPENERS = String.raw`\]`;
  */
 const STRING = String.raw`\x1b[${STRING_OPENERS}][^\x07\x1b\x18\x1a]*(?:\x07|\x1b\\|[\x18\x1a])`;
 
-/** CSI sequences, string sequences, and other two-character escapes. */
-const ESCAPES = new RegExp(String.raw`\x1b\[[0-?]*[ -/]*[@-~]|${STRING}|\x1b[@-Z\\-_]`, "g");
+/**
+ * CSI sequences, string sequences, those with intermediates (such as the
+ * charset designation `ESC ( B`), and the other two-character escapes (such
+ * as `ESC 7`).
+ */
+const ESCAPES = new RegExp(
+  String.raw`\x1b\[[0-?]*[ -/]*[@-~]|${STRING}|\x1b[ -/]+[0-~]|\x1b[0-~]`,
+  "g",
+);
 
 /** Control characters other than a tab and a line break, once escapes are gone. */
 const CONTROLS = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
@@ -90,11 +97,12 @@ const PALETTE: readonly (readonly [number, number, number])[] = [
 /** The levels of the 256-colour cube's red, green and blue. */
 const CUBE = [0, 95, 135, 175, 215, 255] as const;
 
-/** White and 39 both draw the default text colour. */
-const hue = (index: number): Hue | null => {
-  const found = HUES[index % 8] ?? null;
-  return found === "white" ? null : found;
-};
+const hue = (index: number): Hue | null => HUES[index % 8] ?? null;
+
+/** A colour for `key`: as text, white draws the default colour, as 39 does. */
+const colourFor = (key: "fg" | "bg", colour: Hue | null): Partial<Style> => ({
+  [key]: key === "fg" && colour === "white" ? null : colour,
+});
 
 /** The nearest of the 16 colours to an RGB colour. */
 function nearest(r: number, g: number, b: number): Hue | null {
@@ -121,14 +129,15 @@ function rgb256(index: number): readonly [number, number, number] {
 }
 
 /**
- * The colour of a `38`/`48` extended colour, and how many parameters it took:
- * `5;n` (256 colours) or `2;r;g;b` (24-bit; `2::r:g:b` with colons).
+ * The colour of a `38`/`48` extended colour whose parameters begin at `at`,
+ * and how many parameters it took: `5;n` (256 colours) or `2;r;g;b` (24-bit;
+ * `2::r:g:b` with colons). Read in place, so a long sequence stays linear.
  */
-function extended(params: readonly string[]): { colour: Hue | null; used: number } {
-  const n = (i: number) => Number(params[i] ?? 0);
-  if (params[0] === "5") return { colour: nearest(...rgb256(n(1))), used: 2 };
-  if (params[0] !== "2") return { colour: null, used: params.length };
-  const skip = params.length >= 5 && params[1] === "" ? 1 : 0;
+function extended(params: readonly string[], at: number): { colour: Hue | null; used: number } {
+  const n = (i: number) => Number(params[at + i] ?? 0);
+  if (params[at] === "5") return { colour: nearest(...rgb256(n(1))), used: 2 };
+  if (params[at] !== "2") return { colour: null, used: params.length - at };
+  const skip = params.length - at >= 5 && params[at + 1] === "" ? 1 : 0;
   return { colour: nearest(n(1 + skip), n(2 + skip), n(3 + skip)), used: 4 + skip };
 }
 
@@ -157,7 +166,7 @@ function colourChange(code: number): Partial<Style> | null {
     { from: 100, key: "bg" },
   ] as const;
   const range = ranges.find(({ from }) => code >= from && code < from + 8);
-  return range ? { [range.key]: hue(code - range.from) } : null;
+  return range ? colourFor(range.key, hue(code - range.from)) : null;
 }
 
 /** LIVE-20: the style after an SGR sequence's parameters. */
@@ -167,8 +176,8 @@ function applySgr(style: Style, parameters: string): Style {
   for (let i = 0; i < params.length; i++) {
     const code = Number(params[i] || 0);
     if (code === 38 || code === 48) {
-      const { colour, used } = extended(params.slice(i + 1));
-      next = { ...next, [code === 38 ? "fg" : "bg"]: colour };
+      const { colour, used } = extended(params, i + 1);
+      next = { ...next, ...colourFor(code === 38 ? "fg" : "bg", colour) };
       i += used;
       continue;
     }

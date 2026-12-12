@@ -288,6 +288,40 @@ describe("services page", () => {
     for (const th of screen.getAllByRole("columnheader")) expect(th).toHaveClass("truncate");
   });
 
+  it("SVC-39, LIVE-21: with one host, the Thread hover names the host once Project is left out, and a live server's mark alone still pulses", async () => {
+    let width = 900;
+    const observers: { callback: ResizeObserverCallback; target: Element }[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private callback: ResizeObserverCallback) {}
+        observe(target: Element) {
+          observers.push({ callback: this.callback, target });
+          this.callback([{ target, contentRect: { width } } as never], this as never);
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const resize = (to: number) =>
+      act(() => {
+        width = to;
+        for (const { callback, target } of observers)
+          callback([{ target, contentRect: { width } } as never], {} as never);
+      });
+    await mountServices(localWorld({ terminals: [{ id: "term_1", title: "hub vite :5174" }] }));
+    await screen.findByRole("table", { name: "Services" });
+    const thread = () => row(51000).querySelectorAll("td")[2] as HTMLElement;
+    const place = thread().getAttribute("title") ?? "";
+    expect(place).not.toContain(" · on ");
+    await resize(600);
+    expect(thread().getAttribute("title")).toMatch(new RegExp(`^${place} · on \\S+`));
+    await resize(500);
+    const live = row(51000).querySelector<HTMLElement>("[data-output-kind]")!;
+    expect(live).toHaveTextContent(/^●$/);
+    expect(live.querySelector("[data-live-dot]")).toHaveClass("us-pulse");
+  });
+
   it("SVC-3: a server in a bb terminal has a row like any other", async () => {
     vi.setSystemTime(STARTED_AT + 2 * 3_600_000);
     await mountServices(localWorld({ terminals: [{ id: "term_1", title: "hub vite :5174" }] }));

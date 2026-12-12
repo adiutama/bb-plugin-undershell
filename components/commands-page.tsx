@@ -602,8 +602,10 @@ function CommandsTable({
 }) {
   const head = cn("px-[10px] pb-1.5 pt-3.5 text-left text-[12px] font-normal", SUBTLE);
   const arriving = useArrivals();
-  // CMD-7: only an exit code is short.
-  const wideExit = rows.some((row) => row.outcome.kind !== "exit");
+  // CMD-7: only an exit code is short; LIVE-8's live pill and CMD-28's not started aren't.
+  const wideExit = rows.some(
+    (row) => row.outcome.kind !== "exit" || row.notStarted || liveTerminals.has(rowKey(row)),
+  );
   return (
     <table
       aria-label="Commands"
@@ -812,7 +814,7 @@ const CommandTableRow = memo(function CommandTableRow({
 /** CMD-7, CMD-28, LIVE-8: the Exit cell: live, not started, or the recorded outcome. */
 function ExitCell({ row, live, className }: { row: CommandRow; live: boolean; className: string }) {
   // LIVE-21: a live run that ended while shown swaps to its exit code, tinted.
-  const tint = useEndTint(live, endedBadly(row));
+  const tint = useEndTint(rowKey(row), live, endedBadly(row));
   if (live) return <LiveExitCell className={className} since={row.createdAt} />;
   if (row.notStarted) {
     return (
@@ -968,7 +970,7 @@ function CommandDrawer({
   const recorded = output.outcome === "output" ? output : null;
   const [wrap, setWrap] = useWrapPreference();
   const size = useDrawerSize();
-  const tint = useEndTint(live !== null, endedBadly(row));
+  const tint = useEndTint(rowKey(row), live !== null, endedBadly(row));
   const when = [
     formatTime(row.createdAt, now),
     ...(row.durationMs === null ? [] : [formatDuration(row.durationMs)]),

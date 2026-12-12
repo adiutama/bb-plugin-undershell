@@ -35,15 +35,16 @@ export type EndTint = "ok" | "bad";
 const endTintOf = (failed: boolean): EndTint => (failed ? "bad" : "ok");
 
 /**
- * LIVE-21: when a live run ends while shown, how it ended, for the swap and
- * the end tint; null otherwise and once the tint has faded.
+ * LIVE-21: when the live run `id` ends while shown, how it ended, for the swap
+ * and the end tint; null otherwise and once the tint has faded. Showing
+ * another run instead is not an end.
  */
-export function useEndTint(live: boolean, failed: boolean): EndTint | null {
-  const [was, setWas] = useState(live);
+export function useEndTint(id: string, live: boolean, failed: boolean): EndTint | null {
+  const [was, setWas] = useState({ id, live });
   const [tint, setTint] = useState<EndTint | null>(null);
-  if (was !== live) {
-    setWas(live);
-    setTint(was && !live ? endTintOf(failed) : null);
+  if (was.id !== id || was.live !== live) {
+    setWas({ id, live });
+    setTint(was.id === id && was.live && !live ? endTintOf(failed) : null);
   }
   useEffect(() => {
     if (tint === null) return;
