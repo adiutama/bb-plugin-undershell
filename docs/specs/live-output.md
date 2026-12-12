@@ -1,8 +1,8 @@
 # Live output
 
-- Status: implemented
+- Status: agreed
 - Prefix: LIVE
-- Decisions: 202612120650, 202612120936
+- Decisions: 202612120650, 202612120936, 202612121011
 
 Agents' long commands and servers run in bb terminals, so the user can watch
 them live, in the thread or from Undershell, instead of seeing their output only
@@ -36,7 +36,7 @@ Undershell › Services
 
 ## Rules
 
-- **LIVE-1** `bb undershell run -- <command>` runs `<command>` in the current folder in a new terminal of the calling thread (`$BB_THREAD_ID`), titled with the command, waits for it to end, prints its output as plain text (LIVE-11), and exits with its exit code. Without `BB_THREAD_ID` it runs the command in its own shell, so the result is the same either way. (ADR 202612120650)
+- **LIVE-1** `bb undershell run -- <command>` runs `<command>` in the current folder in a new terminal of the calling thread (`$BB_THREAD_ID`), titled with the command, waits for it to end, prints its output as plain text (LIVE-11), and exits with its exit code. Without `BB_THREAD_ID` it starts nothing, says to run the command directly, and exits 2. (ADR 202612120650, 202612121011)
 - **LIVE-2** When `run` is cut off before the command ends (Ctrl-C, or the agent's tool timeout), the command keeps running in its terminal; nothing is printed on stop. The hook's deny reason (LIVE-3) and `run --help` tell the agent three things: the command runs in a thread terminal titled with the command, it keeps running if the wait is cut off, and the agent can set a longer Bash tool timeout (approved by the user on 2026-12-12). (ADR 202612120650)
 - **LIVE-3** The hook lets a command run unchanged when `BB_THREAD_ID` is not set, when the command already runs through `bb undershell`, when it is on the quick list (LIVE-4), or when anything in the hook fails. Otherwise it denies the command, with a reason that gives the exact `bb undershell run -- <command>` to run instead. It never rewrites a command. (ADR 202612120650)
 - **LIVE-4** The quick list holds short, read-only commands, matched on the first word and, for `git`, the subcommand: `ls`, `cat`, `head`, `tail` without `-f`, `wc`, `grep`, `rg`, `find`, `sed -n`, `pwd`, `echo`, `which`, `bb`, and `git` `status`, `diff`, `log`, `show`, `branch`, `rev-parse`. A command with a pipe, `;`, `&&` or `||` is quick only when every part is. (ADR 202612120650)
@@ -50,7 +50,7 @@ Undershell › Services
 - **LIVE-12** A running Commands row whose command runs through `bb undershell run` is linked to its terminal by thread and title: the thread's open terminal titled with the unwrapped command whose start is closest to the command's. With no such terminal, the row shows "running" as any other command (CMD-7). (ADR 202612120650)
 - **LIVE-13** A command recorded as denied is the redirected attempt that LIVE-7 hides when the thread's next command in the same turn is `bb undershell run -- <the same command>`. Any other denied command is listed as today (CMD-7). (ADR 202612120650)
 - **LIVE-14** The hook redirects a command (LIVE-3) only when bb reports the calling thread's `executionOptions.permissionMode` as `full`. In any other mode, or when the mode can't be read, it lets the command run unchanged. (ADR 202612120936)
-- **LIVE-15** Before starting a command, `run` gives the inner command, as the agent's Bash tool input, to every other `PreToolUse` hook that matches Bash in `~/.claude/settings.json`, the project's `.claude/settings.json` and `.claude/settings.local.json`, and `~/.codex/hooks.json`. If any of them denies it (exit code 2, or `hookSpecificOutput.permissionDecision` `deny`), `run` does not start it, prints that hook's reason and exits 2. Their rewrites are ignored, Undershell's own hook is skipped, and a hook that fails otherwise or runs longer than 5 s does not block. (ADR 202612120936)
+- **LIVE-15** Before starting a command, `run` gives the inner command, as the agent's Bash tool input, to every other `PreToolUse` hook that matches Bash in the user-level files `~/.claude/settings.json` and `~/.codex/hooks.json`, read and run on the host of the calling thread's environment. Project hook files are not read. If any of them denies it (exit code 2, or `hookSpecificOutput.permissionDecision` `deny`), `run` does not start it, prints that hook's reason and exits 2. Their rewrites are ignored, Undershell's own hook (its exact installed command) is skipped, and a hook that fails otherwise or runs longer than 5 s does not block. (ADR 202612120936, 202612121011)
 - **LIVE-16** The hook's deny reason and the skill tell the agent not to run a command through `bb undershell run` when another hook or a permission rule blocked it. (ADR 202612120936)
 - **LIVE-17** `bb undershell run` and `bb undershell up` start nothing unless bb reports the calling thread's `permissionMode` as `full` (as LIVE-14). Otherwise, or when the mode can't be read, they print that the thread's shell is sandboxed and the command should be run directly, and exit 2. (ADR 202612120936)
 
