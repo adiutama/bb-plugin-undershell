@@ -29,6 +29,12 @@ export function unwrapShell(command: string): string {
   return singleQuotedWord(wrapped[1]) ?? doubleQuotedWord(wrapped[1]) ?? command;
 }
 
+/** LIVE-3: the script of `<shell> -lc '<script>'`, which every shell passes on as written; null for anything else. */
+export function singleQuotedShellScript(command: string): string | null {
+  const wrapped = SHELL_WRAP.exec(command);
+  return wrapped?.[1] ? singleQuotedWord(wrapped[1]) : null;
+}
+
 /**
  * LIVE-4: the script of `<shell> -lc '<script>'`, or of `"<script>"` when the
  * shell expands nothing in it; null for anything else.
@@ -39,16 +45,14 @@ export function literalShellScript(command: string): string | null {
   return singleQuotedWord(wrapped[1]) ?? literalDoubleQuotedWord(wrapped[1]);
 }
 
-/** Words the shell reads as written: no quoting, globbing or operators. */
-const PLAIN_WORDS = /^[\w./:=@%+,-]+(?: [\w./:=@%+,-]+)*$/;
-const PLAIN_WORD = /^[\w./:=@%+,-]+$/;
+/**
+ * A word bash and zsh read as written: no quoting, globbing or operators, and
+ * no leading `=`, which zsh expands to a command's path.
+ */
+const PLAIN_WORD = /^(?!=)[\w./:=@%+,-]+$/;
 
-const singleQuoted = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
-
-/** The command as shell words that give it back whole: as written when plain, else single-quoted. */
-export function shellArgument(command: string): string {
-  return PLAIN_WORDS.test(command) ? command : singleQuoted(command);
-}
+/** The text as one single-quoted shell word, which no shell expands. */
+export const singleQuoted = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
 
 /** The text as one shell word: as written when plain, else single-quoted. */
 export function shellWord(text: string): string {

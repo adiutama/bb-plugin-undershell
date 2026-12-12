@@ -220,7 +220,7 @@ title, not by an ID.
 agent Bash call ──► PreToolUse hook (timeout 10 s): [ -z "$BB_THREAD_ID" ] || bb undershell hook --input-stdin … || true
                       └─► server.ts `hook` ──► lib/live-commands.ts hookDecision: allow, or, when quick (LIVE-4)
                                                  is false and threads.defaultExecutionOptions says `full` (LIVE-14),
-                                                 deny with "bb undershell run -- <command>" (LIVE-3)
+                                                 deny with "bb undershell run -- '<command>'" (LIVE-3)
 agent runs that ──► server.ts `run` ──► lib/live-guard-call.ts ──► host entry `guards` on the thread's host
                                          ──► lib/live-guards.ts guardDenial: the user's other Bash hooks (LIVE-15)
                                     ──► lib/live-run.ts ──► bb.sdk.terminals.create (thread scope,
@@ -275,13 +275,16 @@ Services page ──► a process's BB_TERMINAL_SESSION_ID ──► the same Li
   `bb undershell run -- '<command>'` the hook suggests, bare or in Codex's
   `<shell> -lc` wrapper, is quick before any of that, so the hook never denies
   its own suggestion. The hook classifies the command as the agent's shell
-  gets it, wrapper included, and its denial gives `run` the wrapper's script
-  only when the shell passes it on as written, else the whole command.
-  Two tests hold this: every suggested command is quick, and, through the
-  `hook` command itself, real bash (every program, builtin and Codex wrapper
-  shell a stub that records its words) runs nothing but quick-list programs
-  for a command the hook lets run, and gives `bb` the original command for
-  the `run` it suggests, bare and wrapped.
+  gets it, wrapper included. Its suggestion decodes nothing: the command is
+  always single-quoted as one word, which bash, zsh and sh all pass on as
+  written (zsh would expand a plain `=word`), and it is the script of a
+  single-quoted `<shell> -lc '…'` wrapper, else the whole command, a
+  double-quoted wrapper too. Two tests hold this: every suggested command is
+  quick, and, through the `hook` command itself, real bash and real zsh
+  (every program, builtin and Codex wrapper shell a stub that records its
+  words) run nothing but quick-list programs for a command the hook lets
+  run, and give `bb` the original command byte for byte, as one argument,
+  for the `run` it suggests, bare and wrapped.
 - **`run` re-checks the other guards on the thread's host** (LIVE-15, ADR
   202612121011): the server finds the host of the calling thread's
   environment and calls the host entry's `guards` there (`lib/host-call.ts`,

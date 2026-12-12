@@ -455,11 +455,13 @@ export function isRouted(command: string): boolean {
 /**
  * LIVE-13: a denied command is the attempt the hook redirected when the
  * thread's next command in its turn (`next`, as recorded) runs it through
- * `bb undershell run`.
+ * `bb undershell run`: as written (the hook gives a double-quoted
+ * `<shell> -lc` wrapper whole), or out of its wrapper.
  */
 export function isRedirectedAttempt(denied: string, next: string | null): boolean {
   if (next === null) return false;
-  return routedCommand(unwrapShell(next)) === unwrapShell(denied);
+  const routed = routedCommand(unwrapShell(next));
+  return routed !== null && [denied, unwrapShell(denied)].includes(routed);
 }
 
 /** CMD-9: the command's `cwd`, else its environment's path; null when neither is known. */

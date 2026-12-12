@@ -2,7 +2,13 @@
 // list a command must be on to stay in the agent's own shell (LIVE-4), the
 // `bb undershell run` command the hook redirects the rest to (LIVE-3), and how
 // a routed command reads back (LIVE-7). Pure: strings in, plain values out.
-import { cliArgument, literalShellScript, shellArgument, singleQuotedWord } from "./shell-words";
+import {
+  cliArgument,
+  literalShellScript,
+  singleQuoted,
+  singleQuotedShellScript,
+  singleQuotedWord,
+} from "./shell-words";
 
 type QuickTest = (args: readonly string[]) => boolean;
 
@@ -133,9 +139,13 @@ export function isQuick(command: string): boolean {
   return pieces !== null && partsOf(pieces).every((words) => words.length > 0 && quickPart(words));
 }
 
-/** LIVE-3: the exact command the hook gives the agent to run instead. */
+/**
+ * LIVE-3: the exact command the hook gives the agent to run instead, its
+ * command single-quoted as one word, so `run` gets it byte for byte from bash,
+ * zsh or sh.
+ */
 export function runCommandFor(command: string): string {
-  return `${RUN_PREFIX}${shellArgument(command)}`;
+  return `${RUN_PREFIX}${singleQuoted(command)}`;
 }
 
 /** LIVE-1, LIVE-12: a terminal's title for a command, on one line. */
@@ -192,11 +202,13 @@ function commandIn(input: string): string | null {
 const letsRun = (command: string): boolean => isQuick(command);
 
 /**
- * LIVE-3: what the denial gives `run`: the script inside Codex's `<shell> -lc`
- * wrapper when the shell passes it on as written, else the command whole, so
- * `run` gets what the agent's shell would have run.
+ * LIVE-3: what the denial gives `run`: the script inside Codex's
+ * `<shell> -lc '…'` wrapper, which the shell passes on as written, else the
+ * command whole, a double-quoted wrapper too, so `run` gets byte for byte
+ * what the agent's shell would have run, with nothing decoded.
  */
-const commandToRun = (command: string): string => literalShellScript(command.trim()) ?? command;
+const commandToRun = (command: string): string =>
+  singleQuotedShellScript(command.trim()) ?? command;
 
 /** LIVE-14: reads the calling thread's `executionOptions.permissionMode`; null when bb has none. */
 export type PermissionModeOf = (threadId: string) => Promise<string | null>;

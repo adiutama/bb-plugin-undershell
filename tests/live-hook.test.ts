@@ -230,11 +230,23 @@ const ESCAPES = [
   'bash -lc "ls `npm test`"',
   '/bin/zsh -lc "ls ~ $HOME"',
   `/bin/zsh -lc ${doubleQuoted(runCommandFor("npm test"))}`,
+  // bash drops a backslash-newline inside double quotes.
+  "bash -lc \"echo 'first\\\nsecond'\"",
+  "bash -lc \"npm test 'first\\\nsecond'\"",
+  // zsh expands a word that starts with `=` to a command's path.
+  "npm test =ls",
+  "bash -lc 'npm test =ls'",
 ];
 
-describe("live output: what bash runs after the hook", () => {
-  it.each(ESCAPES)(
-    "LIVE-3, LIVE-4: for %j, bash runs only quick programs, or the suggested run gets the command whole",
+/** zsh, the shell agents run commands in on macOS; the zsh cases are skipped without it. */
+const ZSH = ["/bin/zsh", "/usr/bin/zsh"].find(existsSync);
+
+/** Codex's wrapper as the whole command: a shell called with one single-quoted script. */
+const SINGLE_QUOTED_WRAPPER = /^\s*(?:\/[\w.+-]+)*\/?(?:ba|z)?sh -lc (?:'[^']*'|\\')+\s*$/;
+
+describe.each(["bash", "zsh"] as const)("live output: what %s runs after the hook", (shell) => {
+  it.skipIf(shell === "zsh" && !ZSH).each(ESCAPES)(
+    "LIVE-3, LIVE-4: for %j, the shell runs only quick programs, or the suggested run gets the command byte for byte",
     async (command) => {
       const server = await startServer(servicesWorld(), servicesMachine());
       const decide = async (text: string) => {
@@ -245,7 +257,7 @@ describe("live output: what bash runs after the hook", () => {
       };
       const denial = await decide(command);
       if (denial === null) {
-        for (const words of programsIn(runInBash(command))) {
+        for (const words of programsIn(runIn(shell, command))) {
           expect(ranQuick(words), words.join(" ")).toBe(true);
         }
         return;
@@ -253,18 +265,13 @@ describe("live output: what bash runs after the hook", () => {
       const reason: string = denial.hookSpecificOutput.permissionDecisionReason;
       const suggested =
         /Run this instead: ([\s\S]*?)\nIt runs in this thread's terminal/.exec(reason)?.[1] ?? "";
-      // The command as it would have run: whole, or the script a wrapper's shell would get.
-      const scripts = runInBash(command)
-        .filter(([name]) => name === SHELL_SCRIPT)
-        .map(([, script]) => script);
+      // What the agent's shell would have run: the script a single-quoted wrapper's shell gets, else the command as written.
+      const script = runIn(shell, command).find(([name]) => name === SHELL_SCRIPT)?.[1];
+      const original = SINGLE_QUOTED_WRAPPER.test(command) ? script : command;
       for (const run of [suggested, `/bin/bash -lc ${shellWord(suggested)}`]) {
         expect(await decide(run), run).toBeNull();
-        const ran = programsIn(runInBash(run));
-        expect(ran.length, run).toBe(1);
-        const [bb, undershell, verb, dashes, ...given] = ran[0] ?? [];
-        expect([bb, undershell, verb, dashes]).toEqual(["bb", "undershell", "run", "--"]);
-        // One argument, or plain words that `run` joins back with one space.
-        expect([command, ...scripts.slice(0, 1)]).toContain(given.join(" "));
+        const ran = programsIn(runIn(shell, run));
+        expect(ran, run).toEqual([["bb", "undershell", "run", "--", original]]);
       }
     },
   );
@@ -308,20 +315,47 @@ const BUILTINS = spawnSync("/bin/bash", ["-c", "compgen -b"], { encoding: "utf8"
   .stdout.split("\n")
   .filter((name) => name !== "");
 
+/** The wrapper shells, and the shell each one's script runs in: zsh's in zsh where there is one. */
+const WRAPPERS: readonly (readonly [string, "bash" | "zsh"])[] = [
+  ["bash", "bash"],
+  ["sh", "bash"],
+  ["/bin/bash", "bash"],
+  ["/bin/sh", "bash"],
+  ["zsh", ZSH ? "zsh" : "bash"],
+  ["/bin/zsh", ZSH ? "zsh" : "bash"],
+];
+
+/** How a stubbed shell starts another one with its prelude, through `env` so the stub functions don't catch it. */
+const STUBBED = {
+  bash: '/usr/bin/env /bin/bash -c "$PRELUDE$2"',
+  zsh: `/usr/bin/env ${ZSH} -f -c "$ZPRELUDE$2"`,
+} as const;
+
 /**
- * A prelude that turns every builtin, and every unknown command, into a stub
+ * Preludes that turn every builtin, and every unknown command, into a stub
  * that records its words, and every `<shell> -lc <script>` wrapper (Codex's)
- * into one that records the script and runs it the same way, so nothing
- * really runs. A wrapper's script runs in bash, zsh's too, started through
- * `env` so the stub functions don't catch it.
+ * into one that records the script and runs it in that shell, stubbed the
+ * same way, so nothing really runs. zsh's builtins are disabled, so they
+ * reach the unknown-command stub.
  */
 const PRELUDE = [
   ...BUILTINS.map((name) => `${name}() { "$RECORD" ${name} "$@"; }`),
   'command_not_found_handle() { "$RECORD" "$@"; }',
-  ...["bash", "zsh", "sh", "/bin/bash", "/bin/zsh", "/bin/sh"].map(
-    (shell) =>
-      `${shell}() { case "$1:$#" in -lc:2) "$RECORD" '${SHELL_SCRIPT}' "$2"; /usr/bin/env /bin/bash -c "$PRELUDE$2" ;; *) "$RECORD" ${shell} "$@" ;; esac; }`,
+  ...WRAPPERS.map(
+    ([wrapper, runsIn]) =>
+      `${wrapper}() { case "$1:$#" in -lc:2) "$RECORD" '${SHELL_SCRIPT}' "$2"; ${STUBBED[runsIn]} ;; *) "$RECORD" ${wrapper} "$@" ;; esac; }`,
   ),
+  "",
+].join("\n");
+
+const ZPRELUDE = [
+  'command_not_found_handler() { "$RECORD" "$@"; }',
+  ...WRAPPERS.map(
+    ([wrapper, runsIn]) =>
+      `function ${wrapper} { if [[ $1 == -lc && $# == 2 ]]; then "$RECORD" '${SHELL_SCRIPT}' "$2"; ${STUBBED[runsIn]}; else "$RECORD" ${wrapper} "$@"; fi }`,
+  ),
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: a zsh parameter expansion, not a template.
+  "disable ${(k)builtins}",
   "",
 ].join("\n");
 
@@ -347,12 +381,12 @@ afterAll(() => {
 });
 
 /**
- * What bash runs for `command`, each program by its words, every program a
- * stub. It runs in a folder that holds files named `-f` and `--follow=name`,
+ * What the shell runs for `command`, each program by its words, every program
+ * a stub. It runs in a folder that holds files named `-f` and `--follow=name`,
  * with HOME set to `--follow=name`, so an expanded brace, glob or tilde shows
  * up in the words a program gets.
  */
-function runInBash(command: string): string[][] {
+function runIn(shell: "bash" | "zsh", command: string): string[][] {
   const { bin, record } = stubPrograms();
   const root = mkdtempSync(join(tmpdir(), "undershell-quick-"));
   try {
@@ -360,10 +394,14 @@ function runInBash(command: string): string[][] {
     mkdirSync(work);
     for (const name of ["-f", "--follow=name", "app.log"]) writeFileSync(join(work, name), "");
     const log = join(root, "ran.log");
-    const bash = spawnSync("/bin/bash", ["-c", PRELUDE + command], {
+    const [program, args] =
+      shell === "zsh"
+        ? [ZSH ?? "zsh", ["-f", "-c", ZPRELUDE + command]]
+        : ["/bin/bash", ["-c", PRELUDE + command]];
+    const ran = spawnSync(program, args, {
       cwd: work,
       encoding: "utf8",
-      env: { PATH: bin, LOG: log, RECORD: record, PRELUDE, HOME: "--follow=name" },
+      env: { PATH: bin, LOG: log, RECORD: record, PRELUDE, ZPRELUDE, HOME: "--follow=name" },
       timeout: 5000,
     });
     const text = existsSync(log) ? readFileSync(log, "utf8") : "";
@@ -372,7 +410,7 @@ function runInBash(command: string): string[][] {
       .filter((line) => line !== "")
       .map((line) => line.split("\0").slice(0, -1));
     // bash before 4 has no command_not_found_handle: it says so on stderr.
-    const missing = [...bash.stderr.matchAll(/: ([^:\n]+): command not found/g)].map(([, name]) => [
+    const missing = [...ran.stderr.matchAll(/: ([^:\n]+): command not found/g)].map(([, name]) => [
       name ?? "",
     ]);
     return [...recorded, ...missing];
@@ -389,7 +427,7 @@ describe("live output: the hook", () => {
     expect(output.hookSpecificOutput.hookEventName).toBe("PreToolUse");
     expect(output.hookSpecificOutput.permissionDecision).toBe("deny");
     const reason: string = output.hookSpecificOutput.permissionDecisionReason;
-    expect(reason).toContain("bb undershell run -- npm test");
+    expect(reason).toContain("bb undershell run -- 'npm test'");
     // LIVE-2: what the agent needs to know before it waits.
     expect(reason).toContain('terminal titled "npm test"');
     expect(reason).toMatch(/keeps running/);
@@ -400,13 +438,16 @@ describe("live output: the hook", () => {
     expect(output.hookSpecificOutput).not.toHaveProperty("updatedInput");
   });
 
-  it("LIVE-3: quotes a command with shell syntax as one argument, so it runs whole", async () => {
+  it("LIVE-3: single-quotes the command as one argument, so no shell expands any of it", async () => {
     const command = "npm test 2>&1 | tail -5";
     const result = await hook(command);
     const reason = JSON.parse(result.stdout ?? "").hookSpecificOutput.permissionDecisionReason;
     expect(reason).toContain(runCommandFor(command));
     expect(runCommandFor(command)).toBe("bb undershell run -- 'npm test 2>&1 | tail -5'");
     expect(runCommandFor("echo 'it'")).toBe("bb undershell run -- 'echo '\\''it'\\'''");
+    // Plain words too: zsh expands a word that starts with `=`.
+    expect(runCommandFor("npm test")).toBe("bb undershell run -- 'npm test'");
+    expect(runCommandFor("npm test =ls")).toBe("bb undershell run -- 'npm test =ls'");
   });
 
   it("LIVE-3: a bb undershell call lets only its own part run, not the parts after it", async () => {
@@ -420,7 +461,7 @@ describe("live output: the hook", () => {
   it("LIVE-3: reads a command Codex sends as <shell> -lc '…' as the command inside", async () => {
     const result = await hook("/bin/zsh -lc 'npm test'");
     const reason = JSON.parse(result.stdout ?? "").hookSpecificOutput.permissionDecisionReason;
-    expect(reason).toContain("Run this instead: bb undershell run -- npm test\n");
+    expect(reason).toContain("Run this instead: bb undershell run -- 'npm test'\n");
     // The suggested command, wrapped the same way, is let through: no deny loop.
     for (const command of [
       `bash -lc "bb undershell run -- 'npm test'"`,
@@ -442,6 +483,19 @@ describe("live output: the hook", () => {
       expect(output.hookSpecificOutput.permissionDecisionReason).toContain(
         `Run this instead: ${runCommandFor(command)}\n`,
       );
+    }
+  });
+
+  it("LIVE-3: gives run a single-quoted wrapper's script, and a double-quoted wrapper whole, decoding nothing", async () => {
+    for (const [command, run] of [
+      ["bash -lc 'npm test'", "npm test"],
+      ['bash -lc "npm test"', 'bash -lc "npm test"'],
+      [`/bin/zsh -lc "rg -n 'x' docs; npm test"`, `/bin/zsh -lc "rg -n 'x' docs; npm test"`],
+      ["bash -lc \"npm test 'a\\\nb'\"", "bash -lc \"npm test 'a\\\nb'\""],
+    ]) {
+      const reason = JSON.parse((await hook(command)).stdout || "null")?.hookSpecificOutput
+        .permissionDecisionReason;
+      expect(reason, command).toContain(`Run this instead: ${runCommandFor(run)}\n`);
     }
   });
 

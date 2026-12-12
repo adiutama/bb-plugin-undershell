@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { isRedirectedAttempt, unwrapCommand } from "../lib/commands-item";
 import { narrowRows } from "../lib/commands-view";
-import { routedCommand } from "../lib/live-commands";
+import { routedCommand, runCommandFor, terminalTitleFor } from "../lib/live-commands";
+import { linkTerminal } from "../lib/live-output";
+import { singleQuoted } from "../lib/shell-words";
 import {
   commandsWorld,
   completed,
@@ -50,6 +52,9 @@ describe("live output: Commands", () => {
     // A line break ends the wrapper's call: the CLI got only the words before it.
     expect(routedCommand("bb undershell run -- npm\ntest")).toBeNull();
     expect(routedCommand("bb undershell run -- npm\ttest")).toBe("npm test");
+    // zsh expands a word that starts with `=`, so the CLI got other words.
+    expect(routedCommand("bb undershell run -- npm test =ls")).toBeNull();
+    expect(routedCommand("bb undershell run -- 'npm test =ls'")).toBe("npm test =ls");
     expect(isRedirectedAttempt("npm test", "bb undershell run -- npm\ntest")).toBe(false);
     expect(unwrapCommand("bb undershell run -- npm test | cat")).toBe(
       "bb undershell run -- npm test | cat",
@@ -97,6 +102,31 @@ describe("live output: Commands", () => {
     );
     expect(isRedirectedAttempt("npm test", 'bb undershell run -- "npm test"')).toBe(true);
     expect(isRedirectedAttempt("npm test", null)).toBe(false);
+    // A double-quoted wrapper is given to run whole; older rows ran its script.
+    const wrapped = 'bash -lc "npm test"';
+    expect(isRedirectedAttempt(wrapped, runCommandFor(wrapped))).toBe(true);
+    expect(isRedirectedAttempt(wrapped, "bb undershell run -- npm test")).toBe(true);
+    expect(isRedirectedAttempt("bash -lc 'npm test'", runCommandFor("npm test"))).toBe(true);
+    expect(isRedirectedAttempt(wrapped, "bb undershell run -- npm run build")).toBe(false);
+  });
+
+  it("LIVE-12, LIVE-7: the row of a suggested run, bare or as Codex wraps it, links to the terminal run titles with its command", () => {
+    for (const command of ["npm test", "npm test =ls", 'bash -lc "npm test"', "echo 'it' | tail"]) {
+      const terminal = {
+        id: "term",
+        title: terminalTitleFor(command),
+        status: "running",
+        createdAt: T,
+      };
+      for (const recorded of [
+        runCommandFor(command),
+        `/bin/bash -lc ${singleQuoted(runCommandFor(command))}`,
+      ]) {
+        const row = { command: unwrapCommand(recorded), createdAt: T };
+        expect(row.command, recorded).toBe(command);
+        expect(linkTerminal(row, [terminal]), recorded).toBe(terminal);
+      }
+    }
   });
 
   it("LIVE-13, CMD-23: the redirected attempt is hidden, other denied commands are listed", async () => {
