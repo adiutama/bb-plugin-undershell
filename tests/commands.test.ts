@@ -8,6 +8,7 @@ import {
   unwrapCommand,
 } from "../lib/commands-item";
 import {
+  accepted,
   commandsWorld,
   completed,
   DAY,
@@ -21,6 +22,8 @@ import {
   said,
   startCommands,
   started,
+  turn,
+  turnStarted,
 } from "./fixtures/commands-world";
 import { thread } from "./fixtures/fake-bb";
 
@@ -47,6 +50,7 @@ const record = (overrides: Partial<CommandRecord>): CommandRecord => ({
   exitCode: 0,
   durationMs: null,
   messageSeq: 9,
+  turnId: "t1",
   truncated: false,
   ...overrides,
 });
@@ -62,12 +66,12 @@ describe("commands: what is listed", () => {
     });
     w.events = {
       thr_1: [
-        request(1, T),
-        item(2, "fileChange"),
-        item(3, "toolCall"),
-        item(4, "mcpToolCall"),
-        said(5, T + 5),
-        ...ran(6, T + 6, { id: "c1", command: "ls", exitCode: 0 }),
+        ...turn(1, T),
+        item(4, "fileChange"),
+        item(5, "toolCall"),
+        item(6, "mcpToolCall"),
+        said(7, T + 7),
+        ...ran(8, T + 8, { id: "c1", command: "ls", exitCode: 0 }),
       ],
     };
     const { page } = await startCommands(w);
@@ -93,7 +97,7 @@ describe("commands: what is listed", () => {
     w.events = Object.fromEntries(
       w.threads.map((t) => [
         t.id,
-        [request(1, T), ...ran(2, T + 1, { id: t.id, command: "ls", exitCode: 0 })],
+        [...turn(1, T), ...ran(4, T + 1, { id: t.id, command: "ls", exitCode: 0 })],
       ]),
     );
     const { page, sdk } = await startCommands(w);
@@ -123,7 +127,7 @@ describe("commands: what is listed", () => {
     );
     threads[500] = thread({ id: "thr_500", updatedAt: NOW - 1000 });
     const w = commandsWorld({ threads });
-    w.events = { thr_500: [request(1, T), ...ran(2, T, { id: "c", command: "ls", exitCode: 0 })] };
+    w.events = { thr_500: [...turn(1, T), ...ran(4, T, { id: "c", command: "ls", exitCode: 0 })] };
     const { page } = await startCommands(w);
     const view = page();
     await view.settle();
@@ -167,10 +171,10 @@ describe("commands: how a command reads", () => {
     const secret = "curl -H 'Authorization: Bearer sk-live-123' https://api.example.com";
     w.events = {
       thr_1: [
-        request(1, T),
-        ...ran(2, T + 1, { id: "codex", command: "/bin/zsh -lc 'npm run check'", exitCode: 0 }),
-        ...ran(4, T + 2, { id: "token", command: secret, exitCode: 0 }),
-        ...ran(6, T + 3, { id: "quoted", command: `/bin/zsh -lc "${secret}"`, exitCode: 0 }),
+        ...turn(1, T),
+        ...ran(4, T + 1, { id: "codex", command: "/bin/zsh -lc 'npm run check'", exitCode: 0 }),
+        ...ran(6, T + 2, { id: "token", command: secret, exitCode: 0 }),
+        ...ran(8, T + 3, { id: "quoted", command: `/bin/zsh -lc "${secret}"`, exitCode: 0 }),
       ],
     };
     const { page } = await startCommands(w);
@@ -185,10 +189,10 @@ describe("commands: how a command reads", () => {
     const w = commandsWorld();
     w.events = {
       thr_1: [
-        request(1, T),
-        ...ran(2, T + 1, { id: "first", command: "ls", exitCode: 0 }),
-        said(4, T + 2),
-        ...ran(5, T + 3, { id: "second", command: "pwd", exitCode: 0 }),
+        ...turn(1, T),
+        ...ran(4, T + 1, { id: "first", command: "ls", exitCode: 0 }),
+        said(6, T + 2),
+        ...ran(7, T + 3, { id: "second", command: "pwd", exitCode: 0 }),
       ],
     };
     const { page, emit } = await startCommands(w);
@@ -198,43 +202,43 @@ describe("commands: how a command reads", () => {
     // The agent spoke mid-turn: bb folds that message away, so the link is the request.
     expect(view.row("second").messageSeq).toBe(1);
     // Read later, after the newest seq read: the request comes from what was read before.
-    w.events.thr_1?.push(...ran(7, T + 4, { id: "third", command: "date", exitCode: 0 }));
+    w.events.thr_1?.push(...ran(9, T + 4, { id: "third", command: "date", exitCode: 0 }));
     emit("thread:changed", { entity: "thread", id: "thr_1", changes: ["events-appended"] });
     await view.settle();
     expect(view.row("third").messageSeq).toBe(1);
-    expect(view.row("third").seq).toBe(7);
+    expect(view.row("third").seq).toBe(9);
     // A new turn: its commands link to its own request.
     w.events.thr_1?.push(
-      request(9, T + 5),
-      ...ran(10, T + 6, { id: "fourth", command: "whoami", exitCode: 0 }),
+      ...turn(11, T + 5),
+      ...ran(14, T + 6, { id: "fourth", command: "whoami", exitCode: 0 }),
     );
     emit("thread:changed", { entity: "thread", id: "thr_1", changes: ["events-appended"] });
     await view.settle();
-    expect(view.row("fourth").messageSeq).toBe(9);
+    expect(view.row("fourth").messageSeq).toBe(11);
   });
 
   it("CMD-6: an index stored before commands linked to their turn's request is emptied and read again", async () => {
     const w = commandsWorld();
     w.events = {
       thr_1: [
-        request(1, T),
-        ...ran(2, T + 1, { id: "first", command: "ls", exitCode: 0 }),
-        said(4, T + 2),
-        ...ran(5, T + 3, { id: "second", command: "pwd", exitCode: 0 }),
+        ...turn(1, T),
+        ...ran(4, T + 1, { id: "first", command: "ls", exitCode: 0 }),
+        said(6, T + 2),
+        ...ran(7, T + 3, { id: "second", command: "pwd", exitCode: 0 }),
       ],
     };
     // As the earlier version left it: its 3 migrations, every event read, and
     // "second" linked to the agent's message, plus a row no event backs.
     const stale = (db: any) => {
       db.prepare(
-        `INSERT INTO command_threads VALUES ('thr_1', 6, 1, NULL, 1, 4, 1, ${NOW - 1000})`,
+        `INSERT INTO command_threads VALUES ('thr_1', 8, 1, NULL, 1, 6, 1, ${NOW - 1000})`,
       ).run();
       const row = db.prepare(
         `INSERT INTO command_rows VALUES ('thr_1', ?, ${T}, ?, ${T}, ?, ${T}, ?, '', 'completed',
           NULL, 0, NULL, ?, 0, ?)`,
       );
-      row.run("second", 5, 6, "pwd", 4, 1);
-      row.run("ghost", 7, 8, "rm -rf build", 4, 2);
+      row.run("second", 7, 8, "pwd", 6, 1);
+      row.run("ghost", 9, 10, "rm -rf build", 6, 2);
     };
     const server = await startCommands(w, {}, (storage) => {
       const db = storage.database();
@@ -249,15 +253,130 @@ describe("commands: how a command reads", () => {
     expect(readsOf(server.sdk, "thr_1").length).toBeGreaterThan(0);
   });
 
+  it("CMD-6: a request accepted into the running turn (a steer) never becomes the link", async () => {
+    const w = commandsWorld();
+    // The first read ends between the turn's start and its first input.
+    w.events = { thr_1: [request(1, T), turnStarted(2, T, "t1")] };
+    const server = await startCommands(w);
+    const view = server.page();
+    await view.settle();
+    w.events.thr_1?.push(
+      accepted(3, T, "t1", 1),
+      ...ran(4, T + 1, { id: "before", command: "ls", exitCode: 0 }),
+      request(6, T + 2),
+      accepted(7, T + 2, "t1", 6),
+      ...ran(8, T + 3, { id: "after", command: "pwd", exitCode: 0 }),
+    );
+    server.emit("thread:changed", { id: "thr_1", changes: ["events-appended"] });
+    await view.settle();
+    expect(view.row("before").messageSeq).toBe(1);
+    expect(view.row("after").messageSeq).toBe(1);
+    // Read in one backward pass, as a fresh index reads it.
+    const fresh = (await startCommands(w)).page();
+    await fresh.settle();
+    expect(fresh.row("after").messageSeq).toBe(1);
+  });
+
+  it("CMD-6: a request sent during a turn that bb starts a new turn with links that turn's commands only", async () => {
+    const w = commandsWorld();
+    // An `auto` request: sent while t1 runs, accepted when t2 starts.
+    w.events = {
+      thr_1: [
+        ...turn(1, T, "t1"),
+        request(4, T + 1),
+        started(5, T + 2, { id: "slow", command: "npm test" }),
+      ],
+    };
+    const server = await startCommands(w);
+    const view = server.page();
+    await view.settle();
+    w.events.thr_1?.push(
+      turnStarted(6, T + 3, "t2"),
+      accepted(7, T + 3, "t2", 4),
+      // t1's command completes after t2 started.
+      {
+        ...completed(8, T + 4, { id: "slow", command: "npm test", exitCode: 0 }),
+        scope: { kind: "turn", turnId: "t1" },
+      },
+      ...ran(9, T + 5, { id: "next", command: "ls", exitCode: 0 }),
+    );
+    server.emit("thread:changed", { id: "thr_1", changes: ["events-appended"] });
+    await view.settle();
+    expect(view.row("slow").messageSeq).toBe(1);
+    expect(view.row("next").messageSeq).toBe(4);
+    const fresh = (await startCommands(w)).page();
+    await fresh.settle();
+    expect(fresh.row("slow").messageSeq).toBe(1);
+    expect(fresh.row("next").messageSeq).toBe(4);
+  });
+
+  it("CMD-6: a backward read past a steer before the window goes on to the request that started the turn", async () => {
+    const old = SINCE - DAY;
+    const w = commandsWorld();
+    w.events = {
+      thr_1: [
+        ...turn(1, old - DAY, "t1"),
+        ...ran(4, old - DAY, { id: "ancient", command: "ls", exitCode: 0 }),
+        ...turn(6, old, "t6"),
+        ...ran(9, old, { id: "early", command: "ls", exitCode: 0 }),
+        request(11, old),
+        accepted(12, old, "t6", 11),
+        ...ran(13, T, { id: "late", command: "pwd", exitCode: 0 }),
+      ],
+    };
+    const { page, sdk } = await startCommands(w, { pageSize: 2 });
+    const view = page();
+    await view.settle();
+    expect(view.list().map((row) => row.itemId)).toEqual(["late"]);
+    expect(view.row("late").messageSeq).toBe(6);
+    // Past the steer at 11, back to t6's request at 6 (the page before 7), and no further.
+    expect(readsOf(sdk, "thr_1").map((args: any) => args.beforeSeq)).toEqual([
+      undefined,
+      "13",
+      "11",
+      "9",
+      "7",
+    ]);
+  });
+
+  it("CMD-6: an index stored before steers were told apart is emptied and read again", async () => {
+    const w = commandsWorld();
+    w.events = {
+      thr_1: [
+        ...turn(1, T),
+        request(4, T + 1),
+        accepted(5, T + 1, "t1", 4),
+        ...ran(6, T + 2, { id: "after", command: "pwd", exitCode: 0 }),
+      ],
+    };
+    // As the earlier version left it: its 4 migrations, every event read, and
+    // "after" linked to the steer.
+    const server = await startCommands(w, {}, (storage) => {
+      const db = storage.database();
+      storage.migrate(db, MIGRATIONS.slice(0, 4));
+      db.prepare(
+        `INSERT INTO command_threads VALUES ('thr_1', 7, 1, NULL, 1, 4, 4, ${NOW - 1000})`,
+      ).run();
+      db.prepare(
+        `INSERT INTO command_rows VALUES ('thr_1', 'after', ${T}, 6, ${T}, 7, ${T}, 'pwd', '',
+          'completed', NULL, 0, NULL, 4, 0, 1)`,
+      ).run();
+    });
+    const view = server.page();
+    await view.settle();
+    expect(view.row("after").messageSeq).toBe(1);
+    expect(readsOf(server.sdk, "thr_1").length).toBeGreaterThan(0);
+  });
+
   it("CMD-7: the outcome is the exit code, else running, no result recorded, denied, or the status", () => {
-    const idle = { turnActive: false, lastRequestSeq: 1 };
-    const active = { turnActive: true, lastRequestSeq: 1 };
+    const idle = { turnActive: false, turnId: "t1" };
+    const active = { turnActive: true, turnId: "t1" };
     const unfinished = record({ completedSeq: null, completedAt: null, exitCode: null });
     expect(commandOutcome(record({ exitCode: 1 }), idle)).toEqual({ kind: "exit", code: 1 });
     expect(commandOutcome(unfinished, active)).toEqual({ kind: "running" });
     expect(commandOutcome(unfinished, idle)).toEqual({ kind: "no-result" });
     // Its turn is over once a later turn started, even while that one runs.
-    expect(commandOutcome(unfinished, { turnActive: true, lastRequestSeq: 20 })).toEqual({
+    expect(commandOutcome(unfinished, { turnActive: true, turnId: "t2" })).toEqual({
       kind: "no-result",
     });
     const noExit = { exitCode: null, status: "interrupted" };
@@ -276,9 +395,9 @@ describe("commands: how a command reads", () => {
     });
     w.events = {
       thr_1: [
-        request(1, T),
-        ...ran(2, T + 1, { id: "done", command: "ls", exitCode: 2 }),
-        started(4, T + 2, { id: "dev", command: "npm run dev" }),
+        ...turn(1, T),
+        ...ran(4, T + 1, { id: "done", command: "ls", exitCode: 2 }),
+        started(6, T + 2, { id: "dev", command: "npm run dev" }),
       ],
     };
     const { page, emit } = await startCommands(w);
@@ -295,6 +414,29 @@ describe("commands: how a command reads", () => {
     expect(view.row("dev").outcome).toEqual({ kind: "no-result" });
   });
 
+  it("CMD-7: a command stays running across a steer, and shows no result recorded once a new turn starts", async () => {
+    const w = commandsWorld({
+      threads: [thread({ id: "thr_1", status: "active", updatedAt: NOW - 1000 })],
+    });
+    w.events = {
+      thr_1: [
+        ...turn(1, T, "t1"),
+        started(4, T + 1, { id: "dev", command: "npm run dev" }),
+        request(5, T + 2),
+        accepted(6, T + 2, "t1", 5),
+      ],
+    };
+    const server = await startCommands(w);
+    const view = server.page();
+    await view.settle();
+    expect(view.row("dev").outcome).toEqual({ kind: "running" });
+    // A new turn while the thread stays active: dev's turn is over.
+    w.events.thr_1?.push(...turn(7, T + 3, "t2"));
+    server.emit("thread:changed", { id: "thr_1", changes: ["events-appended"] });
+    await view.settle();
+    expect(view.row("dev").outcome).toEqual({ kind: "no-result" });
+  });
+
   it("CMD-7: a denied command with no exit code shows denied", async () => {
     const w = commandsWorld();
     const denied = {
@@ -303,7 +445,7 @@ describe("commands: how a command reads", () => {
       status: "interrupted",
       approvalStatus: "denied",
     };
-    w.events = { thr_1: [request(1, T), started(2, T, denied), completed(3, T, denied)] };
+    w.events = { thr_1: [...turn(1, T), started(4, T, denied), completed(5, T, denied)] };
     const { page } = await startCommands(w);
     const view = page();
     await view.settle();
@@ -322,11 +464,11 @@ describe("commands: how a command reads", () => {
     });
     w.events = {
       thr_1: [
-        request(1, T),
-        ...ran(2, T, { id: "codex", command: "ls", cwd: "/Users/me/kai/apps", exitCode: 0 }),
-        ...ran(4, T, { id: "claude", command: "ls", exitCode: 0 }),
+        ...turn(1, T),
+        ...ran(4, T, { id: "codex", command: "ls", cwd: "/Users/me/kai/apps", exitCode: 0 }),
+        ...ran(6, T, { id: "claude", command: "ls", exitCode: 0 }),
       ],
-      thr_gone: [request(1, T), ...ran(2, T, { id: "lost", command: "ls", exitCode: 0 })],
+      thr_gone: [...turn(1, T), ...ran(4, T, { id: "lost", command: "ls", exitCode: 0 })],
     };
     const { page } = await startCommands(w);
     const view = page();
@@ -354,8 +496,8 @@ describe("commands: how a command reads", () => {
     };
     w.events = {
       thr_1: [
-        request(1, T),
-        ...ran(2, T, {
+        ...turn(1, T),
+        ...ran(4, T, {
           id: "big",
           command: "npm test",
           exitCode: 1,
@@ -363,8 +505,8 @@ describe("commands: how a command reads", () => {
           aggregatedOutput: "FAIL cost-sheet.test.ts",
           truncation,
         }),
-        ...ran(4, T, { id: "small", command: "ls", exitCode: 0, aggregatedOutput: "a\nb" }),
-        started(6, T, { id: "dev", command: "npm run dev" }),
+        ...ran(6, T, { id: "small", command: "ls", exitCode: 0, aggregatedOutput: "a\nb" }),
+        started(8, T, { id: "dev", command: "npm run dev" }),
       ],
     };
     const { page, call } = await startCommands(w);
@@ -398,12 +540,12 @@ describe("commands: reading threads", () => {
     const old = NOW - 9 * DAY;
     w.events = {
       thr_1: [
-        request(1, old - DAY),
-        ...ran(2, old - DAY, { id: "ancient", command: "ls", exitCode: 0 }),
-        request(4, old),
-        ...ran(5, old, { id: "old", command: "ls", exitCode: 0 }),
-        request(7, NOW - 2 * DAY),
-        ...ran(8, NOW - 2 * DAY, { id: "recent", command: "ls", exitCode: 0 }),
+        ...turn(1, old - DAY),
+        ...ran(4, old - DAY, { id: "ancient", command: "ls", exitCode: 0 }),
+        ...turn(6, old),
+        ...ran(9, old, { id: "old", command: "ls", exitCode: 0 }),
+        ...turn(11, NOW - 2 * DAY),
+        ...ran(14, NOW - 2 * DAY, { id: "recent", command: "ls", exitCode: 0 }),
       ],
     };
     const { page, sdk } = await startCommands(w, { pageSize: 2 });
@@ -413,7 +555,7 @@ describe("commands: reading threads", () => {
     // Newest first, and never further back than the turn that began before the window.
     const reads = readsOf(sdk, "thr_1");
     expect(reads.every((args: any) => args.order === "desc")).toBe(true);
-    expect(reads.map((args: any) => args.beforeSeq)).toEqual([undefined, "8", "6"]);
+    expect(reads.map((args: any) => args.beforeSeq)).toEqual([undefined, "14", "12", "10", "8"]);
     expect(answer.progress).toMatchObject({ total: 1, read: 1, failed: [], reading: false });
     expect(answer.earliest).toBe(NOW - DAY);
   });
@@ -441,29 +583,29 @@ describe("commands: reading threads", () => {
       Array.from({ length: count }, (_, i) =>
         ran(from + 2 * i, T + i, { id: `c${from + 2 * i}`, command: "ls", exitCode: 0 }),
       ).flat();
-    const w = commandsWorld({ events: { thr_1: [request(1, T), ...commands(2, 1500)] } });
+    const w = commandsWorld({ events: { thr_1: [...turn(1, T), ...commands(4, 1500)] } });
     const { page, sdk, emit } = await startCommands(w);
     const view = page();
     const answer = await view.settle();
     expect(answer.progress).toMatchObject({ total: 1, read: 1, failed: [] });
     expect(view.rows.size).toBe(1500);
     const back = readsOf(sdk, "thr_1");
-    // Newest first from seq 3001, each page before the last seq of the one before.
+    // Newest first from seq 3003, each page before the last seq of the one before.
     expect(back.map((args: any) => args.beforeSeq)).toEqual([
       undefined,
-      ...Array.from({ length: 30 }, (_, i) => String(2902 - 100 * i)),
+      ...Array.from({ length: 30 }, (_, i) => String(2904 - 100 * i)),
     ]);
     // Forward from the newest seq read, a page at a time.
-    w.events?.thr_1.push(...commands(3002, 150));
+    w.events?.thr_1.push(...commands(3004, 150));
     emit("thread:changed", { entity: "thread", id: "thr_1", changes: ["events-appended"] });
     await view.settle();
     expect(view.rows.size).toBe(1650);
     const forward = readsOf(sdk, "thr_1").slice(back.length);
     expect(forward.map((args: any) => [args.order, args.afterSeq])).toEqual([
-      ["asc", "3001"],
-      ["asc", "3101"],
-      ["asc", "3201"],
-      ["asc", "3301"],
+      ["asc", "3003"],
+      ["asc", "3103"],
+      ["asc", "3203"],
+      ["asc", "3303"],
     ]);
     expect(readsOf(sdk, "thr_1").every((args: any) => args.limit === "100")).toBe(true);
   });
@@ -472,10 +614,10 @@ describe("commands: reading threads", () => {
     const w = commandsWorld();
     w.events = {
       thr_1: [
-        request(1, NOW - 10 * DAY),
-        ...ran(2, NOW - 10 * DAY, { id: "older", command: "ls", exitCode: 0 }),
-        request(4, NOW - 2 * DAY),
-        ...ran(5, NOW - 2 * DAY, { id: "recent", command: "ls", exitCode: 0 }),
+        ...turn(1, NOW - 10 * DAY),
+        ...ran(4, NOW - 10 * DAY, { id: "older", command: "ls", exitCode: 0 }),
+        ...turn(6, NOW - 2 * DAY),
+        ...ran(9, NOW - 2 * DAY, { id: "recent", command: "ls", exitCode: 0 }),
       ],
     };
     const { call } = await startCommands(w);
@@ -492,8 +634,8 @@ describe("commands: reading threads", () => {
     const w = commandsWorld();
     w.events = {
       thr_1: [
-        request(1, T),
-        ...[2, 4, 6, 8, 10].flatMap((seq) =>
+        ...turn(1, T),
+        ...[4, 6, 8, 10, 12].flatMap((seq) =>
           ran(seq, T + seq, { id: `c${seq}`, command: "ls", exitCode: 0 }),
         ),
       ],
@@ -507,15 +649,15 @@ describe("commands: reading threads", () => {
     const second = await view.sync();
     expect(second).toMatchObject({ reset: false, more: true });
     await view.settle();
-    expect(view.list().map((row) => row.itemId)).toEqual(["c10", "c8", "c6", "c4", "c2"]);
+    expect(view.list().map((row) => row.itemId)).toEqual(["c12", "c10", "c8", "c6", "c4"]);
   });
 
   it("CMD-16: later reads start after the newest seq read, across restarts", async () => {
     const w = commandsWorld();
-    w.events = { thr_1: [request(1, T), ...ran(2, T, { id: "a", command: "ls", exitCode: 0 })] };
+    w.events = { thr_1: [...turn(1, T), ...ran(4, T, { id: "a", command: "ls", exitCode: 0 })] };
     const server = await startCommands(w);
     await server.page().settle();
-    w.events.thr_1?.push(...ran(4, T + 10, { id: "b", command: "pwd", exitCode: 0 }));
+    w.events.thr_1?.push(...ran(6, T + 10, { id: "b", command: "pwd", exitCode: 0 }));
     const [t] = w.threads;
     if (t) t.updatedAt = NOW;
     const call = await server.restart();
@@ -524,7 +666,7 @@ describe("commands: reading threads", () => {
     await view.settle();
     expect(view.list().map((row) => row.itemId)).toEqual(["b", "a"]);
     const reads = readsOf(server.sdk, "thr_1");
-    expect(reads).toEqual([expect.objectContaining({ order: "asc", afterSeq: "3" })]);
+    expect(reads).toEqual([expect.objectContaining({ order: "asc", afterSeq: "5" })]);
   });
 
   it("CMD-16: a thread bb no longer lists is dropped with its rows", async () => {
@@ -535,8 +677,8 @@ describe("commands: reading threads", () => {
       ],
     });
     w.events = {
-      thr_1: [request(1, T), ...ran(2, T, { id: "a", command: "ls", exitCode: 0 })],
-      thr_2: [request(1, T), ...ran(2, T, { id: "b", command: "ls", exitCode: 0 })],
+      thr_1: [...turn(1, T), ...ran(4, T, { id: "a", command: "ls", exitCode: 0 })],
+      thr_2: [...turn(1, T), ...ran(4, T, { id: "b", command: "ls", exitCode: 0 })],
     };
     const { page, emit, call } = await startCommands(w);
     const view = page();
@@ -557,11 +699,11 @@ describe("commands: reading threads", () => {
 
   it("CMD-17: a thread bb reports changed is read again at the next sync, and only new rows are sent", async () => {
     const w = commandsWorld();
-    w.events = { thr_1: [request(1, T), ...ran(2, T, { id: "a", command: "ls", exitCode: 0 })] };
+    w.events = { thr_1: [...turn(1, T), ...ran(4, T, { id: "a", command: "ls", exitCode: 0 })] };
     const { page, emit, sdk } = await startCommands(w);
     const view = page();
     await view.settle();
-    w.events.thr_1?.push(...ran(4, T + 10, { id: "b", command: "pwd", exitCode: 0 }));
+    w.events.thr_1?.push(...ran(6, T + 10, { id: "b", command: "pwd", exitCode: 0 }));
     sdk.threads.events.list.mockClear();
     emit("thread:changed", {
       entity: "thread",
@@ -571,7 +713,7 @@ describe("commands: reading threads", () => {
     });
     await view.sync();
     await view.settle();
-    expect(readsOf(sdk, "thr_1")).toEqual([expect.objectContaining({ afterSeq: "3" })]);
+    expect(readsOf(sdk, "thr_1")).toEqual([expect.objectContaining({ afterSeq: "5" })]);
     expect(view.list().map((row) => row.itemId)).toEqual(["b", "a"]);
     // Nothing changed since: an empty answer.
     const quiet = await view.sync();
@@ -693,8 +835,8 @@ describe("commands: reading threads", () => {
       ],
     });
     w.events = {
-      thr_ok: [request(1, T), ...ran(2, T, { id: "a", command: "ls", exitCode: 0 })],
-      thr_bad: [request(1, T), ...ran(2, T, { id: "b", command: "ls", exitCode: 0 })],
+      thr_ok: [...turn(1, T), ...ran(4, T, { id: "a", command: "ls", exitCode: 0 })],
+      thr_bad: [...turn(1, T), ...ran(4, T, { id: "b", command: "ls", exitCode: 0 })],
     };
     const { page, sdk, call } = await startCommands(w);
     const list = sdk.threads.events.list.getMockImplementation();
@@ -747,12 +889,12 @@ describe("commands: reading threads", () => {
 describe("commands: sync regressions", () => {
   it("CMD-19: Retry reads a failed forward update with unchanged listing metadata", async () => {
     const w = commandsWorld({
-      events: { thr_1: [request(1, T), ...ran(2, T, { id: "first", command: "pwd" })] },
+      events: { thr_1: [...turn(1, T), ...ran(4, T, { id: "first", command: "pwd" })] },
     });
     const server = await startCommands(w);
     const view = server.page();
     await view.settle();
-    w.events?.thr_1.push(...ran(4, T + 2000, { id: "second", command: "ls" }));
+    w.events?.thr_1.push(...ran(6, T + 2000, { id: "second", command: "ls" }));
     server.sdk.threads.events.list.mockRejectedValueOnce(new Error("bb is busy"));
     server.emit("thread:changed", { id: "thr_1", changes: ["events-appended"] });
     await view.sync();
@@ -761,20 +903,20 @@ describe("commands: sync regressions", () => {
     await server.call("commands.retry");
     await view.settle();
     expect(view.row("second")).toBeDefined();
-    expect(readsOf(server.sdk, "thr_1").at(-1)).toMatchObject({ afterSeq: "3" });
+    expect(readsOf(server.sdk, "thr_1").at(-1)).toMatchObject({ afterSeq: "5" });
   });
 
   it("CMD-17: reads a previously out-of-window thread when an append is reported", async () => {
     const old = SINCE - DAY;
     const dormant = thread({ id: "thr_1", updatedAt: old, createdAt: old });
-    const w = commandsWorld({ threads: [dormant], events: { thr_1: [request(1, old)] } });
+    const w = commandsWorld({ threads: [dormant], events: { thr_1: turn(1, old) } });
     const server = await startCommands(w);
     const view = server.page();
     await view.settle();
     expect(readsOf(server.sdk, "thr_1")).toEqual([]);
 
     dormant.updatedAt = NOW;
-    w.events?.thr_1.push(request(2, T), ...ran(3, T, { id: "fresh", command: "pwd" }));
+    w.events?.thr_1.push(...turn(4, T), ...ran(7, T, { id: "fresh", command: "pwd" }));
     server.emit("thread:changed", {
       id: dormant.id,
       changes: ["events-appended"],
@@ -813,7 +955,7 @@ describe("commands: sync regressions", () => {
     const old = SINCE - DAY;
     const w = commandsWorld({
       threads: [thread({ id: "thr_1", updatedAt: old, createdAt: old })],
-      events: { thr_1: [request(1, old), ...ran(2, old, { id: "older", command: "pwd" })] },
+      events: { thr_1: [...turn(1, old), ...ran(4, old, { id: "older", command: "pwd" })] },
     });
     const server = await startCommands(w);
     const deep = server.page(old - DAY);
@@ -832,7 +974,7 @@ describe("commands: sync regressions", () => {
     const w = commandsWorld({
       threads: [...filler, target],
       events: {
-        thr_boundary: [request(1, T), ...ran(2, T, { id: "history", command: "pwd" })],
+        thr_boundary: [...turn(1, T), ...ran(4, T, { id: "history", command: "pwd" })],
       },
     });
     const server = await startCommands(w);
@@ -859,7 +1001,7 @@ describe("commands: sync regressions", () => {
 
   it("CMD-18: a failed first listing after restart withholds rows until their thread arrives", async () => {
     const w = commandsWorld({
-      events: { thr_1: [request(1, T), ...ran(2, T, { id: "cached", command: "pwd" })] },
+      events: { thr_1: [...turn(1, T), ...ran(4, T, { id: "cached", command: "pwd" })] },
     });
     const server = await startCommands(w);
     await server.page().settle();

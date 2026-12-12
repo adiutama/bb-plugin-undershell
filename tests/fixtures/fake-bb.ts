@@ -24,6 +24,8 @@ export interface FakeEvent {
   createdAt: number;
   type: string;
   data?: unknown;
+  /** bb's scope; unless set, the turn running at `seq` for turn and item events, else the thread. */
+  scope?: { kind: "thread" } | { kind: "turn"; turnId: string };
 }
 
 export interface FakeEnvironment {
@@ -150,16 +152,30 @@ function eventList(w: World, args: EventsListArgs) {
   }
   const after = args.afterSeq === undefined ? -Infinity : Number(args.afterSeq);
   const before = args.beforeSeq === undefined ? Infinity : Number(args.beforeSeq);
-  const matching = (w.events?.[args.threadId] ?? [])
+  const matching = scoped(w.events?.[args.threadId] ?? [])
     .filter((e) => e.seq > after && e.seq < before)
     .filter((e) => !args.types || args.types.includes(e.type))
     .sort((a, b) => (args.order === "desc" ? b.seq - a.seq : a.seq - b.seq));
   return matching.slice(0, Number(args.limit ?? BB_EVENTS_PER_PAGE)).map((e) => ({
     id: `evt_${e.seq}`,
-    scope: { kind: "thread" },
     threadId: args.threadId,
     ...e,
   }));
+}
+
+const TURN_SCOPED = /^(turn|item)\//;
+
+/** Each event with bb's scope: a turn or item event belongs to the turn started last before it. */
+function scoped(events: readonly FakeEvent[]): FakeEvent[] {
+  let turnId: string | null = null;
+  return [...events]
+    .sort((a, b) => a.seq - b.seq)
+    .map((e) => {
+      if (e.type === "turn/started" && e.scope?.kind === "turn") turnId = e.scope.turnId;
+      if (e.scope) return e;
+      const scope = turnId && TURN_SCOPED.test(e.type) ? { kind: "turn" as const, turnId } : null;
+      return { ...e, scope: scope ?? { kind: "thread" as const } };
+    });
 }
 
 type Listener = (event: any) => void;
