@@ -26,6 +26,14 @@ describe("agent surface: live output", () => {
     expect(skill).toMatch(/Otherwise start it with `up`/);
   });
 
+  it("LIVE-16: the skill says not to run a command another hook or a permission rule blocked through run", async () => {
+    const skill = await readFile("skills/undershell/SKILL.md", "utf8");
+    const long = skill.slice(skill.indexOf("## Long commands"), skill.indexOf("## Labelling"));
+    expect(long).toMatch(
+      /another hook or a permission rule[\s\S]*never[\s\S]*`bb undershell run`/i,
+    );
+  });
+
   it("AGENT-11: the CLI lists run, up, setup and hook, each with its own help", async () => {
     const server = await startServer(servicesWorld(), servicesMachine());
     const help = await server.runCli(["--help"]);

@@ -141,13 +141,14 @@ export function routedCommand(recorded: string): string | null {
   return argument === "" ? null : cliArgument(argument);
 }
 
-/** What the hook tells the agent (LIVE-2, LIVE-3). */
+/** What the hook tells the agent (LIVE-2, LIVE-3, LIVE-16). */
 function denyReason(command: string): string {
   const title = terminalTitleFor(command);
   return [
     `Undershell runs long commands in a bb terminal, so the user can watch them live. Run this instead: ${runCommandFor(command)}`,
     `It runs in this thread's terminal titled "${title}" and returns the output and exit code when it ends.`,
     "If your wait is cut off (a tool timeout), the command keeps running in that terminal; give the Bash tool a longer timeout for a long command.",
+    "If another hook or a permission rule blocked this command, that block stands: do not run it through bb undershell run.",
   ].join("\n");
 }
 

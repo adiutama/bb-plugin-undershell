@@ -116,6 +116,9 @@ describe("live output: the hook", () => {
     expect(reason).toContain('terminal titled "npm test"');
     expect(reason).toMatch(/keeps running/);
     expect(reason).toMatch(/longer (Bash )?timeout/i);
+    // LIVE-16: another guard's block stands.
+    expect(reason).toMatch(/another hook or a permission rule blocked/);
+    expect(reason).toMatch(/do not run it through bb undershell run/i);
     expect(output.hookSpecificOutput).not.toHaveProperty("updatedInput");
   });
 

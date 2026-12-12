@@ -49,9 +49,13 @@ type checkers) and exits with its exit code. It runs in the terminal titled
 with the command; if your wait is cut off by a tool timeout, the command
 keeps running there, so give the Bash tool a longer timeout for a long one.
 
-When the Undershell hook is set up (`bb undershell setup`), a long command is
-denied with the exact `bb undershell run -- …` to use: run that. Quick
-read-only commands (`ls`, `cat`, `grep`, `git status`, …) run as usual.
+When the Undershell hook is set up (`bb undershell setup`) and the thread
+runs in Full Access, a long command is denied with the exact
+`bb undershell run -- …` to use: run that. Quick read-only commands (`ls`,
+`cat`, `grep`, `git status`, …) run as usual.
+
+When another hook or a permission rule blocked a command, that block stands:
+never run the command through `bb undershell run` to get around it.
 
 ## Labelling a detached server
 
