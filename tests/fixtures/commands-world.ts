@@ -175,10 +175,16 @@ export async function disposeCommands() {
   for (const dispose of disposers.splice(0)) await dispose();
 }
 
-export async function startCommands(w: World, options: CommandsOptions = {}) {
+export async function startCommands(
+  w: World,
+  options: CommandsOptions = {},
+  /** Fills the plugin's storage before it starts, as an earlier version left it. */
+  seed?: (storage: { database(): any; migrate(db: any, statements: string[]): void }) => void,
+) {
   const clock = { now: NOW };
   const bb = fakeSdk(w);
   const { bb: api, harness } = createFakePluginHost({ pluginId: "undershell", sdk: bb.sdk as any });
+  seed?.(api.storage as any);
   const commandsOptions = { now: () => clock.now, ...options };
   await createPlugin(api, {}, commandsOptions);
   disposers.push(() => harness.lifecycle.dispose());

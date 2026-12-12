@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { MIGRATIONS } from "../lib/commands";
 import {
   type CommandRecord,
   commandDuration,
@@ -210,6 +211,42 @@ describe("commands: how a command reads", () => {
     emit("thread:changed", { entity: "thread", id: "thr_1", changes: ["events-appended"] });
     await view.settle();
     expect(view.row("fourth").messageSeq).toBe(9);
+  });
+
+  it("CMD-6: an index stored before commands linked to their turn's request is emptied and read again", async () => {
+    const w = commandsWorld();
+    w.events = {
+      thr_1: [
+        request(1, T),
+        ...ran(2, T + 1, { id: "first", command: "ls", exitCode: 0 }),
+        said(4, T + 2),
+        ...ran(5, T + 3, { id: "second", command: "pwd", exitCode: 0 }),
+      ],
+    };
+    // As the earlier version left it: its 3 migrations, every event read, and
+    // "second" linked to the agent's message, plus a row no event backs.
+    const stale = (db: any) => {
+      db.prepare(
+        `INSERT INTO command_threads VALUES ('thr_1', 6, 1, NULL, 1, 4, 1, ${NOW - 1000})`,
+      ).run();
+      const row = db.prepare(
+        `INSERT INTO command_rows VALUES ('thr_1', ?, ${T}, ?, ${T}, ?, ${T}, ?, '', 'completed',
+          NULL, 0, NULL, ?, 0, ?)`,
+      );
+      row.run("second", 5, 6, "pwd", 4, 1);
+      row.run("ghost", 7, 8, "rm -rf build", 4, 2);
+    };
+    const server = await startCommands(w, {}, (storage) => {
+      const db = storage.database();
+      storage.migrate(db, MIGRATIONS.slice(0, 3));
+      stale(db);
+    });
+    const view = server.page();
+    await view.settle();
+    expect(view.list().map((row) => row.itemId)).toEqual(["second", "first"]);
+    expect(view.row("second").messageSeq).toBe(1);
+    // Read again from the start.
+    expect(readsOf(server.sdk, "thr_1").length).toBeGreaterThan(0);
   });
 
   it("CMD-7: the outcome is the exit code, else running, no result recorded, denied, or the status", () => {
