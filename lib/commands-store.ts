@@ -39,11 +39,14 @@ type Listener = () => void;
 
 const EMPTY: Index = { rows: new Map(), threads: new Map() };
 
-/** The index after one answer's rows, threads and removals. */
+/** The index after one answer's rows, threads and removals; the same index when it brings none. */
 function applyAnswer(
   index: Index,
   answer: Pick<CommandsSync, "rows" | "threads" | "removedThreadIds">,
 ): Index {
+  const empty =
+    answer.rows.length === 0 && answer.threads.length === 0 && answer.removedThreadIds.length === 0;
+  if (empty) return index;
   const rows = new Map(index.rows);
   const threads = new Map(index.threads);
   for (const row of answer.rows) rows.set(rowKey(row), row);
@@ -68,6 +71,17 @@ function keepFailed(shown: Index, next: Index, failed: readonly string[]): Index
   const rows = new Map(next.rows);
   for (const [key, row] of shown.rows) if (kept.has(row.threadId)) rows.set(key, row);
   return { rows, threads };
+}
+
+function sameProgress(a: CommandsProgress | null, b: CommandsProgress): boolean {
+  return (
+    a !== null &&
+    a.total === b.total &&
+    a.read === b.read &&
+    a.reading === b.reading &&
+    a.failed.length === b.failed.length &&
+    a.failed.every((id, index) => id === b.failed[index])
+  );
 }
 
 export class CommandsStore {
@@ -118,6 +132,7 @@ export class CommandsStore {
       }
     }
     const dropping = removedIds.size > 0;
+    const shownBefore = this.shown;
     const removals = dropping
       ? new Map([
           ...this.snapshot.removals,
@@ -133,13 +148,15 @@ export class CommandsStore {
       });
     }
     this.update({
-      ...(holding && !dropping
+      ...(this.shown === shownBefore
         ? {}
         : { rows: sortRows(this.shown.rows.values()), threads: this.shown.threads }),
       removals,
       holdingReset: holding,
       cursor: answer.cursor,
-      progress: answer.progress,
+      progress: sameProgress(this.snapshot.progress, answer.progress)
+        ? this.snapshot.progress
+        : answer.progress,
       earliest: answer.earliest,
       error: answer.error,
       failure: null,
@@ -155,7 +172,13 @@ export class CommandsStore {
     this.update({ since });
   }
 
+  /** Publishes a new snapshot only when the patch changes it, so a quiet sync renders nothing. */
   private update(patch: Partial<CommandsSnapshot>): void {
+    const current: Partial<CommandsSnapshot> = this.snapshot;
+    const changed = Object.entries(patch).some(
+      ([key, value]) => !Object.is(current[key as keyof CommandsSnapshot], value),
+    );
+    if (!changed) return;
     this.snapshot = { ...this.snapshot, ...patch };
     for (const listener of this.listeners) listener();
   }

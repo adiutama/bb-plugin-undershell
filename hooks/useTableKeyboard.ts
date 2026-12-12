@@ -3,14 +3,7 @@
 // drawer for the focused row, and while the drawer is open it follows the
 // focused row. Esc closes the drawer and returns focus to its row, and `/`
 // focuses find unless a text field has focus.
-import {
-  type KeyboardEvent,
-  type RefObject,
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
+import { type KeyboardEvent, type RefObject, useEffect, useRef, useState } from "react";
 
 /** Whether typing goes into this element. */
 function isTextField(element: Element | null): boolean {
@@ -25,13 +18,15 @@ function isTextField(element: Element | null): boolean {
   );
 }
 
+type RowProps = ReturnType<TableKeyboard["rowProps"]>;
+
 export interface TableKeyboard {
   /** Spread onto the view's root: Esc closes the drawer. */
   rootProps: {
     ref: RefObject<HTMLElement | null>;
     onKeyDown: (event: KeyboardEvent<HTMLElement>) => void;
   };
-  /** Spread onto each row. */
+  /** Spread onto each row; the same object while the row's tab stop stays, so rows can be memoised. */
   rowProps: (key: string) => {
     ref: (element: HTMLElement | null) => void;
     tabIndex: number;
@@ -76,6 +71,11 @@ export function useTableKeyboard({
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [active, findRef]);
 
+  // Row handlers read the latest render's state, so a row's props need not change with it.
+  const latest = useRef({ keys, openKey, onOpen });
+  latest.current = { keys, openKey, onOpen };
+  const cache = useRef(new Map<string, RowProps>()).current;
+
   const focusRow = (key: string) => {
     rows.get(key)?.focus();
     setFocusKey(key);
@@ -90,41 +90,51 @@ export function useTableKeyboard({
     focusRow(openKey);
   };
 
-  const rowRef = useCallback(
-    (key: string) => (element: HTMLElement | null) => {
-      if (element) rows.set(key, element);
-      else rows.delete(key);
-    },
-    [rows],
-  );
-
-  const onRowKeyDown = (key: string) => (event: KeyboardEvent<HTMLElement>) => {
+  const onRowKeyDown = (key: string, event: KeyboardEvent<HTMLElement>) => {
     // A link or button inside the row handles its own keys.
     if (event.target !== event.currentTarget) return;
     const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+    const { keys: shown, openKey: open, onOpen: openRow } = latest.current;
     if (step !== undefined) {
       event.preventDefault();
-      const next = keys[keys.indexOf(key) + step];
+      const next = shown[shown.indexOf(key) + step];
       if (next === undefined) return;
       focusRow(next);
-      if (openKey !== null) onOpen(next);
+      if (open !== null) openRow(next);
       return;
     }
     if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
-      onOpen(key);
+      openRow(key);
     }
+  };
+
+  const newRowProps = (key: string, tabIndex: number): RowProps => {
+    const props: RowProps = {
+      ref: (element) => {
+        if (element) rows.set(key, element);
+        else rows.delete(key);
+        // A row gone from the table drops its props; a row whose tab stop moved has new ones.
+        if (!element && cache.get(key) === props) cache.delete(key);
+      },
+      tabIndex,
+      onFocus: (event) => {
+        if (event.target === event.currentTarget) setFocusKey(key);
+      },
+      onKeyDown: (event) => onRowKeyDown(key, event),
+    };
+    return props;
   };
 
   return {
     rootProps: { ref: rootRef, onKeyDown: onRootKeyDown },
-    rowProps: (key) => ({
-      ref: rowRef(key),
-      tabIndex: key === tabStop ? 0 : -1,
-      onFocus: (event) => {
-        if (event.target === event.currentTarget) setFocusKey(key);
-      },
-      onKeyDown: onRowKeyDown(key),
-    }),
+    rowProps: (key) => {
+      const tabIndex = key === tabStop ? 0 : -1;
+      const cached = cache.get(key);
+      if (cached?.tabIndex === tabIndex) return cached;
+      const props = newRowProps(key, tabIndex);
+      cache.set(key, props);
+      return props;
+    },
   };
 }
