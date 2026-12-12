@@ -115,7 +115,7 @@ const sleep = (ms: number, signal: AbortSignal | undefined) =>
 const EXIT_UNKNOWN = 1;
 
 /** LIVE-18: export these after the login shell initializes and before it runs the command. */
-const RUN_ENV = "export PAGER=cat GIT_PAGER=cat GIT_EDITOR=true EDITOR=true";
+const RUN_ENV = "export PAGER=cat GIT_PAGER=cat GIT_EDITOR=true EDITOR=true VISUAL=true";
 
 /** LIVE-1, LIVE-2: waits for the terminal's command, reading its output; stops waiting, and leaves it running, on abort. */
 async function waitInTerminal(input: RunInput, deps: RunDeps) {

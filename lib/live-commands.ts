@@ -51,8 +51,6 @@ const QUICK: Readonly<Record<string, QuickTest>> = {
   which: always,
   bb: always,
   cd: always,
-  export: always,
-  source: always,
   git: asWritten((args) => QUICK_GIT.has(args[0] ?? "")),
 };
 

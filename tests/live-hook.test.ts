@@ -82,6 +82,7 @@ describe("live output: the quick list", () => {
     "ls; pwd",
     "cat a.txt || echo missing",
     "cat a.txt 2>&1 | head",
+    "cd ./app && ls",
   ])("LIVE-4: %s is quick", (command) => {
     expect(isQuick(command)).toBe(true);
   });
@@ -106,6 +107,10 @@ describe("live output: the quick list", () => {
     "echo `npm test`",
     "cat <(npm test)",
     "echo hi > >(npm test)",
+    "export MODE=test",
+    "source ./env.sh",
+    "source /dev/stdin <<<'npm test'",
+    ". ./env.sh",
     "",
   ])("LIVE-4: %s is not quick", (command) => {
     expect(isQuick(command)).toBe(false);
@@ -244,24 +249,22 @@ const ZSH = ["/bin/zsh", "/usr/bin/zsh"].find(existsSync);
 /** Codex's wrapper as the whole command: a shell called with one single-quoted script. */
 const SINGLE_QUOTED_WRAPPER = /^\s*(?:\/[\w.+-]+)*\/?(?:ba|z)?sh -lc (?:'[^']*'|\\')+\s*$/;
 
+/** LIVE-4: `cd` runs in the agent's own shell; `export` and `source` are redirected (null) like any other command. */
 const SHELL_STATE_CASES = new Map<string, string[][] | null>([
   ["cd ./app", [["cd", "./app"]]],
-  ["export MODE=test", [["export", "MODE=test"]]],
-  ["source './test env.sh'", [["source", "./test env.sh"]]],
-  [
-    "/bin/zsh -lc 'cd ./app && export MODE=test; source ./env.sh'",
-    [
-      ["cd", "./app"],
-      ["export", "MODE=test"],
-      ["source", "./env.sh"],
-    ],
-  ],
+  ["cd './my app' && pwd", [["cd", "./my app"], ["pwd"]]],
+  ["/bin/zsh -lc 'cd ./app && ls'", [["cd", "./app"], ["ls"]]],
   ["cd $HOME", null],
+  ["cd ./app && npm test", null],
+  ["export MODE=test", null],
+  ["source './test env.sh'", null],
+  ["source /dev/stdin <<<'npm test'", null],
+  ["/bin/zsh -lc 'cd ./app && export MODE=test; source ./env.sh'", null],
+  ["cd ./app; . ./env.sh", null],
   ["export MODE=`echo test`", null],
   ["source ./test\\ env.sh", null],
   ["source <(echo test)", null],
   ["export MODE='test", null],
-  ["cd ./app && npm test", null],
 ]);
 
 describe.each(["bash", "zsh"] as const)("live output: what %s runs after the hook", (shell) => {
@@ -374,14 +377,12 @@ const PRELUDE = [
 ].join("\n");
 
 const ZPRELUDE = [
-  "disable -r export",
   'command_not_found_handler() { "$RECORD" "$@"; }',
-  ...["cd", "export", "source"].map((name) => `function ${name} { "$RECORD" ${name} "$@"; }`),
+  'function cd { "$RECORD" cd "$@"; }',
   ...WRAPPERS.map(
     ([wrapper, runsIn]) =>
       `function ${wrapper} { if [[ $1 == -lc && $# == 2 ]]; then "$RECORD" '${SHELL_SCRIPT}' "$2"; ${STUBBED[runsIn]}; else "$RECORD" ${wrapper} "$@"; fi }`,
   ),
-  // Read the command after disabling the reserved word so `export` reaches its stub.
   // biome-ignore lint/suspicious/noTemplateCurlyInString: a zsh parameter expansion, not a template.
   "eval 'disable ${(k)builtins}\n'\"$1\"",
 ].join("\n");

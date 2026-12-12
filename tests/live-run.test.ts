@@ -174,7 +174,8 @@ describe("live output: run", () => {
   it("LIVE-18: gives the command and its children non-interactive pagers and editors", async () => {
     const terminals = terminalsFor([], 0);
     const server = await runServer(terminals);
-    const command = "printenv PAGER; printenv GIT_PAGER; printenv GIT_EDITOR; printenv EDITOR";
+    const command =
+      "printenv PAGER; printenv GIT_PAGER; printenv GIT_EDITOR; printenv EDITOR; printenv VISUAL";
     await server.runCli(["run", "--", command], { ...ctx, cwd: home });
     const args = terminals.create.mock.calls[0]?.[0];
     const ran = spawnSync("/bin/sh", ["-c", args.start.argv.at(-1)], {
@@ -185,11 +186,12 @@ describe("live output: run", () => {
         GIT_PAGER: "less",
         GIT_EDITOR: "vim",
         EDITOR: "vim",
+        VISUAL: "vim",
       },
     });
     expect(args.title).toBe(command);
     expect(ran.status).toBe(0);
-    expect(ran.stdout).toBe("cat\ncat\ntrue\ntrue\n");
+    expect(ran.stdout).toBe("cat\ncat\ntrue\ntrue\ntrue\n");
   });
 
   it("LIVE-19: gives the command the calling thread's bb variables and keeps the terminal's own", async () => {
