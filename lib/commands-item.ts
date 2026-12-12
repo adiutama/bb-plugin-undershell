@@ -3,7 +3,7 @@
 // ran (CMD-9), how long it took (CMD-13) and which message ran it (CMD-6).
 // Pure: events in, plain values out. lib/commands.ts reads and stores them.
 import { routedCommand } from "./live-commands";
-import { doubleQuotedWord, singleQuotedWord } from "./shell-words";
+import { unwrapShell } from "./shell-words";
 
 /**
  * The event types the index reads; everything else in a thread is skipped.
@@ -439,15 +439,6 @@ export function backwardEdge(since: number): (event: SlimEvent) => boolean {
     awaited.delete(event.requestId);
     return event.createdAt < since && open.size === 0 && awaited.size === 0;
   };
-}
-
-const SHELL_WRAP = /^(?:\/[\w.+-]+)*\/?(?:ba|z)?sh -lc (.+)$/s;
-
-/** CMD-5: `<shell> -lc '<command>'` or `"<command>"` (Codex) as `<command>`; anything else as recorded. */
-function unwrapShell(command: string): string {
-  const wrapped = SHELL_WRAP.exec(command);
-  if (!wrapped?.[1]) return command;
-  return singleQuotedWord(wrapped[1]) ?? doubleQuotedWord(wrapped[1]) ?? command;
 }
 
 /** CMD-5, LIVE-7: the command as shown: out of Codex's shell, then out of `bb undershell run --`. */

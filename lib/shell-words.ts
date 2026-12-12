@@ -17,6 +17,18 @@ export function doubleQuotedWord(word: string): string | null {
   return quoted[1].replace(/\\([\\"`$])/g, "$1");
 }
 
+const SHELL_WRAP = /^(?:\/[\w.+-]+)*\/?(?:ba|z)?sh -lc (.+)$/s;
+
+/**
+ * CMD-5, LIVE-3: `<shell> -lc '<command>'` or `"<command>"`, as Codex runs a
+ * command, as `<command>`; anything else as given.
+ */
+export function unwrapShell(command: string): string {
+  const wrapped = SHELL_WRAP.exec(command);
+  if (!wrapped?.[1]) return command;
+  return singleQuotedWord(wrapped[1]) ?? doubleQuotedWord(wrapped[1]) ?? command;
+}
+
 /** Words the shell reads as written: no quoting, globbing or operators. */
 const PLAIN_WORDS = /^[\w./:=@%+,-]+(?: [\w./:=@%+,-]+)*$/;
 const PLAIN_WORD = /^[\w./:=@%+,-]+$/;

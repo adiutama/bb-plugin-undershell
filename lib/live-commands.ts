@@ -2,7 +2,7 @@
 // list a command must be on to stay in the agent's own shell (LIVE-4), the
 // `bb undershell run` command the hook redirects the rest to (LIVE-3), and how
 // a routed command reads back (LIVE-7). Pure: strings in, plain values out.
-import { shellArgument, unquoteArgument } from "./shell-words";
+import { shellArgument, unquoteArgument, unwrapShell } from "./shell-words";
 
 type QuickTest = (args: readonly string[]) => boolean;
 
@@ -162,13 +162,13 @@ export interface HookDenial {
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** The Bash command in the hook's input; null when there is none. */
+/** The Bash command in the hook's input, out of Codex's `<shell> -lc` wrapper; null when there is none. */
 function commandIn(input: string): string | null {
   try {
     const data: unknown = JSON.parse(input);
     const toolInput = isObject(data) ? data.tool_input : null;
     const command = isObject(toolInput) ? toolInput.command : null;
-    return typeof command === "string" ? command : null;
+    return typeof command === "string" ? unwrapShell(command) : null;
   } catch {
     return null;
   }

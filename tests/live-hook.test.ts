@@ -129,6 +129,20 @@ describe("live output: the hook", () => {
     expect(output.hookSpecificOutput.permissionDecisionReason).toContain(runCommandFor(command));
   });
 
+  it("LIVE-3: reads a command Codex sends as <shell> -lc '…' as the command inside", async () => {
+    const result = await hook("/bin/zsh -lc 'npm test'");
+    const reason = JSON.parse(result.stdout ?? "").hookSpecificOutput.permissionDecisionReason;
+    expect(reason).toContain("Run this instead: bb undershell run -- npm test\n");
+    // The suggested command, wrapped the same way, is let through: no deny loop.
+    for (const command of [
+      `bash -lc "bb undershell run -- 'npm test'"`,
+      `/bin/bash -lc 'bb undershell run -- '\\''npm test 2>&1 | tail'\\'''`,
+      "/bin/zsh -lc 'git status'",
+    ]) {
+      expect((await hook(command)).stdout ?? "").toBe("");
+    }
+  });
+
   it.each([
     ["outside bb", "npm test", null],
     ["a quick command", "git status", "thr_map"],
