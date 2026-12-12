@@ -180,7 +180,9 @@ that is not quick (`ls`, `cat`, `head`, `tail` without `-f`, `wc`, `grep`,
 `diff`, `log`, `show`, `branch`, `rev-parse`, alone or piped together) with
 the exact `bb undershell run -- …` to run instead, and the agent runs that. A
 command with a `$`, a backtick, a backslash or parentheses outside single
-quotes is never quick, since the check can't see what it would run. It never
+quotes is never quick, since the check can't see what it would run, and nor
+is a `tail`, `sed` or `git` call with a brace, glob or leading `~` in an
+argument, since bash expands those after the check. It never
 rewrites a command, so it does not race other hooks such as `rtk`.
 
 - **Sandboxed threads keep their sandbox.** A bb terminal runs outside the

@@ -17,6 +17,15 @@ const always: QuickTest = () => true;
 /** `tail` follows with `-f` or `-F`, alone or in a cluster of short flags, or any `--follow…`. */
 const FOLLOWS = /^-[^-\s]*[fF]|^--follow(?:=|$)/;
 
+/** What bash expands in a word after the check: braces, globs, a leading tilde. */
+const EXPANDS = /[{}*?[]|^~/;
+
+/** LIVE-4: a test that reads the arguments holds only when bash passes them on as written. */
+const asWritten =
+  (test: QuickTest): QuickTest =>
+  (args) =>
+    !args.some((arg) => EXPANDS.test(arg)) && test(args);
+
 const QUICK_GIT: ReadonlySet<string> = new Set([
   "status",
   "diff",
@@ -31,17 +40,17 @@ const QUICK: Readonly<Record<string, QuickTest>> = {
   ls: always,
   cat: always,
   head: always,
-  tail: (args) => !args.some((arg) => FOLLOWS.test(arg)),
+  tail: asWritten((args) => !args.some((arg) => FOLLOWS.test(arg))),
   wc: always,
   grep: always,
   rg: always,
   find: always,
-  sed: (args) => args.includes("-n"),
+  sed: asWritten((args) => args.includes("-n")),
   pwd: always,
   echo: always,
   which: always,
   bb: always,
-  git: (args) => QUICK_GIT.has(args[0] ?? ""),
+  git: asWritten((args) => QUICK_GIT.has(args[0] ?? "")),
 };
 
 /** What a quick command is made of (LIVE-4): each piece is a blank, a separator, or (part of) a word. */

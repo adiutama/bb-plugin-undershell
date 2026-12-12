@@ -268,7 +268,9 @@ Services page ──► a process's BB_TERMINAL_SESSION_ID ──► the same Li
 - **The quick check is an allowlist** (LIVE-4): a command is read only as
   blanks, the separators, single-quoted text, double-quoted text with no `$`,
   backtick or backslash, and plain characters (`<`, `>`, `&` only as
-  redirections). Anything else is not quick, so a shell feature the check
+  redirections). For `tail`, `sed` and `git`, whose arguments it tests, an
+  argument with a brace, glob character or leading `~` is not quick either,
+  since bash expands it after the check. Anything else is not quick, so a shell feature the check
   doesn't model costs a redirect, never an escape. The exact
   `bb undershell run -- '<command>'` the hook suggests, bare or in Codex's
   `<shell> -lc` wrapper, is quick before any of that, so the hook never denies

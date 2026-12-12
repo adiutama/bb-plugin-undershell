@@ -124,6 +124,25 @@ describe("live output: the quick list", () => {
     ]) {
       expect(isQuick(command), command).toBe(false);
     }
+    // Braces, globs and a leading tilde on an argument of tail, sed or git, which bash expands after the check.
+    for (const command of [
+      "tail {-f,} app.log",
+      "tail -n 5 *",
+      "tail -n 5 ?",
+      "tail -n 5 [-]f",
+      "tail ~-f",
+      "sed -n p *.txt",
+      "sed -n 1p '{a,b}'",
+      "git log {--output=x,}",
+      "git diff -- *.ts",
+      "git show ~",
+      "git status && tail {-f,} app.log",
+    ]) {
+      expect(isQuick(command), command).toBe(false);
+    }
+    // The commands whose arguments the check does not test may have them.
+    expect(isQuick("cat ~/a.txt lib/*.ts {a,b}.md")).toBe(true);
+    expect(isQuick("tail -n 5 a~b")).toBe(true);
     expect(isQuick("echo 'a\\'; npm test")).toBe(false);
     // Inside single quotes anything goes but the quote itself.
     expect(isQuick("grep '$(x) `y` \\z' file")).toBe(true);
