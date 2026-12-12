@@ -84,10 +84,17 @@ export function useTableKeyboard({
   latest.current = { keys, openKey, onOpen };
   const cache = useRef(new Map<string, RowProps>()).current;
 
-  // A row moved to before it is rendered takes focus when it mounts.
+  // A row moved to before it is rendered takes focus when it mounts, while it is shown.
   const pendingFocus = useRef<string | null>(null);
+  useEffect(() => {
+    if (pendingFocus.current !== null && !keys.includes(pendingFocus.current)) {
+      pendingFocus.current = null;
+    }
+  }, [keys]);
 
+  /** Focuses a shown row; a row the filters hide is left alone and focus stays where it is. */
   const focusRow = (key: string) => {
+    if (!latest.current.keys.includes(key)) return;
     reveal?.(key);
     setFocusKey(key);
     const element = rows.get(key);
