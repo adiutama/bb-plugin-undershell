@@ -38,6 +38,32 @@ async function hook(
   return server.runCli(["hook", "--input", hookInput(command)], threadId ? { threadId } : {});
 }
 
+/** printf calls that only print: each conversion is on the list, and numeric ones get plain numbers. */
+const PRINTS_ONLY = [
+  "printf x",
+  "printf '%s\\n' a b",
+  "printf '%s' -x",
+  "printf '%d' -1",
+  "printf '%%n' counter",
+  "printf '%d\\n' 5",
+  "printf '%s %d' 7 5",
+  "printf '%5.2f|%x|%X|%o|%e|%E|%g|%G|%i|%u' 1 255 255 8 1 2 3 4 5 6",
+  "printf '%-10s|%+d|% d|%#x|%05d' 9 1 2 255 7",
+  "printf '%b' 'a=b'",
+  "printf '%c' c3=7",
+  "printf '%s' c4=7",
+  "printf '%s=%s' name value",
+  "printf 'done\\n'",
+];
+
+/** printf calls whose format sets a variable: %n in bash 3.2 and zsh, a numeric conversion's arithmetic in zsh. */
+const SETS_STATE = [
+  "printf 'abc%n' counter",
+  "printf '%d' c2=7",
+  "printf '%i' c5=1",
+  "printf '%x' c6=255",
+];
+
 /** Commands that tripped earlier quick checks, and ones agents often write. */
 const TRICKY = [
   "npm test",
@@ -545,8 +571,28 @@ describe("live output: the quick list", () => {
     },
     {
       program: "printf",
-      quick: ["printf x", "printf '%s\\n' a b", "printf '%s' -x", "printf '%d' -1"],
-      not: ["printf -v x hi", "printf -vx hi", "printf -- x", "printf -x"],
+      quick: PRINTS_ONLY,
+      not: [
+        "printf -v x hi",
+        "printf -vx hi",
+        "printf -- x",
+        "printf -x",
+        ...SETS_STATE,
+        "printf '%d' x",
+        "printf '%d %s' 5 x",
+        "printf '%d' 1+1",
+        "printf '%*d' 5 1",
+        "printf '%.*f' 2 1",
+        "printf '%q' x",
+        "printf '%(%Y)T' -1",
+        "printf '%1$s' x",
+        "printf '%' x",
+        "printf 'a%' x",
+        "printf '%k' x",
+        "printf '%ld' 5",
+        `printf "%'d" 1000`,
+        "printf",
+      ],
     },
     {
       program: "git diff, log and show",
@@ -609,6 +655,10 @@ describe("live output: the quick list", () => {
         "git diff -U 5",
         "git log -O order",
         "git diff --no-index a b",
+        // M9-W2: git diff finds --no-index in any slot, even as -S's or -G's value.
+        "git diff -S --no-index f g",
+        "git diff -G --no-index f g",
+        "git diff --stat -- --no-index",
         "git log --unknown",
         "git log --exec=x",
         "git log --author --output=out",
@@ -617,6 +667,36 @@ describe("live output: the quick list", () => {
   ])("LIVE-4: $program is quick only with the options it lists", ({ quick, not }) => {
     for (const command of quick) expect(isQuick(command), command).toBe(true);
     for (const command of not) expect(isQuick(command), command).toBe(false);
+  });
+
+  it("LIVE-4: no quick printf sets a variable in bash or zsh, and the formats that do are not quick", () => {
+    const shells: [string, string[]][] = [["/bin/bash", ["-c"]]];
+    if (ZSH) shells.push([ZSH, ["-f", "-c"]]);
+    /** The names in `command` that are unset before it runs and set after, in `shell`. */
+    const setBy = ([shell, flags]: [string, string[]], command: string): string[] => {
+      const names = [...new Set(command.match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? [])];
+      const check = (tag: string) =>
+        names.map((name) => `eval '[ -n "\${${name}+x}" ]' && echo ${tag}:${name}`).join("; ");
+      const script = `${check("pre")}; ${command} >/dev/null 2>&1; ${check("post")}`;
+      const ran = spawnSync(shell, [...flags, script], { encoding: "utf8", timeout: 5000 });
+      const lines = ran.stdout.split("\n");
+      return names.filter(
+        (name) => lines.includes(`post:${name}`) && !lines.includes(`pre:${name}`),
+      );
+    };
+    for (const command of PRINTS_ONLY) {
+      expect(isQuick(command), command).toBe(true);
+      for (const shell of shells)
+        expect(setBy(shell, command), `${shell[0]}: ${command}`).toEqual([]);
+    }
+    for (const command of SETS_STATE) {
+      expect(isQuick(command), command).toBe(false);
+      // The probe sees the variable these set in at least one shell.
+      expect(
+        shells.flatMap((shell) => setBy(shell, command)),
+        command,
+      ).not.toEqual([]);
+    }
   });
 
   it("LIVE-4: a pipe, ; or && inside quotes does not split the command", () => {

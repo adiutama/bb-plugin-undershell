@@ -486,6 +486,38 @@ function sedPrints(args: readonly string[]): boolean {
 /** `printf -v <name>` sets a variable instead of printing, the name apart or attached. */
 const ASSIGNS = /^-v/;
 
+/**
+ * LIVE-4: the text and the conversions a `printf` format may hold: plain
+ * text, `%%`, and `%` with flags, a width and a precision written as digits
+ * (never `*`, which takes them from the operands) and a listed conversion.
+ * Not `%n`, which stores a count in a variable, nor `%q`, `%(…)T` or any
+ * other conversion. A format with a `%` this doesn't match is not read.
+ */
+const PRINTF_FORMAT = /^(?:[^%]|%%|%[-+ #0]*\d*(?:\.\d*)?[sbcdiouxXeEfFgG])*$/;
+
+/** LIVE-4: numeric conversions, which zsh reads as arithmetic that may assign (`c=7`). */
+const PRINTF_NUMERIC = /%[-+ #0]*\d*(?:\.\d*)?[diouxXeEfFgG]/;
+
+/** LIVE-4: an operand a numeric conversion may take: a plain number. */
+const PLAIN_NUMBER = /^[-+]?\d+(?:\.\d+)?$/;
+
+/**
+ * LIVE-4: `printf` only prints: no option (no first word starting with `-`,
+ * no word starting with `-v`), a format of listed conversions, and plain
+ * numbers as every operand when the format holds a numeric one.
+ */
+function printfPrints(args: readonly string[]): boolean {
+  const [format = "", ...operands] = args;
+  const numeric = PRINTF_NUMERIC.test(format.replaceAll("%%", ""));
+  return (
+    args.length > 0 &&
+    !format.startsWith("-") &&
+    !args.some((arg) => ASSIGNS.test(arg)) &&
+    PRINTF_FORMAT.test(format) &&
+    (!numeric || operands.every((operand) => PLAIN_NUMBER.test(operand)))
+  );
+}
+
 /** LIVE-4: `git branch`'s options that only list, alone or with a value after `=`. */
 const BRANCH_LISTS =
   /^(?:-[arlv]+|--(?:all|remotes|list|verbose|show-current|no-column|no-color)|--(?:column|color)(?:=.*)?|--(?:contains|no-contains|merged|no-merged|points-at|sort|format)=.*)$/;
@@ -534,10 +566,13 @@ function branchLists(args: readonly string[]): boolean {
   return !words.includes("other") && (!words.includes("pattern") || words.includes("lists"));
 }
 
+/** LIVE-4: `git diff --no-index`, which git finds in any word before `--`, even another option's value. */
+const DIFF_NO_INDEX = "--no-index";
+
 /** LIVE-4: the quick `git` subcommands, each with the test its own words must pass. */
 const QUICK_GIT: Readonly<Record<string, (args: readonly string[]) => boolean>> = {
   status: () => true,
-  diff: (args) => listedOnly(GIT_READS, args),
+  diff: (args) => listedOnly(GIT_READS, args) && !args.includes(DIFF_NO_INDEX),
   log: (args) => listedOnly(GIT_READS, args),
   show: (args) => listedOnly(GIT_READS, args),
   branch: branchLists,
@@ -568,9 +603,7 @@ const QUICK: Readonly<Record<string, QuickTest>> = {
   sed: asWritten(sedPrints),
   pwd: always,
   echo: always,
-  printf: asWritten(
-    (args) => !(args[0] ?? "").startsWith("-") && !args.some((arg) => ASSIGNS.test(arg)),
-  ),
+  printf: asWritten(printfPrints),
   which: always,
   bb: always,
   cd: always,

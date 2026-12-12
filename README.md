@@ -190,8 +190,9 @@ the agent runs that. Quick commands only read or print: `ls`, `cat`, `head`,
 read-only options the check lists (such as `tail -n 50`, `rg -i -g '*.ts'`,
 `find . -name x -type f`, `git log --oneline -5`), so any other option sends
 the command to a terminal: never `tail -f`, `rg --pre` or `--hostname-bin`,
-`find -exec` or `-delete`, `printf -v`, or git's `--ext-diff`, `--textconv`
-or `--output`. A bare `git diff`, `show` or `log -p` stays quick
+`find -exec` or `-delete`, `printf -v` or a `%n` format,
+`git diff --no-index`, or git's `--ext-diff`, `--textconv` or `--output`.
+A bare `git diff`, `show` or `log -p` stays quick
 even when your git config sets a diff or text-conversion helper, since that
 helper is your own configuration. They may be piped or chained
 together, and any part may write its output to a file with `>` or `>>`
