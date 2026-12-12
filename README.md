@@ -183,6 +183,10 @@ panel and in Undershell, instead of showing only once they end:
   they read in light and dark mode. Long lines wrap in every drawer; the
   **Wrap lines** toggle in the drawer's header turns that off for a sideways
   scroll, in both views, and is remembered.
+- Motion only marks what is running or what just changed: live dots pulse
+  together, new output fades in at the end you follow, and a run that ends
+  while you watch briefly tints green or red. With reduced motion turned on
+  in your system, nothing moves and the colours and words say the same.
 
 To route long commands automatically, install the hook once:
 

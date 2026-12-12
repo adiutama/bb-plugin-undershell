@@ -1133,7 +1133,7 @@ function LogDrawer({
       aria-label="Log"
       style={size.style}
       className={cn(
-        "flex shrink-0 flex-col border-t border-foreground/8 bg-background",
+        "us-drawer-in flex shrink-0 flex-col border-t border-foreground/8 bg-background",
         size.className,
       )}
     >

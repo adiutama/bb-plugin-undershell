@@ -1,6 +1,6 @@
 # Live output
 
-- Status: agreed
+- Status: implemented
 - Prefix: LIVE
 - Decisions: 202612120650, 202612120936, 202612121011, 202612121615, 202612121657, 202612121748
 

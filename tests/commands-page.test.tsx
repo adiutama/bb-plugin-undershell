@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, screen, within } from "@testing-library/react"
 import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { COMMANDS_SYNC_MS } from "../components/commands-page";
+import { PULSE_MS } from "../hooks/useMotion";
 import { COMMANDS_WINDOW_MS, type CommandsSyncInput } from "../lib/commands-contract";
 import { formatTime } from "../lib/commands-view";
 import { SANDBOXED } from "../lib/live-commands";
@@ -464,6 +465,16 @@ describe("commands page", () => {
     fireEvent.click(screen.getByRole("button", { name: "Running" }));
     await advance(5);
     expect(screen.queryByRole("region", { name: "Output" })).toBeNull();
+  });
+
+  it("LIVE-21: a row that arrives while the view shows settles in; rows of the first load don't", async () => {
+    const fake = sample();
+    await mountCommands(fake);
+    for (const key of ["c1", "c3"]) expect(row(key)).not.toHaveClass("us-settle");
+    fake.row(commandRow({ itemId: "new", createdAt: NOW + 1_000, command: "npm run lint" }));
+    await advance(COMMANDS_SYNC_MS + 5);
+    expect(row("new")).toHaveClass("us-settle");
+    expect(row("c1")).not.toHaveClass("us-settle");
   });
 
   it("CMD-28, CMD-7: a run Undershell didn't start shows not started, with why, in the Exit cell and the drawer; Failed leaves it out", async () => {
@@ -1496,6 +1507,97 @@ describe("commands page: live output", () => {
     await advance(LIVE_TERMINALS_MS + 5);
     expect(document.querySelector('[data-row-key="thr_1/live"]')).toBeNull();
     expect(within(drawer()).getByText("exit 0")).toBeInTheDocument();
+  });
+
+  it("LIVE-21: the live dot pulses in the page clock's phase, set when it appears and when the page shows again", async () => {
+    const animations: { currentTime: number | null }[] = [];
+    Element.prototype.getAnimations = function (this: Element) {
+      if (!this.matches("[data-live-dot]")) return [];
+      const animation = { currentTime: null as number | null };
+      animations.push(animation);
+      return [animation as unknown as Animation];
+    };
+    try {
+      await mountPage(liveWorld(), liveFake().rpc);
+      await advance(5);
+      const dot = exitCell().querySelector("[data-live-dot]") as HTMLElement;
+      expect(dot).toHaveClass("us-pulse");
+      expect(animations.at(-1)?.currentTime).toBe(Date.now() % PULSE_MS);
+      await advance(700);
+      const show = (state: DocumentVisibilityState) =>
+        act(() => {
+          visibility = state;
+          document.dispatchEvent(new Event("visibilitychange"));
+        });
+      await show("hidden");
+      expect(document.querySelector("main")).toHaveAttribute("data-motion-paused");
+      await show("visible");
+      expect(animations.at(-1)?.currentTime).toBe(Date.now() % PULSE_MS);
+      expect(document.querySelector("main")).not.toHaveAttribute("data-motion-paused");
+    } finally {
+      delete (Element.prototype as Partial<Element>).getAnimations;
+    }
+  });
+
+  it("LIVE-21: new output fades in as one batch at the end the pane follows; scrolled up, it comes in with no motion", async () => {
+    const w = liveWorld();
+    await mountPage(w, liveFake().rpc);
+    await advance(5);
+    fireEvent.click(row("live"));
+    await advance(5);
+    const output = within(drawer()).getByRole("log", { name: "Live output" });
+    // What was there when it opened doesn't move.
+    expect(output.querySelector(".us-line-in")).toBeNull();
+    w.terminalOutput?.term_live?.push("✗ b.test.ts\r\n✓ c.test.ts\r\n");
+    await advance(1000);
+    const batches = output.querySelectorAll(".us-line-in");
+    expect(batches).toHaveLength(1);
+    expect(batches[0]).toHaveTextContent("✗ b.test.ts✓ c.test.ts");
+    Object.defineProperty(output, "scrollHeight", { configurable: true, value: 1200 });
+    Object.defineProperty(output, "clientHeight", { configurable: true, value: 100 });
+    output.scrollTop = 200;
+    fireEvent.scroll(output);
+    w.terminalOutput?.term_live?.push("✓ d.test.ts\r\n");
+    await advance(1000);
+    expect(output).toHaveTextContent("✓ d.test.ts");
+    expect(output.querySelector(".us-line-in")).toBeNull();
+    expect(output.scrollTop).toBe(200);
+  });
+
+  it("LIVE-21: a live run that ends while shown swaps to its exit code with a success or destructive tint for 1.2 s; the drawer too", async () => {
+    const fake = liveFake();
+    const w = liveWorld();
+    await mountPage(w, fake.rpc);
+    await advance(5);
+    fireEvent.click(row("live"));
+    await advance(5);
+    expect(drawer()).toHaveClass("us-drawer-in");
+    fake.row({ ...liveRow, outcome: { kind: "exit", code: 1 }, durationMs: 5000 });
+    w.terminals = (w.terminals ?? []).map((t) => ({ ...t, status: "exited" as const }));
+    await advance(LIVE_TERMINALS_MS + 5);
+    expect(exitCell()).toHaveTextContent(/^1$/);
+    expect(exitCell()).toHaveClass("us-tint-bad");
+    expect(exitCell().querySelector(".us-swap-in")).not.toBeNull();
+    const exit = drawer().querySelector("[data-exit]") as HTMLElement;
+    expect(exit).toHaveClass("us-swap-in", "us-tint-bad");
+    expect(
+      within(drawer()).getByRole("button", { name: "Copy output" }).closest(".us-swap-in"),
+    ).not.toBeNull();
+    await advance(1200);
+    expect(exitCell()).not.toHaveClass("us-tint-bad");
+    expect(drawer().querySelector("[data-exit]")).not.toHaveClass("us-tint-bad");
+  });
+
+  it("LIVE-21: a run already ended when the view opens carries no tint", async () => {
+    const fake = new FakeCommands(
+      [commandThread({ id: "thr_1" })],
+      [{ ...liveRow, outcome: { kind: "exit", code: 0 }, durationMs: 5000 }],
+    );
+    await mountPage(world({}), fake.rpc);
+    await advance(5);
+    expect(exitCell()).toHaveTextContent(/^0$/);
+    expect(exitCell().className).not.toMatch(/us-tint/);
+    expect(exitCell().querySelector(".us-swap-in")).toBeNull();
   });
 
   it("LIVE-8: once it ends, the row and drawer are as for any completed command", async () => {

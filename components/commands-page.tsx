@@ -39,6 +39,7 @@ import {
 import { Icon } from "@/components/ui/icon";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { useLiveTerminals } from "@/hooks/useLiveTerminals";
+import { type EndTint, TINT_CLASS, useArrivals, useEndTint } from "@/hooks/useMotion";
 import { useNow } from "@/hooks/useNow";
 import { useTableKeyboard } from "@/hooks/useTableKeyboard";
 import { ROW_HEIGHT, useVirtualRows, type WindowPart } from "@/hooks/useVirtualRows";
@@ -600,6 +601,7 @@ function CommandsTable({
   loading: boolean;
 }) {
   const head = cn("px-[10px] pb-1.5 pt-3.5 text-left text-[12px] font-normal", SUBTLE);
+  const arriving = useArrivals();
   // CMD-7: only an exit code is short.
   const wideExit = rows.some((row) => row.outcome.kind !== "exit");
   return (
@@ -658,6 +660,7 @@ function CommandsTable({
             <CommandTableRow
               key={key}
               row={row}
+              settle={arriving(key, row.createdAt)}
               index={part.index}
               thread={threads.get(row.threadId)}
               selected={key === selectedKey}
@@ -718,6 +721,7 @@ function ThreadLink({ row, thread }: { row: CommandRow; thread: CommandThread | 
 /** Memoised: a sync re-renders only the rows it changed. */
 const CommandTableRow = memo(function CommandTableRow({
   row,
+  settle,
   index,
   thread,
   selected,
@@ -728,6 +732,8 @@ const CommandTableRow = memo(function CommandTableRow({
   onShowThread,
 }: {
   row: CommandRow;
+  /** LIVE-21: it arrived while the view shows. */
+  settle: boolean;
   /** Its place among the rows shown, from 0. */
   index: number;
   thread: CommandThread | undefined;
@@ -755,6 +761,7 @@ const CommandTableRow = memo(function CommandTableRow({
       className={cn(
         "group/row cursor-default outline-none focus-visible:shadow-[inset_0_0_0_1px_var(--ring)]",
         selected ? "bg-foreground/[0.07]" : "hover:bg-foreground/[0.035]",
+        settle && "us-settle",
       )}
     >
       <td
@@ -804,6 +811,8 @@ const CommandTableRow = memo(function CommandTableRow({
 
 /** CMD-7, CMD-28, LIVE-8: the Exit cell: live, not started, or the recorded outcome. */
 function ExitCell({ row, live, className }: { row: CommandRow; live: boolean; className: string }) {
+  // LIVE-21: a live run that ended while shown swaps to its exit code, tinted.
+  const tint = useEndTint(live, endedBadly(row));
   if (live) return <LiveExitCell className={className} since={row.createdAt} />;
   if (row.notStarted) {
     return (
@@ -820,12 +829,16 @@ function ExitCell({ row, live, className }: { row: CommandRow; live: boolean; cl
         className,
         exit.code ? "font-mono tabular-nums" : cn("text-[12px]", SUBTLE),
         exit.failed && DESTRUCTIVE_TEXT,
+        tint && TINT_CLASS[tint],
       )}
     >
-      {exit.text}
+      {tint ? <span className="us-swap-in">{exit.text}</span> : exit.text}
     </td>
   );
 }
+
+/** LIVE-21: the end tint is red unless it exited 0. */
+const endedBadly = (row: CommandRow) => !(row.outcome.kind === "exit" && row.outcome.code === 0);
 
 /** LIVE-8: the Exit cell of a command running live: "live" and its running time, every second. */
 function LiveExitCell({ className, since }: { className: string; since: number }) {
@@ -882,7 +895,7 @@ function RowMenu({
 }
 
 /** CMD-13: the drawer's exit, as "exit 1", or the outcome's words. */
-function drawerExit(row: CommandRow): ReactNode {
+function drawerExit(row: CommandRow, tint: EndTint | null): ReactNode {
   if (row.notStarted) {
     return (
       <span data-exit="" className="shrink-0">
@@ -897,6 +910,7 @@ function drawerExit(row: CommandRow): ReactNode {
       className={cn(
         "shrink-0 font-mono text-[14px] font-semibold tabular-nums",
         exit.failed && DESTRUCTIVE_TEXT,
+        tint && ["us-swap-in", TINT_CLASS[tint]],
       )}
     >
       {exit.code ? `exit ${exit.text}` : exit.text}
@@ -954,6 +968,7 @@ function CommandDrawer({
   const recorded = output.outcome === "output" ? output : null;
   const [wrap, setWrap] = useWrapPreference();
   const size = useDrawerSize();
+  const tint = useEndTint(live !== null, endedBadly(row));
   const when = [
     formatTime(row.createdAt, now),
     ...(row.durationMs === null ? [] : [formatDuration(row.durationMs)]),
@@ -963,7 +978,7 @@ function CommandDrawer({
       aria-label="Output"
       style={size.style}
       className={cn(
-        "flex shrink-0 flex-col border-t border-foreground/8 bg-background",
+        "us-drawer-in flex shrink-0 flex-col border-t border-foreground/8 bg-background",
         size.className,
       )}
     >
@@ -979,7 +994,7 @@ function CommandDrawer({
             </span>
           </LivePill>
         ) : (
-          drawerExit(row)
+          drawerExit(row, tint)
         )}
         <span
           className={cn(
@@ -1009,7 +1024,7 @@ function CommandDrawer({
               <OpenInThread row={row} thread={thread} />
             </>
           ) : (
-            <>
+            <span className={cn("flex items-center gap-3.5", tint && "us-swap-in")}>
               <Button
                 variant="outline"
                 size="sm"
@@ -1021,7 +1036,7 @@ function CommandDrawer({
                 {row.truncated ? "Copy recorded output" : "Copy output"}
               </Button>
               <OpenInThread row={row} thread={thread} />
-            </>
+            </span>
           )}
           <Button
             variant="ghost"

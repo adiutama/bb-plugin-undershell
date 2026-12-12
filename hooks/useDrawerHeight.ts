@@ -28,6 +28,15 @@ export function clampDrawerHeight(px: number, viewHeight: number): number {
   return Math.round(Math.max(DRAWER_MIN_PX, Math.min(px, most)));
 }
 
+/** LIVE-21: when the height was last reset, so that change eases. */
+let resetAt = 0;
+
+/** LIVE-21: how long after a reset the drawer's height eases, in ms. */
+const RESET_EASE_MS = 300;
+
+/** LIVE-21: whether the height was reset just now. */
+export const easingReset = () => Date.now() - resetAt < RESET_EASE_MS;
+
 /** CMD-26, SVC-37: the drawers' height, one local preference for both views; null is 42%. */
 export function useDrawerHeight(): {
   height: number | null;
@@ -35,5 +44,9 @@ export function useDrawerHeight(): {
   reset: () => void;
 } {
   const height = useSyncExternalStore(heightPreference.subscribe, heightPreference.get);
-  return { height, setHeight: heightPreference.set, reset: () => heightPreference.set(null) };
+  const reset = () => {
+    resetAt = Date.now();
+    heightPreference.set(null);
+  };
+  return { height, setHeight: heightPreference.set, reset };
 }

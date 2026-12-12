@@ -6,6 +6,7 @@ import {
   clampDrawerHeight,
   DRAWER_DEFAULT_SHARE,
   DRAWER_STEP_PX,
+  easingReset,
   useDrawerHeight,
 } from "@/hooks/useDrawerHeight";
 import { cn } from "@/lib/utils";
@@ -26,7 +27,10 @@ const KEY_STEPS: Readonly<Record<string, number>> = {
 /** CMD-26, SVC-37: the drawer's height as a class and a style: 42% until resized, then its px kept inside the view. */
 export function useDrawerSize(): { className: string; style: CSSProperties | undefined } {
   const { height } = useDrawerHeight();
-  if (height === null) return { className: "h-[42%]", style: undefined };
+  // LIVE-21: a reset eases back to 42%; a drag follows the pointer.
+  if (height === null) {
+    return { className: cn("h-[42%]", easingReset() && "us-ease-height"), style: undefined };
+  }
   return {
     className: "h-[clamp(150px,var(--drawer-height),calc(100%-150px))]",
     style: { "--drawer-height": `${height}px` } as CSSProperties,

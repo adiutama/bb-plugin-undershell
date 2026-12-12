@@ -25,7 +25,7 @@ export function CommandLine({ command }: { command: string }) {
         <Icon
           name="ChevronRight"
           aria-hidden="true"
-          className={cn("transition-transform", open && "rotate-90")}
+          className={cn("us-chevron", open && "rotate-90")}
         />
       </Button>
       <span
