@@ -11,7 +11,6 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -33,6 +32,7 @@ import { Icon } from "@/components/ui/icon";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { useNow } from "@/hooks/useNow";
 import { useTableKeyboard } from "@/hooks/useTableKeyboard";
+import { ROW_HEIGHT, useVirtualRows, type WindowPart } from "@/hooks/useVirtualRows";
 import {
   COMMANDS_WINDOW_MS,
   type CommandOutput,
@@ -147,64 +147,6 @@ function useCommandOutput(rpc: Rpc, row: CommandRow | null): OutputState {
   return state && state.key === key ? state.output : { outcome: "loading" };
 }
 
-/** The index of the first row whose bottom is below `top`, by binary search; -1 when none is. */
-function firstRowBelow(rowAt: (index: number) => HTMLElement | null, count: number, top: number) {
-  let low = 0;
-  let high = count;
-  while (low < high) {
-    const middle = (low + high) >> 1;
-    const row = rowAt(middle);
-    if (row && row.offsetTop + row.offsetHeight > top) high = middle;
-    else low = middle + 1;
-  }
-  return low < count ? low : -1;
-}
-
-/**
- * CMD-17: keeps the selected row, else the first row in view once scrolled,
- * where it was on screen when rows arrive above it. `keys` are the rows shown,
- * in table order; only the anchor and a binary search's rows are measured.
- */
-function useScrollAnchor(selectedKey: string | null, keys: readonly string[]) {
-  const scroller = useRef<HTMLDivElement>(null);
-  const anchor = useRef<{ key: string; top: number } | null>(null);
-  const rowAt = (index: number): HTMLElement | null => {
-    const row = scroller.current?.querySelector("tbody")?.rows[index];
-    return row && row.dataset.rowKey === keys[index] ? row : null;
-  };
-  const pick = () => {
-    const element = scroller.current;
-    if (!element) return null;
-    const selected = selectedKey === null ? -1 : keys.indexOf(selectedKey);
-    const index =
-      selected >= 0 || element.scrollTop <= 0
-        ? selected
-        : firstRowBelow(rowAt, keys.length, element.scrollTop);
-    const chosen = index >= 0 ? rowAt(index) : null;
-    return chosen?.dataset.rowKey ? { key: chosen.dataset.rowKey, top: chosen.offsetTop } : null;
-  };
-  // biome-ignore lint/correctness/useExhaustiveDependencies: runs after each new set of rows.
-  useLayoutEffect(() => {
-    const element = scroller.current;
-    const previous = anchor.current;
-    const now = previous && rowAt(keys.indexOf(previous.key));
-    if (element && previous && now && now.offsetTop !== previous.top) {
-      element.scrollTop += now.offsetTop - previous.top;
-    }
-    anchor.current = pick();
-  }, [keys]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a new selection is the anchor.
-  useLayoutEffect(() => {
-    anchor.current = pick();
-  }, [selectedKey]);
-  return {
-    ref: scroller,
-    onScroll: () => {
-      anchor.current = pick();
-    },
-  };
-}
-
 /** The Commands view (CMD-1). Its selection and filters live here only. */
 export function CommandsView({ store, visible }: { store: CommandsStore; visible: boolean }) {
   const rpc = useRpc<CommandsContract>();
@@ -247,7 +189,7 @@ export function CommandsView({ store, visible }: { store: CommandsStore; visible
   // A row changes in place (CMD-7, CMD-9) and remains selected while a reset loads.
   const current = rows.find((row) => rowKey(row) === selectedKey) ?? selected;
   const output = useCommandOutput(rpc, current);
-  const anchor = useScrollAnchor(selectedKey, keys);
+  const virtual = useVirtualRows({ keys, selectedKey });
   const keyboard = useTableKeyboard({
     keys,
     openKey: selectedKey,
@@ -255,7 +197,10 @@ export function CommandsView({ store, visible }: { store: CommandsStore; visible
     onClose: () => setSelected(null),
     findRef,
     active: visible,
+    reveal: virtual.reveal,
   });
+  // CMD-20: the tab stop stays in the DOM, so Tab and Esc reach it however far it scrolled.
+  const parts = virtual.parts(keyboard.tabStop === undefined ? -1 : keys.indexOf(keyboard.tabStop));
 
   const retry = () => {
     rpc.call("commands.retry", null).catch((cause) => {
@@ -336,13 +281,14 @@ export function CommandsView({ store, visible }: { store: CommandsStore; visible
           </p>
         ) : null}
         <div
-          ref={anchor.ref}
-          onScroll={anchor.onScroll}
+          ref={virtual.ref}
+          onScroll={virtual.onScroll}
           className="flex min-h-0 flex-1 flex-col overflow-auto [overflow-anchor:none]"
         >
           {shownRows.length > 0 ? (
             <CommandsTable
               rows={shownRows}
+              parts={parts}
               threads={threads}
               selectedKey={current ? selectedKey : null}
               today={today}
@@ -539,6 +485,7 @@ type RowProps = ReturnType<ReturnType<typeof useTableKeyboard>["rowProps"]>;
 /** CMD-4: Time, Command, Thread, Project, Exit and `⋯`, newest first, no group headers. */
 function CommandsTable({
   rows,
+  parts,
   threads,
   selectedKey,
   today,
@@ -549,6 +496,8 @@ function CommandsTable({
   loading,
 }: {
   rows: readonly CommandRow[];
+  /** The rows in the DOM, with gaps for the rest (CMD-4: thousands of rows). */
+  parts: readonly WindowPart[];
   threads: ReadonlyMap<string, CommandThread>;
   selectedKey: string | null;
   /** The start of today: a row's time reads only the day. */
@@ -560,9 +509,14 @@ function CommandsTable({
   loading: boolean;
 }) {
   const head = cn("px-[10px] pb-1.5 pt-3.5 text-left text-[12px] font-normal", SUBTLE);
-  const wideExit = rows.some((row) => !exitLabel(row.outcome).code);
+  // CMD-7: only an exit code is short.
+  const wideExit = rows.some((row) => row.outcome.kind !== "exit");
   return (
-    <table aria-label="Commands" className="w-full table-fixed border-collapse text-[13px]">
+    <table
+      aria-label="Commands"
+      aria-rowcount={rows.length + 1}
+      className="w-full table-fixed border-collapse text-[13px]"
+    >
       <colgroup>
         <col className="w-[104px]" />
         <col />
@@ -572,7 +526,7 @@ function CommandsTable({
         <col className="w-[44px]" />
       </colgroup>
       <thead className="sticky top-0 z-[1] bg-background">
-        <tr>
+        <tr aria-rowindex={1}>
           <th scope="col" className={cn(head, "pl-5")}>
             Time
           </th>
@@ -594,18 +548,35 @@ function CommandsTable({
         </tr>
       </thead>
       <tbody>
-        {rows.map((row) => (
-          <CommandTableRow
-            key={rowKey(row)}
-            row={row}
-            thread={threads.get(row.threadId)}
-            selected={rowKey(row) === selectedKey}
-            today={today}
-            rowProps={rowProps(rowKey(row))}
-            onSelect={onSelect}
-            onShowThread={onShowThread}
-          />
-        ))}
+        {parts.map((part) => {
+          if (part.kind === "gap") {
+            return (
+              <tr key={part.key} data-gap="">
+                <td
+                  aria-hidden="true"
+                  colSpan={6}
+                  className="p-0"
+                  style={{ height: part.rows * ROW_HEIGHT }}
+                />
+              </tr>
+            );
+          }
+          const row = rows[part.index] as CommandRow;
+          const key = rowKey(row);
+          return (
+            <CommandTableRow
+              key={key}
+              row={row}
+              index={part.index}
+              thread={threads.get(row.threadId)}
+              selected={key === selectedKey}
+              today={today}
+              rowProps={rowProps(key)}
+              onSelect={onSelect}
+              onShowThread={onShowThread}
+            />
+          );
+        })}
         {loadOlder ? (
           <tr data-load-older="">
             <td colSpan={6} className="px-4 py-2">
@@ -652,6 +623,7 @@ function ThreadLink({ row, place }: { row: CommandRow; place: string }) {
 /** Memoised: a sync re-renders only the rows it changed. */
 const CommandTableRow = memo(function CommandTableRow({
   row,
+  index,
   thread,
   selected,
   today,
@@ -660,6 +632,8 @@ const CommandTableRow = memo(function CommandTableRow({
   onShowThread,
 }: {
   row: CommandRow;
+  /** Its place among the rows shown, from 0. */
+  index: number;
   thread: CommandThread | undefined;
   selected: boolean;
   /** The start of today: a row's time reads only the day. */
@@ -673,6 +647,7 @@ const CommandTableRow = memo(function CommandTableRow({
   return (
     <tr
       {...rowProps}
+      aria-rowindex={index + 2}
       data-row-key={rowKey(row)}
       data-selected={selected ? "" : undefined}
       onClick={(event) => {

@@ -21,6 +21,8 @@ function isTextField(element: Element | null): boolean {
 type RowProps = ReturnType<TableKeyboard["rowProps"]>;
 
 export interface TableKeyboard {
+  /** The row that is the table's tab stop; a windowed table keeps it in the DOM. */
+  tabStop: string | undefined;
   /** Spread onto the view's root: Esc closes the drawer. */
   rootProps: {
     ref: RefObject<HTMLElement | null>;
@@ -42,6 +44,7 @@ export function useTableKeyboard({
   onClose,
   findRef,
   active,
+  reveal,
 }: {
   /** The rows shown, top to bottom. */
   keys: readonly string[];
@@ -52,6 +55,11 @@ export function useTableKeyboard({
   findRef: RefObject<HTMLInputElement | null>;
   /** The view shows: `/` is listened for only then. */
   active: boolean;
+  /**
+   * A windowed table: scrolls a row into view and renders it. A row moved to
+   * is focused once it is in the DOM.
+   */
+  reveal?: (key: string) => void;
 }): TableKeyboard {
   const rootRef = useRef<HTMLElement | null>(null);
   const rows = useRef(new Map<string, HTMLElement>()).current;
@@ -76,9 +84,15 @@ export function useTableKeyboard({
   latest.current = { keys, openKey, onOpen };
   const cache = useRef(new Map<string, RowProps>()).current;
 
+  // A row moved to before it is rendered takes focus when it mounts.
+  const pendingFocus = useRef<string | null>(null);
+
   const focusRow = (key: string) => {
-    rows.get(key)?.focus();
+    reveal?.(key);
     setFocusKey(key);
+    const element = rows.get(key);
+    pendingFocus.current = element ? null : key;
+    element?.focus(reveal ? { preventScroll: true } : undefined);
   };
 
   const onRootKeyDown = (event: KeyboardEvent<HTMLElement>) => {
@@ -114,6 +128,10 @@ export function useTableKeyboard({
       ref: (element) => {
         if (element) rows.set(key, element);
         else rows.delete(key);
+        if (element && pendingFocus.current === key) {
+          pendingFocus.current = null;
+          element.focus({ preventScroll: true });
+        }
         // A row gone from the table drops its props; a row whose tab stop moved has new ones.
         if (!element && cache.get(key) === props) cache.delete(key);
       },
@@ -127,6 +145,7 @@ export function useTableKeyboard({
   };
 
   return {
+    tabStop,
     rootProps: { ref: rootRef, onKeyDown: onRootKeyDown },
     rowProps: (key) => {
       const tabIndex = key === tabStop ? 0 : -1;
