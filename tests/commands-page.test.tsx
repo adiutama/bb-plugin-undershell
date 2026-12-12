@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, screen, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { COMMANDS_SYNC_MS } from "../components/commands-page";
 import { COMMANDS_WINDOW_MS, type CommandsSyncInput } from "../lib/commands-contract";
+import { formatTime } from "../lib/commands-view";
 import { VIEW_STORAGE_KEY } from "../lib/view-store";
 import {
   commandsWorld,
@@ -189,7 +190,13 @@ describe("commands page", () => {
     expect(screen.getByRole("region", { name: "Commands" })).toBeInTheDocument();
   });
 
-  it("CMD-4: Time, Command, Thread, Project, Exit and a ⋯ menu, newest first; today shows the time of day, earlier days the date too", async () => {
+  it("CMD-4: Time, Command, Thread, Project, Exit and a ⋯ menu, newest first; today shows the time of day, earlier days the date too, in a column wide enough for both", async () => {
+    // The browser's width of the widest Time label, in the cell's font.
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return this.hasAttribute("data-time-measure") ? 118 : 0;
+    });
     const fake = sample().row(
       commandRow({ itemId: "c0", createdAt: NOW - 3 * DAY, command: "ls" }),
     );
@@ -222,6 +229,12 @@ describe("commands page", () => {
     expect(
       within(row("c1")).getByRole("button", { name: /^More actions for / }),
     ).toBeInTheDocument();
+    // The column fits the widest date and time it can show, measured: never cut.
+    const measured = document.querySelector("[data-time-measure]");
+    expect(measured?.textContent).toContain(formatTime(Date.parse("2026-12-28T22:28"), NOW));
+    expect(measured?.textContent).not.toContain("2025");
+    const column = () => table().querySelector<HTMLElement>("col[data-time-col]")?.style.width;
+    expect(column()).toBe("152px");
   });
 
   it("CMD-5: a command is one line in its row, whole on hover; the drawer and Copy command give the same text", async () => {

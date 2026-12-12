@@ -7,7 +7,9 @@ import {
   commandsBody,
   EVERYWHERE,
   findWords,
+  formatTime,
   type Narrowing,
+  timeSamples,
 } from "../lib/commands-view";
 import { NOW } from "./fixtures/commands-world";
 import { commandRow, commandThread } from "./fixtures/fake-commands";
@@ -170,4 +172,16 @@ describe("Commands: whether the narrowed scope is fully read", () => {
       });
     });
   }
+});
+
+describe("the Time column", () => {
+  it("CMD-4: the Time column is sized for the widest date and time it can show, with the year once a row is from a past year", () => {
+    const thisYear = timeSamples(NOW, false);
+    expect(thisYear).toHaveLength(24);
+    expect(thisYear).toContain(formatTime(new Date(2026, 4, 28, 22, 28).getTime(), NOW));
+    expect(thisYear.join(" ")).not.toContain("2026");
+    const pastYear = timeSamples(NOW, true);
+    expect(pastYear).toContain(formatTime(new Date(2025, 4, 28, 10, 28).getTime(), NOW));
+    expect(pastYear.every((label) => label.includes("2025"))).toBe(true);
+  });
 });

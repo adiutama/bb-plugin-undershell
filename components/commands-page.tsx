@@ -11,6 +11,7 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -56,6 +57,7 @@ import {
   outputParts,
   rowKey,
   threadTitle,
+  timeSamples,
   type Where,
   type WhereProject,
   whereLabel,
@@ -148,6 +150,42 @@ function useCommandOutput(rpc: Rpc, row: CommandRow | null): OutputState {
   return state && state.key === key ? state.output : { outcome: "loading" };
 }
 
+/** CMD-4: the Time cell's padding and left border, in px, with room for tabular digits. */
+const TIME_CELL_EXTRA = 34;
+/** Until measured: "Dec 28, 10:28 PM", and with a year. */
+const TIME_WIDTH = { thisYear: 148, withYear: 188 } as const;
+
+/**
+ * CMD-4: the Time column's width, from its widest label measured in the
+ * cell's font, so a date and time is never cut, in any locale.
+ */
+function useTimeColumn(today: number, withYear: boolean) {
+  const measure = useRef<HTMLDivElement>(null);
+  const [measured, setMeasured] = useState<number | null>(null);
+  const samples = useMemo(() => timeSamples(today, withYear), [today, withYear]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: measures again when the labels change.
+  useLayoutEffect(() => {
+    const width = measure.current?.offsetWidth ?? 0;
+    setMeasured(width > 0 ? Math.ceil(width) : null);
+  }, [samples]);
+  const width =
+    measured === null ? TIME_WIDTH[withYear ? "withYear" : "thisYear"] : measured + TIME_CELL_EXTRA;
+  const measurer = (
+    <div
+      ref={measure}
+      aria-hidden="true"
+      data-time-measure=""
+      className="pointer-events-none invisible fixed left-0 top-0 flex h-0 w-max flex-col overflow-hidden whitespace-nowrap text-[13px] tabular-nums"
+    >
+      {samples.map((label, i) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: labels can repeat; the list is fixed.
+        <span key={i}>{label}</span>
+      ))}
+    </div>
+  );
+  return { width, measurer };
+}
+
 /** The Commands view (CMD-1). Its selection and filters live here only. */
 export function CommandsView({ store, visible }: { store: CommandsStore; visible: boolean }) {
   const rpc = useRpc<CommandsContract>();
@@ -184,6 +222,12 @@ export function CommandsView({ store, visible }: { store: CommandsStore; visible
     return commandsBody(snapshot, narrowing, find);
   }, [snapshot, where, failed, running, threadId, find]);
   const shownRows = body.rows;
+  // Newest first: the last row is the oldest.
+  const oldest = shownRows.at(-1)?.createdAt ?? now;
+  const timeColumn = useTimeColumn(
+    today,
+    oldest < new Date(new Date(now).getFullYear(), 0, 1).getTime(),
+  );
   const keys = useMemo(() => shownRows.map(rowKey), [shownRows]);
   const projects = whereProjects(threads.values());
   const selectedKey = selected ? rowKey(selected) : null;
@@ -290,6 +334,7 @@ export function CommandsView({ store, visible }: { store: CommandsStore; visible
             <CommandsTable
               rows={shownRows}
               parts={parts}
+              timeWidth={timeColumn.width}
               threads={threads}
               selectedKey={current ? selectedKey : null}
               today={today}
@@ -312,6 +357,7 @@ export function CommandsView({ store, visible }: { store: CommandsStore; visible
             onClose={() => setSelected(null)}
           />
         ) : null}
+        {timeColumn.measurer}
       </section>
     </TooltipProvider>
   );
@@ -487,6 +533,7 @@ type RowProps = ReturnType<ReturnType<typeof useTableKeyboard>["rowProps"]>;
 function CommandsTable({
   rows,
   parts,
+  timeWidth,
   threads,
   selectedKey,
   today,
@@ -499,6 +546,8 @@ function CommandsTable({
   rows: readonly CommandRow[];
   /** The rows in the DOM, with gaps for the rest (CMD-4: thousands of rows). */
   parts: readonly WindowPart[];
+  /** CMD-4: wide enough for its widest date and time, in px. */
+  timeWidth: number;
   threads: ReadonlyMap<string, CommandThread>;
   selectedKey: string | null;
   /** The start of today: a row's time reads only the day. */
@@ -519,7 +568,7 @@ function CommandsTable({
       className="w-full table-fixed border-collapse text-[13px]"
     >
       <colgroup>
-        <col className="w-[104px]" />
+        <col data-time-col="" style={{ width: timeWidth }} />
         <col />
         <col className="w-[28%]" />
         <col className="w-[16%]" />
