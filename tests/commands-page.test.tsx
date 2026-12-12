@@ -265,7 +265,7 @@ describe("commands page", () => {
     expect(slot.inspection.experimental_clipboardWrites).toEqual([{ text: long }]);
   });
 
-  it("CMD-6: the thread cell shows the thread's title, archived and hidden threads too, as a link to the message that ran the command; following it does not select the row", async () => {
+  it("CMD-6: the thread cell shows the thread's title, archived and hidden threads too, as a link to the request that started the command's turn; following it does not select the row", async () => {
     const fake = sample()
       .thread(commandThread({ id: "thr_arch", title: "Contract quick-add", archived: true }))
       .thread(commandThread({ id: "thr_9u44zus943", title: null, hidden: true }))
@@ -719,6 +719,26 @@ describe("commands page", () => {
     // In a text field, `/` is typed.
     const typed = fireEvent.keyDown(find(), { key: "/" });
     expect(typed).toBe(true);
+  });
+
+  it("CMD-20: Esc while Find hides the drawer's row closes the drawer and leaves focus in Find, even once the row shows again", async () => {
+    await mountCommands();
+    const dev = row("c3");
+    dev.focus();
+    fireEvent.keyDown(dev, { key: "Enter" });
+    await advance(5);
+    expect(drawer()).toBeInTheDocument();
+    find().focus();
+    fireEvent.change(find(), { target: { value: "pnpm" } });
+    await advance(5);
+    expect(shownCommands()).toEqual(["pnpm test apps/api"]);
+    fireEvent.keyDown(find(), { key: "Escape" });
+    expect(screen.queryByRole("region", { name: "Output" })).toBeNull();
+    expect(document.activeElement).toBe(find());
+    fireEvent.change(find(), { target: { value: "" } });
+    await advance(5);
+    expect(shownCommands()).toContain("bun dev");
+    expect(document.activeElement).toBe(find());
   });
 
   it("CMD-21: a command is shown, copied and found exactly as recorded; nothing is masked", async () => {

@@ -133,7 +133,11 @@ export const outputSchema = z.discriminatedUnion("outcome", [
     outcome: z.literal("output"),
     /** `aggregatedOutput` as recorded, possibly empty. */
     text: z.string(),
-    /** Set when bb cut it: `truncatedAt` is where in `text` the cut is. */
+    /**
+     * Set when bb cut it: `text` keeps the first `retainedHeadLength` and the
+     * last `retainedTailLength` characters. `truncatedAt` is when bb drops the
+     * full output, not a place in the text.
+     */
     truncation: z
       .object({
         originalLength: z.number(),
