@@ -83,6 +83,28 @@ describe("live output: the quick list", () => {
     "cat a.txt || echo missing",
     "cat a.txt 2>&1 | head",
     "cd ./app && ls",
+    // git after -C <folder>.
+    "git -C app status",
+    "git -C ../other log --oneline -3",
+    "git -C 'my app' diff --stat",
+    // An echo of the last exit code.
+    "echo $?",
+    "ls; echo $?",
+    'git status; echo "exit $?"',
+    'cat a.txt && echo "exit=$?"',
+    "grep -q x a.txt || echo exit=$?",
+    // echo and printf writing to a file.
+    "echo done > out.txt",
+    "echo done >> notes.txt",
+    "printf 'done\\n' >> notes.txt",
+    'printf "%s" x > notes.txt',
+    "printf x",
+    // The suggested run followed by quick parts.
+    "bb undershell run -- 'npm test'; echo $?",
+    `bb undershell run -- 'npm test'; echo "exit=$?"`,
+    "bb undershell run -- 'echo '\\''hi'\\'''; echo $?",
+    "bb undershell run -- 'npm test' | tail -5",
+    `/bin/zsh -lc 'bb undershell run -- '\\''npm test'\\''; echo "exit=$?"'`,
   ])("LIVE-4: %s is quick", (command) => {
     expect(isQuick(command)).toBe(true);
   });
@@ -111,6 +133,37 @@ describe("live output: the quick list", () => {
     "source ./env.sh",
     "source /dev/stdin <<<'npm test'",
     ". ./env.sh",
+    // git -C with a folder the check can't read, or a subcommand off the list.
+    'git -C "$d" status',
+    "git -C $d status",
+    "git -C ~ status",
+    "git -C {a,b} status",
+    "git -C x push",
+    "git -C status",
+    "git -C",
+    "git -Cx status",
+    // $? only in an echo, and no other $.
+    "npm test; echo $?",
+    "ls; echo $HOME",
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell parameter expansion, not a template.
+    "ls; echo ${?}",
+    "ls; echo $?$HOME",
+    'ls; echo "$? $(npm test)"',
+    "ls; printf $?",
+    "ls $?",
+    "$? ls",
+    // A write whose text or target expands.
+    "echo $(npm test) > f",
+    'printf x > "$f"',
+    "printf x > $f",
+    "echo hi > `f`",
+    "printf x > >(npm test)",
+    // The suggested run followed by anything not quick.
+    "bb undershell run -- 'x'; npm test",
+    "bb undershell run -- 'x' && tail -f app.log",
+    "bb undershell run -- 'x' &",
+    "bb undershell run -- 'x';",
+    "bb undershell run -- 'x'\\''y; npm test",
     "",
   ])("LIVE-4: %s is not quick", (command) => {
     expect(isQuick(command)).toBe(false);
@@ -211,6 +264,16 @@ const ESCAPES = [
   "bb undershell run -- 'npm test'\\''x'",
   "bb undershell run -- 'a'\\'' ; npm test ; '\\''b'",
   "ls; { npm test; }",
+  // The harmless shapes: git -C, an echo of $?, a write, the suggested run then quick parts.
+  "git -C app status",
+  "git -C app push",
+  "ls; echo $?",
+  'git status; echo "exit=$?"',
+  "npm test; echo $?",
+  "printf 'done' >> notes.txt",
+  "echo $(npm test) > f",
+  `bb undershell run -- 'npm test'; echo "exit=$?"`,
+  "bb undershell run -- 'npm test'; npm run build",
   // Braces, globs and a tilde, which bash expands after the check.
   "ls {a,b}",
   "cat {a,b}.md *.log ~",
@@ -291,6 +354,11 @@ describe.each(["bash", "zsh"] as const)("live output: what %s runs after the hoo
         return;
       }
       const reason: string = denial.hookSpecificOutput.permissionDecisionReason;
+      // A command that holds a run gets no run to wrap it in.
+      if (command.includes("bb undershell run")) {
+        expect(reason).not.toMatch(/Run this instead/);
+        return;
+      }
       const suggested =
         /Run this instead: ([\s\S]*?)\nIt runs in this thread's terminal/.exec(reason)?.[1] ?? "";
       // What the agent's shell would have run: the script a single-quoted wrapper's shell gets, else the command as written.
@@ -500,9 +568,28 @@ describe("live output: the hook", () => {
     }
   });
 
+  it("LIVE-3: never suggests a run that wraps a bb undershell run", async () => {
+    for (const command of [
+      "bb undershell run -- 'npm test'; npm run build",
+      `bash -lc "bb undershell run -- '$(printf x >&2)'"`,
+      `bash -lc "bb undershell run -- 'npm test'; echo $?"`,
+    ]) {
+      const output = JSON.parse((await hook(command)).stdout || "null");
+      expect(output?.hookSpecificOutput.permissionDecision, command).toBe("deny");
+      const reason: string = output.hookSpecificOutput.permissionDecisionReason;
+      expect(reason, command).not.toMatch(/Run this instead/);
+      expect(reason).not.toContain(runCommandFor(command));
+      expect(reason).toMatch(/run each bb undershell run call as its own command/i);
+      expect(reason).toContain("bb undershell run -- '<the rest>'");
+      // LIVE-2 and LIVE-16 hold for this reason too.
+      expect(reason).toMatch(/keeps running/);
+      expect(reason).toMatch(/longer (Bash )?timeout/i);
+      expect(reason).toMatch(/do not run it through bb undershell run/i);
+    }
+  });
+
   it("LIVE-3: denies a double-quoted <shell> -lc wrapper the shell would expand, and suggests running it whole", async () => {
     for (const command of [
-      `bash -lc "bb undershell run -- '$(printf x >&2)'"`,
       'bash -lc "git status; echo `npm test`"',
       `/bin/zsh -lc "ls $(npm test)"`,
     ]) {
@@ -531,6 +618,11 @@ describe("live output: the hook", () => {
     ["outside bb", "npm test", null],
     ["a quick command", "git status", "thr_map"],
     ["a command already through bb undershell", "bb undershell run -- npm test", "thr_map"],
+    [
+      "the suggested run followed by an echo of its exit code",
+      `bb undershell run -- 'npm test 2>&1 | tail -5'; echo "exit=$?"`,
+      "thr_map",
+    ],
     ["a command that is not a string", 42, "thr_map"],
   ])("LIVE-3: lets %s run unchanged", async (_name, command, threadId) => {
     const result = await hook(command, threadId);

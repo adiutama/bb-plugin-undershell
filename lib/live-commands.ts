@@ -7,7 +7,6 @@ import {
   literalShellScript,
   singleQuoted,
   singleQuotedShellScript,
-  singleQuotedWord,
 } from "./shell-words";
 
 type QuickTest = (args: readonly string[]) => boolean;
@@ -35,6 +34,10 @@ const QUICK_GIT: ReadonlySet<string> = new Set([
   "rev-parse",
 ]);
 
+/** LIVE-4: git's subcommand, after `-C <folder>` when the call starts with that. */
+const gitSubcommand = (args: readonly string[]): string | undefined =>
+  args[0] === "-C" ? args[2] : args[0];
+
 /** LIVE-4: the quick list, by first word; the test reads the words after it. */
 const QUICK: Readonly<Record<string, QuickTest>> = {
   ls: always,
@@ -48,11 +51,16 @@ const QUICK: Readonly<Record<string, QuickTest>> = {
   sed: asWritten((args) => args.includes("-n")),
   pwd: always,
   echo: always,
+  printf: always,
   which: always,
   bb: always,
   cd: always,
-  git: asWritten((args) => QUICK_GIT.has(args[0] ?? "")),
+  git: asWritten((args) => QUICK_GIT.has(gitSubcommand(args) ?? "")),
 };
+
+/** LIVE-4: the last exit code, the one expansion a quick command may hold, and only in this program's part. */
+const STATUS = "$?";
+const READS_STATUS = "echo";
 
 /** What a quick command is made of (LIVE-4): each piece is a blank, a separator, or (part of) a word. */
 type PieceKind = "blank" | "separator" | "word";
@@ -61,16 +69,20 @@ type PieceKind = "blank" | "separator" | "word";
  * LIVE-4: the only pieces a quick command may be made of, tried in this order
  * at each place: blanks; a pipe, `;`, `&&`, `||`, a line break or `&` between
  * parts; single-quoted text with no line break; double-quoted text with no
- * `$`, backtick, backslash or line break; and plain characters, with `<`, `>`
- * and `&` only as redirections. Anything else (any `$`, backtick, backslash,
- * parenthesis, `<(` or `>(`, a quote left open) makes the command not quick.
+ * `$` but `$?`, backtick, backslash or line break; and plain characters and
+ * `$?`, with `<`, `>` and `&` only as redirections. Anything else (any other
+ * `$`, backtick, backslash, parenthesis, `<(` or `>(`, a quote left open)
+ * makes the command not quick.
  */
 const PIECES: readonly { kind: PieceKind; pattern: RegExp }[] = [
   { kind: "blank", pattern: /[ \t]+/y },
   { kind: "separator", pattern: /\|\||&&|\||;|\n|&(?!>)/y },
   { kind: "word", pattern: /'([^'\n]*)'/y },
-  { kind: "word", pattern: /"([^"$`\\\n]*)"/y },
-  { kind: "word", pattern: /((?:[\p{L}\p{N}_./:=@%+,*?~^[\]{}!#-]|[<>](?!\()&?|&>)+)/uy },
+  { kind: "word", pattern: /"((?:[^"$`\\\n]|\$\?)*)"/y },
+  {
+    kind: "word",
+    pattern: /((?:[\p{L}\p{N}_./:=@%+,*?~^[\]{}!#-]|[<>](?!\()&?|&>|\$\?)+)/uy,
+  },
 ];
 
 interface Piece {
@@ -115,29 +127,54 @@ function partsOf(pieces: readonly Piece[]): string[][] {
   return parts;
 }
 
+/** LIVE-4: a part is on the quick list, and expands `$?` (a single-quoted one counts too) only in an `echo`. */
 function quickPart(words: readonly string[]): boolean {
   const [first, ...args] = words;
   const test = first === undefined ? undefined : QUICK[first];
-  return test?.(args) ?? false;
+  const statusFits = first === READS_STATUS || !words.some((word) => word.includes(STATUS));
+  return statusFits && (test?.(args) ?? false);
+}
+
+/** LIVE-4: every part is there and on the quick list. */
+const quickParts = (parts: readonly string[][]): boolean =>
+  parts.every((words) => words.length > 0 && quickPart(words));
+
+/** LIVE-4: the script, read only from the pieces a quick command is made of, is parts that are each quick. */
+function readsQuick(script: string): boolean {
+  const pieces = piecesOf(script);
+  return pieces !== null && quickParts(partsOf(pieces));
 }
 
 const RUN_PREFIX = "bb undershell run -- ";
 
-/** LIVE-3: the exact form the hook suggests, `bb undershell run -- '<command>'`, its one word single-quoted. */
-const isSuggestedRun = (command: string): boolean =>
-  command.startsWith(RUN_PREFIX) && singleQuotedWord(command.slice(RUN_PREFIX.length)) !== null;
+/** The suggested form's one word: single-quoted parts and `\'`, as `singleQuoted` writes it. */
+const SINGLE_QUOTED_START = /^(?:'[^']*'|\\')+/;
+
+/** LIVE-3: what follows `bb undershell run -- '<command>'` at the script's start; null when it doesn't start so. */
+function afterSuggestedRun(script: string): string | null {
+  if (!script.startsWith(RUN_PREFIX)) return null;
+  const word = SINGLE_QUOTED_START.exec(script.slice(RUN_PREFIX.length));
+  return word ? script.slice(RUN_PREFIX.length + word[0].length) : null;
+}
+
+/** LIVE-3: what follows the suggested run is nothing, or a separator and then parts that are each quick. */
+function followsQuick(rest: string): boolean {
+  const pieces = piecesOf(rest);
+  if (pieces === null) return false;
+  const [first, ...parts] = partsOf(pieces);
+  return first?.length === 0 && quickParts(parts);
+}
 
 /**
- * LIVE-4: the command is quick: the suggested `run` command (LIVE-3), bare or
- * in Codex's `<shell> -lc` wrapper, or parts that are each on the quick list,
- * read only from the pieces a quick command is made of.
+ * LIVE-3, LIVE-4: the command is quick: parts that are each on the quick
+ * list, or the suggested `run` command followed only by such parts, bare or
+ * in Codex's `<shell> -lc` wrapper.
  */
 export function isQuick(command: string): boolean {
   const trimmed = command.trim();
   const script = literalShellScript(trimmed) ?? trimmed;
-  if (isSuggestedRun(script)) return true;
-  const pieces = piecesOf(script);
-  return pieces !== null && partsOf(pieces).every((words) => words.length > 0 && quickPart(words));
+  const afterRun = afterSuggestedRun(script);
+  return readsQuick(script) || (afterRun !== null && followsQuick(afterRun));
 }
 
 /**
@@ -185,12 +222,25 @@ const DENY_OPENING =
 /** LIVE-3, LIVE-13: the deny reason's first line for a command: its opening and the `run` command it gives. */
 const denyLead = (command: string): string => `${DENY_OPENING}${runCommandFor(command)}`;
 
+/** LIVE-3: a call the hook never suggests wrapping in another `run`. */
+const RUN_CALL = "bb undershell run";
+
+/** LIVE-2, LIVE-3: the reason's opening for a command: the `run` command to use, and where it runs. */
+const runLines = (command: string): readonly string[] => [
+  denyLead(command),
+  `It runs in this thread's terminal titled "${terminalTitleFor(command)}" and returns the output and exit code when it ends.`,
+];
+
+/** LIVE-2, LIVE-3: the reason's opening for a command that holds a `run` call, which no suggested `run` wraps. */
+const SPLIT_LINES: readonly string[] = [
+  `Undershell runs long commands in a bb terminal, so the user can watch them live. This command already holds a ${RUN_CALL}, and the hook never wraps one in another: run each ${RUN_CALL} call as its own command, and the rest through ${RUN_PREFIX}'<the rest>'.`,
+  "Each runs in this thread's terminal titled with its command and returns the output and exit code when it ends.",
+];
+
 /** What the hook tells the agent (LIVE-2, LIVE-3, LIVE-16). */
 function denyReason(command: string): string {
-  const title = terminalTitleFor(command);
   return [
-    denyLead(command),
-    `It runs in this thread's terminal titled "${title}" and returns the output and exit code when it ends.`,
+    ...(command.includes(RUN_CALL) ? SPLIT_LINES : runLines(command)),
     "If your wait is cut off (a tool timeout), the command keeps running in that terminal; give the Bash tool a longer timeout for a long command.",
     "If another hook or a permission rule blocked this command, that block stands: do not run it through bb undershell run.",
   ].join("\n");
