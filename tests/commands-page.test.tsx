@@ -355,6 +355,44 @@ describe("commands page", () => {
     expect(drawer()).toHaveClass(DEFAULT_HEIGHT);
   });
 
+  it("CMD-29: a narrow table leaves out Project, and every header is cut with an ellipsis rather than drawn over another", async () => {
+    let width = 900;
+    const observers: { callback: ResizeObserverCallback; target: Element }[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private callback: ResizeObserverCallback) {}
+        observe(target: Element) {
+          observers.push({ callback: this.callback, target });
+          this.callback([{ target, contentRect: { width } } as never], this as never);
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const resize = (to: number) =>
+      act(() => {
+        width = to;
+        for (const { callback, target } of observers)
+          callback([{ target, contentRect: { width } } as never], {} as never);
+      });
+    await mountCommands();
+    const headers = () =>
+      within(table())
+        .getAllByRole("columnheader")
+        .map((th) => th.textContent);
+    expect(headers()).toEqual(["Time", "Command", "Thread", "Project", "Exit", "Actions"]);
+    await resize(679);
+    expect(headers()).toEqual(["Time", "Command", "Thread", "Exit", "Actions"]);
+    expect(table().querySelectorAll("colgroup > col")).toHaveLength(5);
+    expect(row("c2", "thr_2").querySelectorAll("td")).toHaveLength(5);
+    expect(row("c2", "thr_2").querySelector("td:nth-last-child(2)")).toHaveTextContent(/^\d+$/);
+    for (const th of within(table()).getAllByRole("columnheader"))
+      expect(th).toHaveClass("truncate");
+    await resize(680);
+    expect(headers()).toEqual(["Time", "Command", "Thread", "Project", "Exit", "Actions"]);
+  });
+
   it("CMD-6: the thread cell shows the thread's title, archived and hidden threads too, as a link to the request that started the command's turn; following it does not select the row", async () => {
     const fake = sample()
       .thread(commandThread({ id: "thr_arch", title: "Contract quick-add", archived: true }))

@@ -395,6 +395,9 @@ export function formatDuration(ms: number): string {
   return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 }
 
+/** CMD-29: the table width, in px, under which the Project column is left out. */
+export const PROJECT_COLUMN_MIN_PX = 680;
+
 /** CMD-8, SVC-14: `project › environment`, or the project alone without one. */
 export function commandPlace(thread: CommandThread | undefined): string {
   if (!thread) return "";

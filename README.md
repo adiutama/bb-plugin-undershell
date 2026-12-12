@@ -49,7 +49,9 @@ and MCP calls are not listed.
   while it runs its Exit cell shows **live** and its running time; the denied
   attempt the hook redirected is not listed. One that `run` refused to start
   (the thread isn't in Full Access, another hook blocked it, or there was no
-  bb thread) shows **not started**, and its drawer says why.
+  bb thread) shows **not started**, and its drawer says why. When the table
+  is narrow (say with bb's terminal panel open), Project is left out; point
+  at the thread or open the drawer to see it.
 - **Where** narrows to a project or one of its environments; **Failed** (exit
   code not 0; **not started** isn't a failure) and **Running** narrow further.
   When a change leaves the open drawer's row out, the drawer closes. A row's **⋯** menu copies the

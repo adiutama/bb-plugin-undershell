@@ -43,6 +43,7 @@ import { type EndTint, TINT_CLASS, useArrivals, useEndTint } from "@/hooks/useMo
 import { useNow } from "@/hooks/useNow";
 import { useTableKeyboard } from "@/hooks/useTableKeyboard";
 import { ROW_HEIGHT, useVirtualRows, type WindowPart } from "@/hooks/useVirtualRows";
+import { useWidth } from "@/hooks/useWidth";
 import { useWrapPreference } from "@/hooks/useWrapPreference";
 import {
   COMMANDS_WINDOW_MS,
@@ -66,6 +67,7 @@ import {
   type Narrowing,
   NOT_STARTED_REASONS,
   outputParts,
+  PROJECT_COLUMN_MIN_PX,
   rowKey,
   threadTitle,
   timeSamples,
@@ -600,14 +602,20 @@ function CommandsTable({
   loadOlder: (() => void) | null;
   loading: boolean;
 }) {
-  const head = cn("px-[10px] pb-1.5 pt-3.5 text-left text-[12px] font-normal", SUBTLE);
+  const head = cn("truncate px-[10px] pb-1.5 pt-3.5 text-left text-[12px] font-normal", SUBTLE);
   const arriving = useArrivals();
+  // CMD-29: Project gives way when the table narrows.
+  const tableRef = useRef<HTMLTableElement>(null);
+  const width = useWidth(tableRef);
+  const project = width === 0 || width >= PROJECT_COLUMN_MIN_PX;
+  const columnCount = project ? 6 : 5;
   // CMD-7: only an exit code is short; LIVE-8's live pill and CMD-28's not started aren't.
   const wideExit = rows.some(
     (row) => row.outcome.kind !== "exit" || row.notStarted || liveTerminals.has(rowKey(row)),
   );
   return (
     <table
+      ref={tableRef}
       aria-label="Commands"
       aria-rowcount={rows.length + 1}
       className="w-full table-fixed border-collapse text-[13px]"
@@ -616,7 +624,7 @@ function CommandsTable({
         <col data-time-col="" style={{ width: timeWidth }} />
         <col />
         <col className="w-[28%]" />
-        <col className="w-[16%]" />
+        {project ? <col className="w-[16%]" /> : null}
         <col className={wideExit ? "w-[132px]" : "w-[56px]"} />
         <col className="w-[44px]" />
       </colgroup>
@@ -631,9 +639,11 @@ function CommandsTable({
           <th scope="col" className={head}>
             Thread
           </th>
-          <th scope="col" className={head}>
-            Project
-          </th>
+          {project ? (
+            <th scope="col" className={head}>
+              Project
+            </th>
+          ) : null}
           <th scope="col" className={head}>
             Exit
           </th>
@@ -649,7 +659,7 @@ function CommandsTable({
               <tr key={part.key} data-gap="">
                 <td
                   aria-hidden="true"
-                  colSpan={6}
+                  colSpan={columnCount}
                   className="p-0"
                   style={{ height: part.rows * ROW_HEIGHT }}
                 />
@@ -667,6 +677,7 @@ function CommandsTable({
               thread={threads.get(row.threadId)}
               selected={key === selectedKey}
               live={liveTerminals.has(key)}
+              project={project}
               today={today}
               rowProps={rowProps(key)}
               onSelect={onSelect}
@@ -676,7 +687,7 @@ function CommandsTable({
         })}
         {loadOlder ? (
           <tr data-load-older="">
-            <td colSpan={6} className="px-4 py-2">
+            <td colSpan={columnCount} className="px-4 py-2">
               <Button
                 variant="ghost"
                 size="sm"
@@ -728,6 +739,7 @@ const CommandTableRow = memo(function CommandTableRow({
   thread,
   selected,
   live,
+  project,
   today,
   rowProps,
   onSelect,
@@ -742,6 +754,8 @@ const CommandTableRow = memo(function CommandTableRow({
   selected: boolean;
   /** LIVE-8, LIVE-12: it runs in a terminal bb knows. */
   live: boolean;
+  /** CMD-29: the table is wide enough for the Project column. */
+  project: boolean;
   /** The start of today: a row's time reads only the day. */
   today: number;
   rowProps: RowProps;
@@ -798,7 +812,9 @@ const CommandTableRow = memo(function CommandTableRow({
       <td className={cn(cell, "text-foreground/80")}>
         <ThreadLink row={row} thread={thread} />
       </td>
-      <td className={cn(cell, "text-foreground/80")}>{thread?.projectName ?? ""}</td>
+      {project ? (
+        <td className={cn(cell, "text-foreground/80")}>{thread?.projectName ?? ""}</td>
+      ) : null}
       {/* CMD-7; LIVE-8: live, with its running time; CMD-28: not started. */}
       <ExitCell row={row} live={live} className={cell} />
       {/* biome-ignore lint/a11y/useKeyWithClickEvents: only keeps clicks on the menu from selecting the row. */}
