@@ -390,6 +390,38 @@ describe("commands: reading threads", () => {
     expect([...view.threads.keys()].sort()).toEqual(["thr_middle", "thr_newest", "thr_older"]);
   });
 
+  it("CMD-15: reads a thread of thousands of events in pages bb accepts, back and forward", async () => {
+    const commands = (from: number, count: number) =>
+      Array.from({ length: count }, (_, i) =>
+        ran(from + 2 * i, T + i, { id: `c${from + 2 * i}`, command: "ls", exitCode: 0 }),
+      ).flat();
+    const w = commandsWorld({ events: { thr_1: [request(1, T), ...commands(2, 1500)] } });
+    const { page, sdk, emit } = await startCommands(w);
+    const view = page();
+    const answer = await view.settle();
+    expect(answer.progress).toMatchObject({ total: 1, read: 1, failed: [] });
+    expect(view.rows.size).toBe(1500);
+    const back = readsOf(sdk, "thr_1");
+    // Newest first from seq 3001, each page before the last seq of the one before.
+    expect(back.map((args: any) => args.beforeSeq)).toEqual([
+      undefined,
+      ...Array.from({ length: 30 }, (_, i) => String(2902 - 100 * i)),
+    ]);
+    // Forward from the newest seq read, a page at a time.
+    w.events?.thr_1.push(...commands(3002, 150));
+    emit("thread:changed", { entity: "thread", id: "thr_1", changes: ["events-appended"] });
+    await view.settle();
+    expect(view.rows.size).toBe(1650);
+    const forward = readsOf(sdk, "thr_1").slice(back.length);
+    expect(forward.map((args: any) => [args.order, args.afterSeq])).toEqual([
+      ["asc", "3001"],
+      ["asc", "3101"],
+      ["asc", "3201"],
+      ["asc", "3301"],
+    ]);
+    expect(readsOf(sdk, "thr_1").every((args: any) => args.limit === "100")).toBe(true);
+  });
+
   it("CMD-15: Load older reads the 7 days before the window's start", async () => {
     const w = commandsWorld();
     w.events = {
@@ -641,6 +673,28 @@ describe("commands: reading threads", () => {
         .sort(),
     ).toEqual(["a", "b"]);
     expect(view.threads.get("thr_bad").read).toBe("read");
+  });
+
+  it("CMD-19: logs a failed read once per distinct error, naming the thread", async () => {
+    const w = commandsWorld({
+      threads: [
+        thread({ id: "thr_busy1", updatedAt: NOW - 1000 }),
+        thread({ id: "thr_busy2", updatedAt: NOW - 2000 }),
+        thread({ id: "thr_gone", updatedAt: NOW - 3000 }),
+      ],
+    });
+    const { page, sdk, call, harness } = await startCommands(w, { concurrency: 1 });
+    sdk.threads.events.list.mockImplementation(async (args: any) => {
+      throw new Error(args.threadId === "thr_gone" ? "Thread is gone" : "bb is busy");
+    });
+    const view = page();
+    expect((await view.settle()).progress.failed).toHaveLength(3);
+    await call("commands.retry");
+    expect((await view.settle()).progress.failed).toHaveLength(3);
+    expect(harness.logEntries.filter((entry) => entry.level === "warn")).toEqual([
+      { level: "warn", message: "Commands: couldn't read thread thr_busy1: bb is busy" },
+      { level: "warn", message: "Commands: couldn't read thread thr_gone: Thread is gone" },
+    ]);
   });
 });
 

@@ -35,6 +35,7 @@ import { message } from "./errors";
 
 type Sdk = Pick<BbPluginApi["sdk"], "threads" | "projects" | "environments" | "subscribe">;
 type Storage = Pick<PluginStorage, "database" | "migrate">;
+type Log = Pick<BbPluginApi["log"], "warn">;
 type Database = BetterSqlite3.Database;
 
 export interface CommandsOptions {
@@ -45,7 +46,7 @@ export interface CommandsOptions {
   leaseMs?: number;
   /** The thread list is listed again at least this often while a page calls. */
   listMaxAgeMs?: number;
-  /** Events per `threads.events.list` call. */
+  /** Events per `threads.events.list` call; at most `EVENTS_PER_PAGE`. */
   pageSize?: number;
   /** Rows per `commands.sync` answer; more wait for the next call. */
   rowsPerSync?: number;
@@ -171,6 +172,9 @@ const READ_EVENT_TYPES: ReadonlySet<string> = new Set(COMMAND_EVENT_TYPES);
 
 const THREADS_PER_PAGE = 500;
 
+/** bb answers 400 to a `threads.events.list` limit over 100. */
+const EVENTS_PER_PAGE = 100;
+
 /** CMD-15: every event of a thread from `since` on is read. */
 function covers(state: ThreadState | undefined, since: number): boolean {
   if (!state) return false;
@@ -262,6 +266,8 @@ export class Commands {
   private readonly recentWindows = new Map<number, number>();
   private readonly dirty = new Set<string>();
   private readonly failed = new Map<string, string>();
+  /** Read failure messages already logged, so a repeated failure is logged once. */
+  private readonly loggedFailures = new Set<string>();
   private readonly inFlight = new Set<string>();
   private disposed = false;
 
@@ -274,12 +280,13 @@ export class Commands {
     private readonly sdk: Sdk,
     private readonly storage: Storage,
     options: CommandsOptions = {},
+    private readonly log: Log = { warn: () => {} },
   ) {
     this.now = options.now ?? Date.now;
     this.concurrency = options.concurrency ?? 6;
     this.leaseMs = options.leaseMs ?? 5000;
     this.listMaxAgeMs = options.listMaxAgeMs ?? 30_000;
-    this.pageSize = options.pageSize ?? 500;
+    this.pageSize = options.pageSize ?? EVENTS_PER_PAGE;
     this.rowsPerSync = options.rowsPerSync ?? 5000;
     this.unsubscribes.push(
       sdk.subscribe({
@@ -704,10 +711,18 @@ export class Commands {
         this.store(thread.id, read, thread.updatedAt);
       }
     } catch (error) {
-      this.failed.set(thread.id, message(error));
+      this.readFailed(thread.id, message(error));
     } finally {
       this.inFlight.delete(thread.id);
     }
+  }
+
+  /** CMD-19: marks the thread failed, and logs each distinct failure message once. */
+  private readFailed(threadId: string, reason: string): void {
+    this.failed.set(threadId, reason);
+    if (this.loggedFailures.has(reason)) return;
+    this.loggedFailures.add(reason);
+    this.log.warn(`Commands: couldn't read thread ${threadId}: ${reason}`);
   }
 
   /** The thread's new events, and its older ones back to `since` when not yet read. */
