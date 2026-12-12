@@ -15,6 +15,19 @@ afterEach(async () => {
   await disposeServers();
 });
 
+describe("agent surface: live output", () => {
+  it("AGENT-11: the CLI lists run, up, setup and hook, each with its own help", async () => {
+    const server = await startServer(servicesWorld(), servicesMachine());
+    const help = await server.runCli(["--help"]);
+    for (const command of ["run", "up", "setup", "hook"]) {
+      expect(help.stdout).toMatch(new RegExp(`^\\s+bb undershell ${command}\\s`, "m"));
+      const own = await server.runCli([command, "--help"]);
+      expect(own.exitCode).toBe(0);
+      expect(own.stdout).toContain(`undershell ${command}`);
+    }
+  });
+});
+
 describe("agent surface: services", () => {
   it("AGENT-9: the skill says to run services before starting a server, and reuse a listed one", async () => {
     const skill = await readFile("skills/undershell/SKILL.md", "utf8");

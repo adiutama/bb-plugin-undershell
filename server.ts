@@ -12,6 +12,7 @@ import { hostContract } from "./lib/host-contract";
 import { hookDecision } from "./lib/live-commands";
 import { type RtkPipe, rtkPipe, runLive, type ShellRun, shellRun } from "./lib/live-run";
 import { setUpHooks } from "./lib/live-setup";
+import { SERVICE_NAME, upServer } from "./lib/live-up";
 import { Services, type ServicesOptions } from "./lib/services";
 import {
   formatServicesText,
@@ -87,7 +88,8 @@ export async function createPlugin(
   bb.cli.register(
     defineCli({
       name: "undershell",
-      summary: "List the servers running in an environment, as the Services view shows them",
+      summary:
+        "List the servers running in an environment, and run agents' commands and servers live in bb terminals",
       commands: {
         services: cliCommand({
           summary: "List the servers running in an environment, in a terminal or not",
@@ -139,6 +141,52 @@ export async function createPlugin(
                 pollMs: liveOptions.pollMs ?? 500,
               },
             );
+          },
+        }),
+        up: cliCommand({
+          summary: "Start a server in this thread's terminal, or reuse the one already running",
+          description:
+            "Starts the command in a terminal of the calling bb thread, titled with --name, so the user can watch its output live, and labels it with an agent service record so Services names it. When a server with that name already runs in the environment, it starts nothing and prints where that one is. The server stops when its terminal closes.",
+          options: {
+            name: {
+              type: "string",
+              required: true,
+              description: "The service's name, such as web or api ([a-z0-9-], up to 40)",
+              placeholder: "name",
+            },
+          },
+          passthrough: true,
+          async run(input, ctx) {
+            const command = input.passthrough.join(" ").trim();
+            const { name } = input.options;
+            if (!SERVICE_NAME.test(name)) {
+              throw new PluginCliError(`"${name}" is not a service name`, {
+                code: "invalid_name",
+                hint: "Use lowercase letters, digits and -, up to 40: --name web",
+              });
+            }
+            if (!command) {
+              throw new PluginCliError("no command to start", {
+                code: "command_required",
+                hint: "Pass it after --: bb undershell up --name web -- npm run dev",
+              });
+            }
+            const environmentId = ctx.threadId
+              ? await resolveEnvironment(bb.sdk, undefined, ctx.threadId)
+              : null;
+            if (!ctx.threadId || !environmentId) {
+              throw new PluginCliError("up starts servers in a bb thread's terminal", {
+                code: "thread_required",
+                hint: "Run it from a bb thread with an environment.",
+              });
+            }
+            const listing = servicesIn(await services.list({ environmentId }), environmentId);
+            const stdout = await upServer(
+              { name, command, threadId: ctx.threadId, environmentId, cwd: ctx.cwd },
+              listing,
+              bb.sdk.terminals,
+            );
+            return { exitCode: 0, stdout };
           },
         }),
         setup: cliCommand({

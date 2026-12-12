@@ -1,0 +1,88 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { parseRecord } from "../lib/service-record";
+import {
+  disposeServers,
+  labelledMachine,
+  servicesMachine,
+  servicesWorld,
+  startServer,
+} from "./fixtures/services-world";
+
+afterEach(async () => {
+  await disposeServers();
+});
+
+const ctx = { threadId: "thr_map", cwd: "/Users/me/worktrees/thr-1/repo/apps/web" };
+
+async function upServer(
+  m = servicesMachine(),
+  terminals: { id: string; title: string; status: string }[] = [],
+) {
+  const server = await startServer(servicesWorld(), m);
+  const create = vi.fn(async (args: any) => ({ id: "term_upabcdefgh", title: args.title }));
+  server.harness.sdk.stub("terminals.create", create as any);
+  server.harness.sdk.stub("terminals.list", (async () => ({ sessions: terminals })) as any);
+  return { server, create };
+}
+
+/** The record the terminal's shell writes, read back from its start command. */
+function recordIn(command: string) {
+  const json = /printf '%s\\n' '([^']*)'/.exec(command)?.[1];
+  return json === undefined ? null : parseRecord(json);
+}
+
+describe("live output: up", () => {
+  it("LIVE-6: starts the command in a terminal of the calling thread, titled with the name, labelled with the agent service record", async () => {
+    const { server, create } = await upServer();
+    const result = await server.runCli(["up", "--name", "web", "--", "npm", "run", "dev"], ctx);
+    expect(result.exitCode).toBe(0);
+    const args = create.mock.calls[0]?.[0];
+    expect(args.scope).toEqual({ kind: "thread", threadId: "thr_map" });
+    expect(args.title).toBe("web");
+    const command: string = args.start.command;
+    expect(command).toContain("AGENT_SERVICE_NAME=web");
+    expect(command).toContain(
+      'AGENT_SERVICE_RECORD="$HOME/.local/state/undershell/env_wt/web/services.json"',
+    );
+    expect(command).toContain("umask 077");
+    expect(command.endsWith("cd /Users/me/worktrees/thr-1/repo/apps/web && npm run dev")).toBe(
+      true,
+    );
+    const record = recordIn(command);
+    expect(record?.services.map((s) => s.name)).toEqual(["web"]);
+    expect(result.stdout).toContain('terminal "web"');
+  });
+
+  it("LIVE-6: reuses a server with that name already running in the environment, and says where it is", async () => {
+    const { server, create } = await upServer(labelledMachine());
+    const result = await server.runCli(
+      ["up", "--name", "postgres", "--", "postgres", "-D", "pg"],
+      ctx,
+    );
+    expect(result.exitCode).toBe(0);
+    expect(create).not.toHaveBeenCalled();
+    expect(result.stdout).toContain("postgres is already running");
+    expect(result.stdout).toContain(":55400");
+    expect(result.stdout).toContain("pid 33438");
+  });
+
+  it("LIVE-6: reuses a terminal of the environment with that name that is still running", async () => {
+    const { server, create } = await upServer(servicesMachine(), [
+      { id: "term_webwebwebw", title: "web", status: "running" },
+    ]);
+    const result = await server.runCli(["up", "--name", "web", "--", "npm", "run", "dev"], ctx);
+    expect(create).not.toHaveBeenCalled();
+    expect(result.stdout).toContain('web is already running in terminal "web"');
+  });
+
+  it("LIVE-6: needs a thread, a service name the record accepts, and a command", async () => {
+    const { server } = await upServer();
+    const noThread = await server.runCli(["up", "--name", "web", "--", "npm", "run", "dev"]);
+    expect(noThread.exitCode).not.toBe(0);
+    expect(noThread.stderr).toMatch(/bb thread/);
+    const badName = await server.runCli(["up", "--name", "Web App", "--", "npm", "start"], ctx);
+    expect(badName.exitCode).not.toBe(0);
+    const noCommand = await server.runCli(["up", "--name", "web"], ctx);
+    expect(noCommand.exitCode).not.toBe(0);
+  });
+});
