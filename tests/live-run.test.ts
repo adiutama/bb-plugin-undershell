@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { terminalTitleFor } from "../lib/live-commands";
 import type { GuardHost } from "../lib/live-guards";
 import {
   DISCOVERY_TIMEOUT_MS,
@@ -139,6 +140,22 @@ describe("live output: run", () => {
     expect(script.startsWith("cd '/Users/me/my repo' || exit 1\n")).toBe(true);
     expect(script.endsWith("\nnpm test 2>&1 | tail -5")).toBe(true);
     expect(args.title).toBe("npm test 2>&1 | tail -5");
+  });
+
+  it("LIVE-1: a command longer than bb's title limit is titled with its first 199 characters and …, and runs whole", async () => {
+    const terminals = terminalsFor(["ok\n"], 0);
+    const server = await runServer(terminals);
+    // Over 200 UTF-16 units, with a character outside the BMP right at the cut.
+    const command = `echo ${"a".repeat(193)}😀 ${"b".repeat(100)}`;
+    const result = await server.runCli(["run", "--", command], ctx);
+    const args = terminals.create.mock.calls[0]?.[0];
+    expect(result.exitCode).toBe(0);
+    expect(args.title).toBe(`echo ${"a".repeat(193)}…`);
+    expect(args.title.length).toBeLessThanOrEqual(200);
+    expect(args.start.argv.at(-1).endsWith(`\n${command}`)).toBe(true);
+    // A 200-character command is its own title.
+    expect(terminalTitleFor("x".repeat(200))).toBe("x".repeat(200));
+    expect(terminalTitleFor(`${"x".repeat(199)}  y`)).toBe(`${"x".repeat(199)}…`);
   });
 
   it("LIVE-1: a command whose folder is gone runs none of its parts", async () => {

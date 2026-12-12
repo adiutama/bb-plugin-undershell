@@ -111,13 +111,21 @@ describe("live output: Commands", () => {
   });
 
   it("LIVE-12, LIVE-7: the row of a suggested run, bare or as Codex wraps it, links to the terminal run titles with its command", () => {
-    for (const command of ["npm test", "npm test =ls", 'bash -lc "npm test"', "echo 'it' | tail"]) {
+    const long = `node scripts/check.js ${"--flag ".repeat(40)}`;
+    for (const command of [
+      "npm test",
+      "npm test =ls",
+      'bash -lc "npm test"',
+      "echo 'it' | tail",
+      long,
+    ]) {
       const terminal = {
         id: "term",
         title: terminalTitleFor(command),
         status: "running",
         createdAt: T,
       };
+      expect(terminal.title.length).toBeLessThanOrEqual(200);
       for (const recorded of [
         runCommandFor(command),
         `/bin/bash -lc ${singleQuoted(runCommandFor(command))}`,

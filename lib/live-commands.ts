@@ -151,9 +151,26 @@ export function runCommandFor(command: string): string {
   return `${RUN_PREFIX}${singleQuoted(command)}`;
 }
 
-/** LIVE-1, LIVE-12: a terminal's title for a command, on one line. */
+/** bb's longest terminal title, in UTF-16 units as it counts them. */
+const TITLE_MAX = 200;
+
+/** The text's longest start of at most `max` UTF-16 units that splits no character. */
+function startWithin(text: string, max: number): string {
+  let start = "";
+  for (const character of text) {
+    if (start.length + character.length > max) break;
+    start += character;
+  }
+  return start;
+}
+
+/**
+ * LIVE-1, LIVE-12: a terminal's title for a command, on one line; a longer
+ * one than bb takes is its start and `…`.
+ */
 export function terminalTitleFor(command: string): string {
-  return command.replace(/\s+/g, " ").trim();
+  const line = command.replace(/\s+/g, " ").trim();
+  return line.length <= TITLE_MAX ? line : `${startWithin(line, TITLE_MAX - 1)}…`;
 }
 
 /** LIVE-7: the command a recorded `bb undershell run -- <command>` ran; null for any other, or for more than that call. */
