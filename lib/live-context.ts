@@ -17,7 +17,7 @@ export interface ContextSdk {
 /**
  * LIVE-19: the shell line that exports the thread's `BB_THREAD_ID`,
  * `BB_PROJECT_ID`, `BB_ENVIRONMENT_ID` and `BB_THREAD_STORAGE`; one bb can't
- * report, or doesn't in time, is left out.
+ * report, or doesn't in time, is unset.
  */
 export async function threadExports(
   sdk: ContextSdk,
@@ -35,5 +35,8 @@ export async function threadExports(
     ["BB_THREAD_STORAGE", storage?.storageRootPath],
   ] as const;
   const words = values.flatMap(([name, value]) => (value ? [`${name}=${shellWord(value)}`] : []));
-  return `export ${words.join(" ")}`;
+  // A missing one is unset, or a value the terminal's shell already had survives.
+  const missing = values.flatMap(([name, value]) => (value ? [] : [name]));
+  const unset = missing.length > 0 ? `unset ${missing.join(" ")}; ` : "";
+  return `${unset}export ${words.join(" ")}`;
 }

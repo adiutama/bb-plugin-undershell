@@ -98,6 +98,24 @@ describe("live output: up", () => {
     );
   });
 
+  it("LIVE-19: a variable bb can't report is left unset, even when the terminal's shell had it", async () => {
+    const { server, create } = await upServer();
+    server.harness.sdk.stub("threads.storageLocation", (async () => {
+      throw Object.assign(new Error("unavailable"), { status: 503 });
+    }) as any);
+    const home = mkdtempSync(join(tmpdir(), "undershell-up-"));
+    await server.runCli(["up", "--name", "web", "--", "printenv BB_THREAD_STORAGE || echo unset"], {
+      ...ctx,
+      cwd: home,
+    });
+    const ran = spawnSync("/bin/sh", ["-c", create.mock.calls[0]?.[0].start.argv.at(-1)], {
+      encoding: "utf8",
+      env: { PATH: "/usr/bin:/bin", HOME: home, BB_THREAD_STORAGE: "/example/inherited" },
+    });
+    rmSync(home, { recursive: true, force: true });
+    expect(ran.stdout).toBe("unset\n");
+  });
+
   it("LIVE-6: a server whose folder is gone runs none of its command's parts", async () => {
     const { server, create } = await upServer();
     await server.runCli(["up", "--name", "web", "--", "printf first; printf second"], {

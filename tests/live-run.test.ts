@@ -229,18 +229,24 @@ describe("live output: run", () => {
     }) as any);
     server.harness.sdk.stub("threads.get", (() => new Promise(() => {})) as any);
     const command =
-      "printenv BB_THREAD_ID; printenv BB_PROJECT_ID || echo unset; printenv BB_THREAD_STORAGE || echo unset";
+      "printenv BB_THREAD_ID; printenv BB_PROJECT_ID || echo unset; printenv BB_ENVIRONMENT_ID || echo unset; printenv BB_THREAD_STORAGE || echo unset";
     const result = await server.runCli(["run", "--", command], { ...ctx, cwd: home });
     const ran = spawnSync(
       "/bin/sh",
       ["-c", terminals.create.mock.calls[0]?.[0].start.argv.at(-1)],
       {
         encoding: "utf8",
-        env: { PATH: "/usr/bin:/bin" },
+        // Values the terminal's shell already had, from another thread.
+        env: {
+          PATH: "/usr/bin:/bin",
+          BB_PROJECT_ID: "proj_inherited",
+          BB_ENVIRONMENT_ID: "env_inherited",
+          BB_THREAD_STORAGE: "/example/inherited",
+        },
       },
     );
     expect(result.exitCode).toBe(0);
-    expect(ran.stdout).toBe("thr_map\nunset\nunset\n");
+    expect(ran.stdout).toBe("thr_map\nunset\nunset\nunset\n");
   });
 
   it("LIVE-1: without a thread, starts nothing, says to run the command directly, and exits 2", async () => {
