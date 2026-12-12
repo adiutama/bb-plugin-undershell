@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { MIGRATIONS } from "../lib/commands";
 import {
+  applyCommandEvent,
   type CommandRecord,
   commandDuration,
   commandFolder,
@@ -23,6 +24,7 @@ import {
   said,
   startCommands,
   started,
+  steer,
   turn,
   turnStarted,
 } from "./fixtures/commands-world";
@@ -37,6 +39,18 @@ const readsOf = (sdk: any, threadId: string) =>
   sdk.threads.events.list.mock.calls
     .map(([args]: any[]) => args)
     .filter((args: any) => args.threadId === threadId);
+
+/** A command item as bb records it, with the fields the index reads. */
+const commandItemOf = (status: string) => ({
+  id: "dev",
+  command: "npm run dev",
+  cwd: "",
+  status,
+  approvalStatus: null,
+  exitCode: null,
+  durationMs: null,
+  truncated: false,
+});
 
 const record = (overrides: Partial<CommandRecord>): CommandRecord => ({
   itemId: "i1",
@@ -401,6 +415,116 @@ describe("commands: how a command reads", () => {
     expect(view.row("dev").messageSeq).toBe(5);
   });
 
+  it("CMD-6: a turn bb started with no request links to its final reply, never to a steer accepted into it", async () => {
+    // thr_2bs52h5erd's turn t7: a background task finished and bb started the
+    // turn with no request; an agent's steer came while the second command ran.
+    const w = commandsWorld();
+    w.events = {
+      thr_1: [
+        ...turn(800, T, "t6"),
+        said(803, T),
+        turnStarted(807, T + 1, "t7"),
+        ...ran(809, T + 2, { id: "c809", command: "ls", exitCode: 0 }),
+        said(825, T + 3),
+        started(827, T + 4, { id: "c827", command: "npm test" }),
+      ],
+    };
+    const server = await startCommands(w);
+    const view = server.page();
+    await view.settle();
+    w.events.thr_1?.push(
+      steer(828, T + 5, "t7"),
+      accepted(829, T + 5, "t7", 828),
+      completed(830, T + 6, { id: "c827", command: "npm test", exitCode: 0 }),
+      said(840, T + 7),
+      ...ran(842, T + 8, { id: "c842", command: "pwd", exitCode: 0 }),
+      said(868, T + 9),
+    );
+    server.emit("thread:changed", { id: "thr_1", changes: ["events-appended"] });
+    await view.settle();
+    for (const id of ["c809", "c827", "c842"]) expect(view.row(id).messageSeq).toBe(868);
+    const fresh = (await startCommands(w)).page();
+    await fresh.settle();
+    for (const id of ["c809", "c827", "c842"]) expect(fresh.row(id).messageSeq).toBe(868);
+  });
+
+  it("CMD-6: a running turn bb started with no request links to the thread only until its first reply", async () => {
+    const w = commandsWorld({
+      threads: [thread({ id: "thr_1", status: "active", updatedAt: NOW - 1000 })],
+    });
+    w.events = {
+      thr_1: [
+        ...turn(1, T, "t1"),
+        turnStarted(4, T + 1, "t4"),
+        started(5, T + 2, { id: "dev", command: "npm run dev" }),
+      ],
+    };
+    const server = await startCommands(w);
+    const view = server.page();
+    await view.settle();
+    expect(view.row("dev").messageSeq).toBeNull();
+    // A request accepted after the turn's first command did not start it.
+    w.events.thr_1?.push(request(6, T + 3), accepted(7, T + 3, "t4", 6));
+    server.emit("thread:changed", { id: "thr_1", changes: ["events-appended"] });
+    await view.settle();
+    expect(view.row("dev").messageSeq).toBeNull();
+    w.events.thr_1?.push(said(8, T + 4));
+    server.emit("thread:changed", { id: "thr_1", changes: ["events-appended"] });
+    await view.settle();
+    expect(view.row("dev").messageSeq).toBe(8);
+  });
+
+  it("CMD-6: a backward read across a turn bb started with no request stops at the first request before the window", async () => {
+    const old = SINCE - DAY;
+    const w = commandsWorld();
+    w.events = {
+      thr_1: [
+        ...turn(1, old - DAY, "t1"),
+        ...ran(4, old - DAY, { id: "ancient", command: "ls", exitCode: 0 }),
+        // Sent and never accepted: where the read can stop.
+        request(6, old),
+        turnStarted(7, old, "t7"),
+        // A steer accepted before anything else of the turn still didn't start it.
+        steer(8, old, "t7"),
+        accepted(9, old, "t7", 8),
+        ...ran(10, T, { id: "late", command: "pwd", exitCode: 0 }),
+        said(12, T + 1),
+      ],
+    };
+    const { page, sdk } = await startCommands(w, { pageSize: 2 });
+    const view = page();
+    await view.settle();
+    expect(view.list().map((row) => row.itemId)).toEqual(["late"]);
+    expect(view.row("late").messageSeq).toBe(12);
+    // Past the turn's start at 7 to the request at 6, and no further.
+    expect(readsOf(sdk, "thr_1").map((args: any) => args.beforeSeq)).toEqual([
+      undefined,
+      "11",
+      "9",
+      "7",
+    ]);
+  });
+
+  it("CMD-6: a command that started with no link keeps none when it completes", () => {
+    const start = applyCommandEvent(
+      undefined,
+      { kind: "started", seq: 5, createdAt: T, turnId: "t4", item: commandItemOf("pending") },
+      null,
+    );
+    const done = applyCommandEvent(
+      start,
+      {
+        kind: "completed",
+        seq: 9,
+        createdAt: T + 1,
+        turnId: "t4",
+        item: commandItemOf("completed"),
+      },
+      7,
+    );
+    expect(done.messageSeq).toBeNull();
+  });
+
   it("CMD-6: an index stored before steers were told apart is emptied and read again", async () => {
     const w = commandsWorld();
     w.events = {
@@ -428,6 +552,37 @@ describe("commands: how a command reads", () => {
     await view.settle();
     expect(view.row("after").messageSeq).toBe(1);
     expect(readsOf(server.sdk, "thr_1").length).toBeGreaterThan(0);
+  });
+
+  it("CMD-6: an index stored before turns with no request were told apart is emptied and read again", async () => {
+    const w = commandsWorld();
+    w.events = {
+      thr_1: [
+        turnStarted(1, T, "t1"),
+        started(2, T + 1, { id: "c2", command: "npm test" }),
+        steer(3, T + 2, "t1"),
+        accepted(4, T + 2, "t1", 3),
+        completed(5, T + 3, { id: "c2", command: "npm test", exitCode: 0 }),
+        said(6, T + 4),
+      ],
+    };
+    // As the earlier version left it: its 5 migrations, every event read, and
+    // "c2" linked to the steer.
+    const server = await startCommands(w, {}, (storage) => {
+      const db = storage.database();
+      storage.migrate(db, MIGRATIONS.slice(0, 5));
+      db.prepare(
+        `INSERT INTO command_threads VALUES ('thr_1', 6, 1, NULL, 1, 6, 't1', 1, NULL, 0, NULL,
+          '{}', ${NOW - 1000})`,
+      ).run();
+      db.prepare(
+        `INSERT INTO command_rows VALUES ('thr_1', 'c2', ${T}, 2, ${T}, 5, ${T}, 'npm test', '',
+          'completed', NULL, 0, NULL, 3, 0, 1, 't1')`,
+      ).run();
+    });
+    const view = server.page();
+    await view.settle();
+    expect(view.row("c2").messageSeq).toBe(6);
   });
 
   it("CMD-7: the outcome is the exit code, else running, no result recorded, denied, or the status", () => {

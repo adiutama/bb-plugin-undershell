@@ -63,6 +63,19 @@ export const notice = (seq: number, createdAt: number): FakeEvent => ({
   },
 });
 
+/** An agent's request, as `req-<seq>`, sent to steer the running turn `turnId`. */
+export const steer = (seq: number, createdAt: number, turnId: string): FakeEvent => ({
+  seq,
+  createdAt,
+  type: "client/turn/requested",
+  data: {
+    requestId: `req-${seq}`,
+    initiator: "agent",
+    target: { kind: "steer", expectedTurnId: turnId },
+    input: [{ type: "text", text: "also check this" }],
+  },
+});
+
 /** bb starts turn `turnId`; turn and item events after it are scoped to it. */
 export const turnStarted = (seq: number, createdAt: number, turnId: string): FakeEvent => ({
   seq,
