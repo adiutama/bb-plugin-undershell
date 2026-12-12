@@ -391,6 +391,16 @@ describe("commands page", () => {
       expect(th).toHaveClass("truncate");
     await resize(680);
     expect(headers()).toEqual(["Time", "Command", "Thread", "Project", "Exit", "Actions"]);
+    // With bb's terminal panel open: Command keeps a usable width, the others give way.
+    await resize(469);
+    const widths = [...table().querySelectorAll<HTMLElement>("colgroup > col")].map(
+      (col) => Number.parseFloat(col.style.width) || 0,
+    );
+    expect(widths[1]).toBe(0);
+    // Thread, Exit and ⋯ are sized in px from the table's width.
+    for (const i of [2, 3, 4]) expect(widths[i], `col ${i + 1}`).toBeGreaterThan(0);
+    const others = widths.reduce((total, px) => total + px, 0);
+    expect(469 - others).toBeGreaterThanOrEqual(140);
   });
 
   it("CMD-6: the thread cell shows the thread's title, archived and hidden threads too, as a link to the request that started the command's turn; following it does not select the row", async () => {
@@ -548,7 +558,7 @@ describe("commands page", () => {
     expect(cell).toHaveAccessibleName("Not started: the thread isn't in Full Access");
     expect(cell.querySelector("[data-not-started]")).toHaveClass("border-dashed");
     // Every row's outcome is an exit code, but the pill needs the wide column.
-    expect(exitCol()).toHaveClass("w-[132px]");
+    expect(exitCol().style.width).toBe("132px");
     fireEvent.click(row("ns"));
     await advance(5);
     const header = drawer().querySelector<HTMLElement>("[data-drawer-header]")!;
@@ -1455,7 +1465,7 @@ describe("commands page: live output", () => {
     await advance(5);
     expect(exitCell()).toHaveTextContent("live 0:42");
     // Its recorded outcome is an exit code, but the live pill needs the wide column.
-    expect(exitCol()).toHaveClass("w-[132px]");
+    expect(exitCol().style.width).toBe("132px");
     fireEvent.click(row("live"));
     await advance(5);
     expect(within(drawer()).getByRole("log", { name: "Live output" })).toHaveTextContent(

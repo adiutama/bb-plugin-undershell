@@ -55,6 +55,7 @@ import {
 } from "@/lib/commands-contract";
 import type { CommandsStore } from "@/lib/commands-store";
 import {
+  commandColumns,
   commandPlace,
   commandsBody,
   EVERYWHERE,
@@ -570,6 +571,12 @@ function StatusLine({
 
 type RowProps = ReturnType<ReturnType<typeof useTableKeyboard>["rowProps"]>;
 
+/** CMD-7: the Exit column, in px: wide for a pill, short for an exit code. */
+const EXIT_PX = { wide: 132, short: 56 } as const;
+
+/** CMD-4: the `⋯` column, in px. */
+const MENU_COLUMN_PX = 44;
+
 /** CMD-4: Time, Command, Thread, Project, Exit and `⋯`, newest first, no group headers. */
 function CommandsTable({
   rows,
@@ -613,6 +620,9 @@ function CommandsTable({
   const wideExit = rows.some(
     (row) => row.outcome.kind !== "exit" || row.notStarted || liveTerminals.has(rowKey(row)),
   );
+  const exitWidth = EXIT_PX[wideExit ? "wide" : "short"];
+  // CMD-29: once the table is measured, every column but Command in px, so Command keeps its least.
+  const sizes = width > 0 ? commandColumns(width, { time: timeWidth, exit: exitWidth }) : null;
   return (
     <table
       ref={tableRef}
@@ -621,12 +631,14 @@ function CommandsTable({
       className="w-full table-fixed border-collapse text-[13px]"
     >
       <colgroup>
-        <col data-time-col="" style={{ width: timeWidth }} />
+        <col data-time-col="" style={{ width: sizes?.time ?? timeWidth }} />
         <col />
-        <col className="w-[28%]" />
-        {project ? <col className="w-[16%]" /> : null}
-        <col className={wideExit ? "w-[132px]" : "w-[56px]"} />
-        <col className="w-[44px]" />
+        <col className="w-[28%]" style={sizes ? { width: sizes.thread } : undefined} />
+        {project ? (
+          <col className="w-[16%]" style={sizes ? { width: sizes.project } : undefined} />
+        ) : null}
+        <col style={{ width: sizes?.exit ?? exitWidth }} />
+        <col style={{ width: MENU_COLUMN_PX }} />
       </colgroup>
       <thead className="sticky top-0 z-[1] bg-background">
         <tr aria-rowindex={1}>

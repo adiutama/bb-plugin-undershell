@@ -3,7 +3,9 @@
 import { describe, expect, it } from "vitest";
 import type { CommandThread } from "../lib/commands-contract";
 import {
+  COMMAND_MIN_PX,
   type CommandsState,
+  commandColumns,
   commandsBody,
   EVERYWHERE,
   findWords,
@@ -183,5 +185,33 @@ describe("the Time column", () => {
     const pastYear = timeSamples(NOW, true);
     expect(pastYear).toContain(formatTime(new Date(2025, 4, 28, 10, 28).getTime(), NOW));
     expect(pastYear.every((label) => label.includes("2025"))).toBe(true);
+  });
+});
+
+describe("commands: column widths", () => {
+  const sum = (c: ReturnType<typeof commandColumns>) => c.time + c.thread + c.project + c.exit + 44;
+  it("CMD-29: Command keeps a usable width; Thread, then Time, then Exit give way first", () => {
+    // With bb's terminal panel open: 469 px, a 149 px Time column, the wide Exit.
+    const narrow = commandColumns(469, { time: 149, exit: 132 });
+    expect(narrow.project).toBe(0);
+    expect(469 - sum(narrow)).toBeGreaterThanOrEqual(COMMAND_MIN_PX);
+    expect(narrow.thread).toBe(80);
+    expect(narrow.time).toBeLessThan(149);
+    expect(narrow.exit).toBe(132);
+    // Narrower still: Exit gives way last.
+    const narrower = commandColumns(380, { time: 149, exit: 132 });
+    expect(narrower.time).toBe(64);
+    expect(narrower.exit).toBeLessThan(132);
+    // Just wide enough for Project: it shows, and Command still keeps its width.
+    const project = commandColumns(680, { time: 149, exit: 132 });
+    expect(project.project).toBeGreaterThan(0);
+    expect(680 - sum(project)).toBeGreaterThanOrEqual(COMMAND_MIN_PX);
+    // Wide: Thread 28%, Project 16%, the rest as wide as they ask.
+    expect(commandColumns(1200, { time: 149, exit: 56 })).toEqual({
+      time: 149,
+      thread: 336,
+      project: 192,
+      exit: 56,
+    });
   });
 });

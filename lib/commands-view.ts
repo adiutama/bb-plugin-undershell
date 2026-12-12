@@ -398,6 +398,55 @@ export function formatDuration(ms: number): string {
 /** CMD-29: the table width, in px, under which the Project column is left out. */
 export const PROJECT_COLUMN_MIN_PX = 680;
 
+/** CMD-29: the least the Command column keeps, in px, while the others can give way. */
+export const COMMAND_MIN_PX = 140;
+
+/** CMD-4: the `⋯` column, in px. */
+const MENU_PX = 44;
+
+/** CMD-4: Thread's and Project's shares of the table. */
+const SHARES = { thread: 0.28, project: 0.16 } as const;
+
+/** CMD-29: the columns that give way for Command, in order, and the least each keeps, in px. */
+const GIVE_WAY = [
+  { column: "thread", least: 80 },
+  { column: "time", least: 64 },
+  { column: "exit", least: 56 },
+] as const;
+
+export interface CommandColumns {
+  time: number;
+  thread: number;
+  /** 0 when Project is left out. */
+  project: number;
+  exit: number;
+}
+
+/**
+ * CMD-4, CMD-29: the widths, in px, of every column but Command, which takes
+ * the rest, at a table `width` px wide: Thread and Project their shares, Time
+ * and Exit what they ask. When Command would get less than its least, Thread,
+ * then Time, then Exit give way, each down to its own least.
+ */
+export function commandColumns(
+  width: number,
+  asks: { time: number; exit: number },
+): CommandColumns {
+  const project = width >= PROJECT_COLUMN_MIN_PX ? Math.round(width * SHARES.project) : 0;
+  const widths: CommandColumns = {
+    time: asks.time,
+    thread: Math.round(width * SHARES.thread),
+    project,
+    exit: asks.exit,
+  };
+  const taken = () => widths.time + widths.thread + widths.project + widths.exit + MENU_PX;
+  for (const { column, least } of GIVE_WAY) {
+    const short = COMMAND_MIN_PX - (width - taken());
+    widths[column] = Math.max(Math.min(least, widths[column]), widths[column] - Math.max(short, 0));
+  }
+  return widths;
+}
+
 /** CMD-8, SVC-14: `project › environment`, or the project alone without one. */
 export function commandPlace(thread: CommandThread | undefined): string {
   if (!thread) return "";
