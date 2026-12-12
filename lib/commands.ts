@@ -25,7 +25,10 @@ import {
   commandFolder,
   commandOutcome,
   foldEvents,
+  isRedirectedAttempt,
+  isRouted,
   NO_TURNS,
+  OUTCOME_KIND,
   type PendingRequest,
   type RawEvent,
   type SlimEvent,
@@ -480,6 +483,7 @@ export class Commands {
       turnActive: thread?.turnActive ?? false,
       turnId: this.states.get(row.thread_id)?.turns.turnId ?? null,
     };
+    const outcome = commandOutcome(record, turn);
     return {
       threadId: row.thread_id,
       itemId: row.item_id,
@@ -487,11 +491,28 @@ export class Commands {
       createdAt: row.created_at,
       command: unwrapCommand(row.command),
       folder: commandFolder(row.cwd, thread?.environmentPath ?? null),
-      outcome: commandOutcome(record, turn),
+      outcome,
       durationMs: commandDuration(record),
       messageSeq: row.message_seq,
       truncated: record.truncated,
+      routed: isRouted(row.command),
+      redirected:
+        outcome.kind === OUTCOME_KIND.denied &&
+        isRedirectedAttempt(row.command, this.nextInTurn(row)?.command ?? null),
     };
+  }
+
+  /** LIVE-13: the thread's next command in the same turn, by when it was recorded. */
+  private nextInTurn(row: StoredRow): StoredRow | undefined {
+    return this.db()
+      .prepare(
+        `SELECT * FROM command_rows WHERE thread_id = ? AND turn_id IS ?
+          AND COALESCE(started_seq, completed_seq) > ?
+          ORDER BY COALESCE(started_seq, completed_seq) LIMIT 1`,
+      )
+      .get(row.thread_id, row.turn_id, row.started_seq ?? row.completed_seq ?? 0) as
+      | StoredRow
+      | undefined;
   }
 
   /** Threads in the window: listed and updated since its start (CMD-15). */
@@ -906,6 +927,12 @@ export class Commands {
     const relink = db.prepare(
       "UPDATE command_rows SET message_seq = ?, rev = ? WHERE thread_id = ? AND item_id = ?",
     );
+    const touchAttempt = db.prepare(
+      `UPDATE command_rows SET rev = ? WHERE approval_status = 'denied' AND rowid = (
+        SELECT rowid FROM command_rows WHERE thread_id = ? AND turn_id IS ?
+          AND COALESCE(started_seq, completed_seq) < ?
+          ORDER BY COALESCE(started_seq, completed_seq) DESC LIMIT 1)`,
+    );
     db.transaction(() => {
       // A new turn ends the old turn's unfinished commands (CMD-7): send them again.
       if (newTurn) this.touchRows(threadId, "unfinished");
@@ -935,6 +962,10 @@ export class Commands {
           ++this.rev,
         );
       }
+      // LIVE-13: a run read after its denied attempt hides that attempt: send it again.
+      for (const r of records)
+        if (isRouted(r.command))
+          touchAttempt.run(++this.rev, threadId, r.turnId, r.startedSeq ?? r.completedSeq ?? 0);
       saveState.run(
         threadId,
         state.newestSeq,

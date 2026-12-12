@@ -1,0 +1,127 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { isRedirectedAttempt, unwrapCommand } from "../lib/commands-item";
+import { narrowRows } from "../lib/commands-view";
+import { routedCommand } from "../lib/live-commands";
+import {
+  commandsWorld,
+  completed,
+  disposeCommands,
+  NOW,
+  ran,
+  startCommands,
+  started,
+  turn,
+} from "./fixtures/commands-world";
+import { commandRow, commandThread } from "./fixtures/fake-commands";
+
+afterEach(async () => {
+  await disposeCommands();
+});
+
+const T = NOW - 60 * 60 * 1000;
+
+/** The hook's denial, as bb records it: completed, no exit code, denied. */
+const denied = (seq: number, id: string, command: string) => {
+  const spec = { id, command, status: "declined", approvalStatus: "denied" };
+  return [started(seq, T, spec), completed(seq + 1, T, spec)];
+};
+
+describe("live output: Commands", () => {
+  it("LIVE-7, CMD-22: a command run through run reads as the command, unquoted, also from Codex", () => {
+    expect(unwrapCommand("bb undershell run -- npm test")).toBe("npm test");
+    expect(unwrapCommand("bb undershell run -- 'npm test 2>&1 | tail -5'")).toBe(
+      "npm test 2>&1 | tail -5",
+    );
+    expect(unwrapCommand("bb undershell run -- 'echo '\\''hi'\\'''")).toBe("echo 'hi'");
+    expect(unwrapCommand(`/bin/zsh -lc "bb undershell run -- 'npm test'"`)).toBe("npm test");
+    // Anything else stays as recorded.
+    expect(unwrapCommand("bb undershell services")).toBe("bb undershell services");
+    expect(routedCommand("bb undershell run --")).toBeNull();
+  });
+
+  it("LIVE-7, CMD-22: the row's command is the unwrapped command, and the row says it was routed", async () => {
+    const w = commandsWorld();
+    w.events = {
+      thr_1: [
+        ...turn(1, T),
+        ...ran(4, T, { id: "run", command: "bb undershell run -- 'npm test'", exitCode: 0 }),
+        ...ran(6, T, { id: "ls", command: "ls", exitCode: 0 }),
+      ],
+    };
+    const { page } = await startCommands(w);
+    const view = page();
+    await view.settle();
+    expect(view.row("run")).toMatchObject({ command: "npm test", routed: true });
+    expect(view.row("ls")).toMatchObject({ command: "ls", routed: false });
+  });
+
+  it("LIVE-7, CMD-22: Find matches the unwrapped command", () => {
+    const thread = commandThread({ id: "thr_1" });
+    const row = commandRow({ itemId: "run", createdAt: T, command: "npm test", routed: true });
+    const found = narrowRows([row], new Map([[thread.id, thread]]), {
+      where: { kind: "everywhere" },
+      threadId: null,
+      failed: false,
+      running: false,
+      words: ["npm", "test"],
+    });
+    expect(found).toEqual([row]);
+  });
+
+  it("LIVE-13: a denied command is the redirected attempt only when the next command in its turn runs it through run", () => {
+    expect(isRedirectedAttempt("npm test", "bb undershell run -- npm test")).toBe(true);
+    expect(isRedirectedAttempt("npm test | tail", "bb undershell run -- 'npm test | tail'")).toBe(
+      true,
+    );
+    expect(isRedirectedAttempt("npm test", "bb undershell run -- npm run build")).toBe(false);
+    expect(isRedirectedAttempt("npm test", "npm test")).toBe(false);
+    expect(isRedirectedAttempt("npm test", null)).toBe(false);
+  });
+
+  it("LIVE-13, CMD-23: the redirected attempt is hidden, other denied commands are listed", async () => {
+    const w = commandsWorld();
+    w.events = {
+      thr_1: [
+        ...turn(1, T),
+        ...denied(4, "attempt", "npm test"),
+        ...ran(6, T, { id: "routed", command: "bb undershell run -- npm test", exitCode: 0 }),
+        ...denied(8, "rm", "rm -rf /tmp/x"),
+        ...ran(10, T, { id: "other", command: "ls", exitCode: 0 }),
+        ...denied(12, "late", "npm run build"),
+        ...turn(14, T),
+        ...ran(17, T, { id: "next-turn", command: "bb undershell run -- npm run build" }),
+      ],
+    };
+    const { page } = await startCommands(w);
+    const view = page();
+    await view.settle();
+    expect(view.row("attempt").redirected).toBe(true);
+    expect(view.row("rm")).toMatchObject({ redirected: false, outcome: { kind: "denied" } });
+    // The run came in another turn: not this attempt's redirect.
+    expect(view.row("late").redirected).toBe(false);
+    const rows = [...view.rows.values()];
+    const threads = new Map([...view.threads.entries()]);
+    const shown = narrowRows(rows, threads, {
+      where: { kind: "everywhere" },
+      threadId: null,
+      failed: false,
+      running: false,
+      words: [],
+    }).map((row) => row.itemId);
+    expect(shown).not.toContain("attempt");
+    expect(shown).toContain("rm");
+  });
+
+  it("LIVE-13, CMD-23: an attempt read before its run is hidden once the run is read", async () => {
+    const w = commandsWorld();
+    w.events = { thr_1: [...turn(1, T), ...denied(4, "attempt", "npm test")] };
+    const { page, emit } = await startCommands(w);
+    const view = page();
+    await view.settle();
+    expect(view.row("attempt").redirected).toBe(false);
+    w.events.thr_1?.push(started(6, T, { id: "routed", command: "bb undershell run -- npm test" }));
+    emit("thread:changed", { entity: "thread", id: "thr_1", changes: ["events-appended"] });
+    await view.settle();
+    expect(view.row("attempt").redirected).toBe(true);
+  });
+});

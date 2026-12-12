@@ -43,6 +43,10 @@ export const commandRowSchema = z.object({
   messageSeq: z.number().int().nullable(),
   /** CMD-13: bb cut its recorded output ("Copy recorded output"). */
   truncated: z.boolean(),
+  /** LIVE-7: it ran through `bb undershell run`; `command` is what that ran. */
+  routed: z.boolean(),
+  /** LIVE-13: the denied attempt the hook redirected to `run`; not listed. */
+  redirected: z.boolean(),
 });
 
 /** What the view shows of a command's thread (CMD-6, CMD-8, CMD-10, CMD-11, CMD-19). */

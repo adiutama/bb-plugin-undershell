@@ -2,7 +2,7 @@
 
 - Status: implemented
 - Prefix: CMD
-- Decisions: 202612110819, 202612111134
+- Decisions: 202612110819, 202612111134, 202612120650
 
 A read-only audit log of the shell commands agents ran, across every thread of
 every project, so the user can see what ran, from which thread, where, and how
@@ -65,3 +65,5 @@ opens a drawer with the full command and its output, like Services.
 - **CMD-20** Rows are reachable with the keyboard: Tab reaches the table, ↑ and ↓ move focus between rows, Enter or Space opens the drawer for the focused row, and while the drawer is open it follows the focused row. Esc closes the drawer and returns focus to its row, and `/` focuses find unless a text field has focus. (ADR 202612110819)
 - **CMD-19** While threads in scope are still being read, a status line above the table says "Checking commands…" before the first row, and "Checking more threads… (<read>/<total>)" once rows show, announced politely to screen readers; the rows found so far stay listed. When a thread cannot be read, the status line says "Couldn't check every thread" with the number missed and a Retry button, and keeps the rows found; no empty message from CMD-18 is shown while any thread in scope is unread or failed. A thread that cannot be read is logged to the plugin's log, once per distinct error. (ADR 202612110819)
 - **CMD-21** Commands are shown, copied and searched exactly as bb recorded them; nothing is masked. A token passed on a command line shows here as it does in the thread. (ADR 202612110819)
+- **CMD-22** A command recorded as `bb undershell run -- <command>` (after CMD-5's unwrapping) is shown, copied and found as `<command>`, unquoted, as LIVE-7 says. (ADR 202612120650)
+- **CMD-23** A denied command that is the attempt the hook redirected (LIVE-13) is not listed; CMD-7's "denied" applies to every other denied command. (ADR 202612120650)

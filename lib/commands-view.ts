@@ -123,13 +123,14 @@ function haystack(row: CommandRow, thread: CommandThread | undefined): string {
     .toLowerCase();
 }
 
-/** CMD-10, CMD-11, CMD-12: the rows shown, in the order given. */
+/** CMD-10, CMD-11, CMD-12: the rows shown, in the order given; never a redirected attempt (LIVE-13). */
 export function narrowRows(
   rows: readonly CommandRow[],
   threads: ReadonlyMap<string, CommandThread>,
   narrowing: Narrowing,
 ): CommandRow[] {
   return rows.filter((row) => {
+    if (row.redirected) return false;
     const thread = threads.get(row.threadId);
     if (!inWhere(thread, narrowing.where)) return false;
     if (narrowing.threadId !== null && row.threadId !== narrowing.threadId) return false;

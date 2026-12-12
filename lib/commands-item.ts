@@ -2,6 +2,7 @@
 // commands (CMD-2), how a command reads (CMD-5), how it ended (CMD-7), where it
 // ran (CMD-9), how long it took (CMD-13) and which message ran it (CMD-6).
 // Pure: events in, plain values out. lib/commands.ts reads and stores them.
+import { routedCommand } from "./live-commands";
 import { doubleQuotedWord, singleQuotedWord } from "./shell-words";
 
 /**
@@ -443,10 +444,31 @@ export function backwardEdge(since: number): (event: SlimEvent) => boolean {
 const SHELL_WRAP = /^(?:\/[\w.+-]+)*\/?(?:ba|z)?sh -lc (.+)$/s;
 
 /** CMD-5: `<shell> -lc '<command>'` or `"<command>"` (Codex) as `<command>`; anything else as recorded. */
-export function unwrapCommand(command: string): string {
+function unwrapShell(command: string): string {
   const wrapped = SHELL_WRAP.exec(command);
   if (!wrapped?.[1]) return command;
   return singleQuotedWord(wrapped[1]) ?? doubleQuotedWord(wrapped[1]) ?? command;
+}
+
+/** CMD-5, LIVE-7: the command as shown: out of Codex's shell, then out of `bb undershell run --`. */
+export function unwrapCommand(command: string): string {
+  const unwrapped = unwrapShell(command);
+  return routedCommand(unwrapped) ?? unwrapped;
+}
+
+/** LIVE-7: the command ran through `bb undershell run`. */
+export function isRouted(command: string): boolean {
+  return routedCommand(unwrapShell(command)) !== null;
+}
+
+/**
+ * LIVE-13: a denied command is the attempt the hook redirected when the
+ * thread's next command in its turn (`next`, as recorded) runs it through
+ * `bb undershell run`.
+ */
+export function isRedirectedAttempt(denied: string, next: string | null): boolean {
+  if (next === null) return false;
+  return routedCommand(unwrapShell(next)) === unwrapShell(denied);
 }
 
 /** CMD-9: the command's `cwd`, else its environment's path; null when neither is known. */
