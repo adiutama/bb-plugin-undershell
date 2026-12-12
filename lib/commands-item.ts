@@ -214,11 +214,20 @@ function singleQuotedWord(word: string): string | null {
   return parts.map((part) => (part === "\\'" ? "'" : part.slice(1, -1))).join("");
 }
 
-/** CMD-5: `<shell> -lc '<command>'` (Codex) as `<command>`; anything else as recorded. */
+const DOUBLE_QUOTED = /^"((?:[^"\\]|\\[\s\S])*)"$/;
+
+/** A shell word that is one double-quoted string; `\"`, `\\`, `` \` `` and `\$` read as the character. */
+function doubleQuotedWord(word: string): string | null {
+  const quoted = DOUBLE_QUOTED.exec(word);
+  if (quoted?.[1] === undefined) return null;
+  return quoted[1].replace(/\\([\\"`$])/g, "$1");
+}
+
+/** CMD-5: `<shell> -lc '<command>'` or `"<command>"` (Codex) as `<command>`; anything else as recorded. */
 export function unwrapCommand(command: string): string {
   const wrapped = SHELL_WRAP.exec(command);
   if (!wrapped?.[1]) return command;
-  return singleQuotedWord(wrapped[1]) ?? command;
+  return singleQuotedWord(wrapped[1]) ?? doubleQuotedWord(wrapped[1]) ?? command;
 }
 
 /** CMD-9: the command's `cwd`, else its environment's path; null when neither is known. */

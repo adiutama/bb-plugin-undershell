@@ -145,6 +145,22 @@ describe("commands: how a command reads", () => {
     expect(unwrapCommand("git status")).toBe("git status");
   });
 
+  it('CMD-5: unwraps `<shell> -lc "<command>"`, reading `\\"`, `\\\\`, `` \\` `` and `\\$` as the character', () => {
+    // Codex double-quotes a command that holds a single quote.
+    expect(unwrapCommand(`/bin/zsh -lc "rg -n 'CMD-5' docs"`)).toBe("rg -n 'CMD-5' docs");
+    expect(unwrapCommand(`/bin/zsh -lc "echo \\"hi\\""`)).toBe('echo "hi"');
+    expect(unwrapCommand(`/bin/zsh -lc "printf 'a\\\\nb'"`)).toBe("printf 'a\\nb'");
+    expect(unwrapCommand('/bin/zsh -lc "echo \\`date\\`"')).toBe("echo `date`");
+    expect(unwrapCommand(`/bin/zsh -lc "echo \\$HOME"`)).toBe("echo $HOME");
+    // Any other backslash is kept, as the shell keeps it.
+    expect(unwrapCommand(`/bin/zsh -lc "sed 's/\\t/ /' f"`)).toBe("sed 's/\\t/ /' f");
+    expect(unwrapCommand(`/bin/bash -lc "line one\nline two"`)).toBe("line one\nline two");
+    // Not one double-quoted word: shown as recorded.
+    expect(unwrapCommand(`/bin/zsh -lc "ls" extra`)).toBe(`/bin/zsh -lc "ls" extra`);
+    expect(unwrapCommand(`/bin/zsh -lc "a"b"`)).toBe(`/bin/zsh -lc "a"b"`);
+    expect(unwrapCommand(`/bin/zsh -lc "ls\\"`)).toBe(`/bin/zsh -lc "ls\\"`);
+  });
+
   it("CMD-5, CMD-21: rows carry the unwrapped command, nothing masked", async () => {
     const w = commandsWorld();
     const secret = "curl -H 'Authorization: Bearer sk-live-123' https://api.example.com";
@@ -153,6 +169,7 @@ describe("commands: how a command reads", () => {
         request(1, T),
         ...ran(2, T + 1, { id: "codex", command: "/bin/zsh -lc 'npm run check'", exitCode: 0 }),
         ...ran(4, T + 2, { id: "token", command: secret, exitCode: 0 }),
+        ...ran(6, T + 3, { id: "quoted", command: `/bin/zsh -lc "${secret}"`, exitCode: 0 }),
       ],
     };
     const { page } = await startCommands(w);
@@ -160,6 +177,7 @@ describe("commands: how a command reads", () => {
     await view.settle();
     expect(view.row("codex").command).toBe("npm run check");
     expect(view.row("token").command).toBe(secret);
+    expect(view.row("quoted").command).toBe(secret);
   });
 
   it("CMD-6: a command's message is the agent's last message before it, else the turn's request", async () => {

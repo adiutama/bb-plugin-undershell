@@ -37,11 +37,12 @@ and MCP calls are not listed.
 
 - One flat table: when it ran (the time of day today, else the date; point at
   it for the full date), the command on one line (point at it to read it
-  whole; Codex's `bash -lc '…'` wrapper is taken off), the thread (bb's own
-  link, which opens the thread at the message that ran the command; point at
-  it for `project › environment`), the project, and the exit code, red when
-  not 0. A command still going shows **running**; one whose turn ended without
-  a result shows **no result recorded**; one you denied shows **denied**.
+  whole; Codex's `bash -lc '…'` or `bash -lc "…"` wrapper is taken off), the
+  thread (bb's own link, which opens the thread at the message that ran the
+  command; point at it for `project › environment`), the project, and the
+  exit code, red when not 0. A command still going shows **running**; one
+  whose turn ended without a result shows **no result recorded**; one you
+  denied shows **denied**.
 - **Where** narrows to a project or one of its environments; **Failed** (exit
   code not 0) and **Running** narrow further. A row's **⋯** menu copies the
   command or its folder and offers **Show only this thread**, which shows a
