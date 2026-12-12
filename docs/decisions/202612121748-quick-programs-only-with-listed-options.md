@@ -1,6 +1,6 @@
 # Quick programs take only the options on their accepted lists
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-12
 - Supersedes: none
 - Superseded by: none
