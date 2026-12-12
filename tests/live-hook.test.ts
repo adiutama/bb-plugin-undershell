@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { hookDecision, isQuick, runCommandFor } from "../lib/live-commands";
-import { shellWord } from "../lib/shell-words";
+import { shellWord, singleQuoted } from "../lib/shell-words";
 import type { FakeThread } from "./fixtures/fake-bb";
 import {
   disposeServers,
@@ -54,11 +54,18 @@ const PRINTS_ONLY = [
   "printf '%s' c4=7",
   "printf '%s=%s' name value",
   "printf 'done\\n'",
+  "printf 'a\\tb\\n'",
+  "printf 'a\\\\b'",
+  "printf '%s\\t%d\\n' 1 2",
 ];
 
 /** printf calls whose format sets a variable: %n in bash 3.2 and zsh, a numeric conversion's arithmetic in zsh. */
 const SETS_STATE = [
   "printf 'abc%n' counter",
+  "printf '%n' v1",
+  // R10-W1: zsh decodes a Unicode escape in the format into a conversion first.
+  "printf '\\u0025n' v3",
+  "printf '\\U00000025d' 'v2=7'",
   "printf '%d' c2=7",
   "printf '%i' c5=1",
   "printf '%x' c6=255",
@@ -384,28 +391,50 @@ describe("live output: the quick list", () => {
     expect(isQuick(command)).toBe(false);
   });
 
-  it("LIVE-3, LIVE-4: a very long command is read to the end, never through the error path that lets it run", async () => {
-    const lists = `git branch ${"-l ".repeat(12_000)}`;
-    const longLine = `echo ${"a".repeat(100_000)}`;
+  it("LIVE-3, LIVE-4: a command longer than 4,000 characters is never quick, and the hook denies it fast", async () => {
     const modeOf = async () => "full";
     const decide = (command: string) => hookDecision(hookInput(command), "thr_map", modeOf);
-    expect(isQuick(lists)).toBe(true);
-    expect(isQuick(`${lists}; npm test`)).toBe(false);
-    expect(isQuick(longLine)).toBe(true);
-    expect(isQuick(`npm test ${"a ".repeat(50_000)}`)).toBe(false);
-    expect(isQuick(`sed -n '${"1 , 2 ! p ;".repeat(10_000)}' f`)).toBe(true);
-    expect(isQuick(`sed -n '/${"a".repeat(100_000)}' f`)).toBe(false);
-    expect(isQuick(`sed -n '${" ".repeat(100_000)}' f`)).toBe(false);
-    expect(await decide(lists)).toBeNull();
-    expect(await decide(longLine)).toBeNull();
+    const echoOf = (length: number) => `echo ${"a".repeat(length - 5)}`;
+    expect(echoOf(4_000)).toHaveLength(4_000);
+    expect(isQuick(echoOf(4_000))).toBe(true);
+    expect(await decide(echoOf(4_000))).toBeNull();
+    expect(isQuick(echoOf(4_001))).toBe(false);
+    expect((await decide(echoOf(4_001)))?.hookSpecificOutput.permissionDecision).toBe("deny");
+    // Within the bound, a long command is read to the end in a loop, never through the error path.
+    expect(isQuick(`git branch ${"-l ".repeat(1_300)}`)).toBe(true);
+    expect(isQuick(`git branch ${"-l ".repeat(1_300)}; npm test`)).toBe(false);
+    expect(isQuick(`sed -n '${"1 , 2 ! p ;".repeat(350)}' f`)).toBe(true);
+    expect(isQuick(`sed -n '${" ".repeat(3_900)}' f`)).toBe(false);
+    expect(isQuick(`printf '%${"0".repeat(3_980)}d' 5`)).toBe(true);
+    expect(isQuick(`printf '%${"0".repeat(3_980)}q' 5`)).toBe(false);
     for (const command of [
-      `${lists}; npm test`,
-      `${longLine}; npm test`,
-      `bb >|f undershell run -- 'x'; npm test ${"a ".repeat(50_000)}`,
+      `echo ${"a".repeat(300_000)}`,
+      `git branch ${"-l ".repeat(100_000)}`,
+      `printf '%${"0".repeat(100_000)}q' x`,
+      `printf '%${"0".repeat(100_000)}d' 5`,
+      `printf '%${"0".repeat(300_000)}q'; npm test`,
+      `sed -n '/${"a".repeat(100_000)}' f`,
+      `npm test ${"a ".repeat(150_000)}`,
+      `bb >|f undershell run -- 'x'; npm test ${"a ".repeat(150_000)}`,
     ]) {
-      const denial = await decide(command);
-      expect(denial?.hookSpecificOutput.permissionDecision).toBe("deny");
+      const started = performance.now();
+      expect(isQuick(command)).toBe(false);
+      expect((await decide(command))?.hookSpecificOutput.permissionDecision).toBe("deny");
+      expect(performance.now() - started, command.slice(0, 40)).toBeLessThan(500);
     }
+    // The run the hook gives for a long command is let through, so the agent is never denied in a loop.
+    const long = `npm test ${"a ".repeat(150_000)}`;
+    for (const command of [
+      runCommandFor(long),
+      `${runCommandFor(long)}; echo $?`,
+      `/bin/zsh -lc ${singleQuoted(runCommandFor(long))}`,
+    ]) {
+      const started = performance.now();
+      expect(isQuick(command)).toBe(true);
+      expect(await decide(command)).toBeNull();
+      expect(performance.now() - started).toBeLessThan(500);
+    }
+    expect(isQuick(`${runCommandFor(long)}; npm test`)).toBe(false);
   });
 
   it.each([
@@ -590,6 +619,12 @@ describe("live output: the quick list", () => {
         "printf 'a%' x",
         "printf '%k' x",
         "printf '%ld' 5",
+        // Any backslash escape but \n, \t and \\.
+        "printf 'a\\c'",
+        "printf '\\x25d' 5",
+        "printf '\\045d' 5",
+        "printf '\\e[31m'",
+        "printf 'a\\'",
         `printf "%'d" 1000`,
         "printf",
       ],

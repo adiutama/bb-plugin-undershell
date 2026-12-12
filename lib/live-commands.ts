@@ -487,33 +487,50 @@ function sedPrints(args: readonly string[]): boolean {
 const ASSIGNS = /^-v/;
 
 /**
- * LIVE-4: the text and the conversions a `printf` format may hold: plain
- * text, `%%`, and `%` with flags, a width and a precision written as digits
- * (never `*`, which takes them from the operands) and a listed conversion.
- * Not `%n`, which stores a count in a variable, nor `%q`, `%(…)T` or any
- * other conversion. A format with a `%` this doesn't match is not read.
+ * LIVE-4: one piece of a `printf` format, in the three layers a format has:
+ * plain text; the escapes `\n`, `\t` and `\\`, and no other, since zsh turns
+ * one such as `\u0025` into a `%` before it formats; and `%%` or a
+ * conversion: `%`, flags, a width and a precision written as digits (never
+ * `*`, which takes them from the operands), and a listed letter. Not `%n`,
+ * which stores a count in a variable, nor `%q`, `%(…)T` or any other. The
+ * flags and the width share no character, so a run of zeros reads one way
+ * only and a format is read in one pass.
  */
-const PRINTF_FORMAT = /^(?:[^%]|%%|%[-+ #0]*\d*(?:\.\d*)?[sbcdiouxXeEfFgG])*$/;
+const PRINTF_PIECE = /[^%\\]+|\\[nt\\]|%%|%[-+ #0]*(?:[1-9]\d*)?(?:\.\d*)?([sbcdiouxXeEfFgG])/y;
 
-/** LIVE-4: numeric conversions, which zsh reads as arithmetic that may assign (`c=7`). */
-const PRINTF_NUMERIC = /%[-+ #0]*\d*(?:\.\d*)?[diouxXeEfFgG]/;
+/** LIVE-4: numeric conversions, whose operand zsh reads as arithmetic that may assign (`c=7`). */
+const PRINTF_NUMERIC: ReadonlySet<string> = new Set("diouxXeEfFgG");
 
 /** LIVE-4: an operand a numeric conversion may take: a plain number. */
 const PLAIN_NUMBER = /^[-+]?\d+(?:\.\d+)?$/;
 
+/** The letters of a `printf` format's conversions; null when a piece of it is not listed. */
+function printfConversions(format: string): string[] | null {
+  const letters: string[] = [];
+  for (let at = 0; at < format.length; ) {
+    PRINTF_PIECE.lastIndex = at;
+    const piece = PRINTF_PIECE.exec(format);
+    if (piece === null) return null;
+    if (piece[1] !== undefined) letters.push(piece[1]);
+    at += piece[0].length;
+  }
+  return letters;
+}
+
 /**
  * LIVE-4: `printf` only prints: no option (no first word starting with `-`,
- * no word starting with `-v`), a format of listed conversions, and plain
- * numbers as every operand when the format holds a numeric one.
+ * no word starting with `-v`), a format of listed pieces only, and plain
+ * numbers as every operand when the format holds a numeric conversion.
  */
 function printfPrints(args: readonly string[]): boolean {
   const [format = "", ...operands] = args;
-  const numeric = PRINTF_NUMERIC.test(format.replaceAll("%%", ""));
+  const conversions = printfConversions(format);
+  const numeric = conversions?.some((letter) => PRINTF_NUMERIC.has(letter)) ?? false;
   return (
     args.length > 0 &&
     !format.startsWith("-") &&
     !args.some((arg) => ASSIGNS.test(arg)) &&
-    PRINTF_FORMAT.test(format) &&
+    conversions !== null &&
     (!numeric || operands.every((operand) => PLAIN_NUMBER.test(operand)))
   );
 }
@@ -796,6 +813,14 @@ function followsQuick(rest: string): boolean {
 }
 
 /**
+ * LIVE-4: the longest command the check reads (approved by the user on
+ * 2026-12-13). A longer one is never quick, unless it is the run the hook
+ * gave for one, which is found with one pass of plain patterns, so the
+ * agent is never denied in a loop (LIVE-3).
+ */
+const QUICK_MAX = 4_000;
+
+/**
  * LIVE-3, LIVE-4: the command is quick: parts that are each on the quick
  * list, or the suggested `run` command followed only by such parts, bare or
  * in Codex's `<shell> -lc` wrapper.
@@ -804,7 +829,9 @@ export function isQuick(command: string): boolean {
   const trimmed = command.trim();
   const script = literalShellScript(trimmed) ?? trimmed;
   const afterRun = afterSuggestedRun(script);
-  return readsQuick(script) || (afterRun !== null && followsQuick(afterRun));
+  const runsQuick = (rest: string) => rest.length <= QUICK_MAX && followsQuick(rest);
+  if (command.length > QUICK_MAX) return afterRun !== null && runsQuick(afterRun);
+  return readsQuick(script) || (afterRun !== null && runsQuick(afterRun));
 }
 
 /**

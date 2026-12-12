@@ -18,11 +18,14 @@ those lists of left-out options: `tail`'s `--fo` prefix and BSD's `+1f`,
 `rg --hostname-bin`, sed's options after its first operand. Each fix chased
 one more spelling, platform or version. `sed -n` and `git branch` were
 already checked the other way, against a list of the options they may take.
+Rounds 9 and 10 found that a `printf` format sets a variable with no option
+at all, and that the check's cost grew with the square of some inputs, so a
+long enough command outlasted the hook's 10-second timeout and ran unchecked.
 
-On 2026-12-13 (local time) the user decided to check the rest the same way.
-ADR 202612121615 is accepted and frozen, so this one records the change. It
-amends decision 1 and supersedes nothing: decision 1 stands except as
-changed here.
+The user decided to check the rest against lists too, and to bound the
+length of a command the check reads. ADR 202612121615 is accepted and
+frozen, so this one records the change. It amends decision 1 and supersedes
+nothing: decision 1 stands except as changed here.
 
 ## Decision
 
@@ -34,16 +37,30 @@ changed here.
 2. **The options decision 1 of ADR 202612121615 leaves out stay out**, and
    are still matched as whole words in any position, even as another
    option's value.
-3. **`printf`'s format counts like its options**: only listed conversions,
-   since `%n` and zsh's numeric conversions can set a variable.
+3. **A `printf` format is made only of listed pieces**: plain text, the
+   escapes `\n`, `\t` and `\\`, `%%`, and the conversions `%s`, `%b`, `%c`
+   and the numeric ones (`%d`, `%i`, `%u`, `%o`, `%x`, `%X`, `%e`, `%E`,
+   `%f`, `%F`, `%g`, `%G`) with flags, a width and a precision written as
+   digits. When the format holds a numeric conversion, every operand must
+   be a plain number. `%n` stores a count in a variable, zsh turns an escape
+   such as `%` into a `%` before it formats, and zsh reads a numeric
+   operand as arithmetic that may assign (`printf '%d' c=7`).
+4. **A command longer than 4,000 characters is never quick**, whatever it
+   holds, and the check looks at the length before it reads anything else.
+   The one exception is the `bb undershell run -- '<command>'` the hook
+   gives for such a command, alone or followed by quick parts. It is found
+   with one pass of plain patterns, so the agent is never denied in a loop.
 
 ## Consequences
 
-- Fewer words slip past: a new option, platform or version makes a command
-  not quick until someone lists it.
+- A new option, or a new spelling of one, makes a command not quick until
+  someone lists it. A platform or version that reads a listed option in a
+  new way is not caught by the lists.
 - Some read-only commands now run in a terminal, such as `rg --mmap`,
   `git log --format %H` (the value only after `=` is listed),
-  `find . -quit` and `tail -z`. Listing one later is a spec change to
-  LIVE-4.
+  `find . -quit`, `tail -z`, `printf '\a'` and a 5,000-character `echo`.
+  Listing one later is a spec change to LIVE-4.
+- The check's cost is bounded by the length limit, so the hook decides well
+  within its timeout and never lets a command run because it took too long.
 - Specs: LIVE-4 summarises each list; the full lists live in
   `lib/live-commands.ts`, each with a test.
