@@ -15,6 +15,7 @@ import {
   deferred,
   disposeCommands,
   NOW,
+  notice,
   Page,
   ran,
   request,
@@ -337,6 +338,67 @@ describe("commands: how a command reads", () => {
       "9",
       "7",
     ]);
+  });
+
+  it("CMD-6: a turn a system notice started links to its final top-level agent reply", async () => {
+    const w = commandsWorld();
+    w.events = {
+      thr_1: [
+        ...turn(1, T, "t1", notice),
+        ...ran(4, T + 1, { id: "first", command: "ls", exitCode: 0 }),
+        said(6, T + 2),
+        ...ran(7, T + 3, { id: "second", command: "pwd", exitCode: 0 }),
+      ],
+    };
+    const server = await startCommands(w);
+    const view = server.page();
+    await view.settle();
+    // bb shows the notice as no message: the link is the reply so far.
+    expect(view.row("first").messageSeq).toBe(6);
+    expect(view.row("second").messageSeq).toBe(6);
+    w.events.thr_1?.push(
+      // A subagent's message is not a reply of the turn.
+      {
+        seq: 9,
+        createdAt: T + 4,
+        type: "item/completed",
+        data: { item: { type: "agentMessage", id: "sub", text: "x", parentToolCallId: "task" } },
+      },
+      said(10, T + 5),
+      {
+        seq: 11,
+        createdAt: T + 6,
+        type: "item/completed",
+        data: { item: { type: "agentMessage", id: "sub2", text: "y", parentToolCallId: "task" } },
+      },
+    );
+    server.emit("thread:changed", { id: "thr_1", changes: ["events-appended"] });
+    await view.settle();
+    expect(view.row("first").messageSeq).toBe(10);
+    expect(view.row("second").messageSeq).toBe(10);
+    const fresh = (await startCommands(w)).page();
+    await fresh.settle();
+    expect(fresh.row("first").messageSeq).toBe(10);
+  });
+
+  it("CMD-6: a running turn a system notice started links to the thread only until its first reply", async () => {
+    const w = commandsWorld({
+      threads: [thread({ id: "thr_1", status: "active", updatedAt: NOW - 1000 })],
+    });
+    w.events = {
+      thr_1: [
+        ...turn(1, T, "t1", notice),
+        started(4, T + 1, { id: "dev", command: "npm run dev" }),
+      ],
+    };
+    const server = await startCommands(w);
+    const view = server.page();
+    await view.settle();
+    expect(view.row("dev").messageSeq).toBeNull();
+    w.events.thr_1?.push(said(5, T + 2));
+    server.emit("thread:changed", { id: "thr_1", changes: ["events-appended"] });
+    await view.settle();
+    expect(view.row("dev").messageSeq).toBe(5);
   });
 
   it("CMD-6: an index stored before steers were told apart is emptied and read again", async () => {

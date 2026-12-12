@@ -46,10 +46,17 @@ interface CommandItem {
 
 /** One event, reduced to what the index keeps; the output is never kept. */
 export type SlimEvent =
-  /** The agent's completed message. */
-  | { kind: "message"; seq: number; createdAt: number }
+  /** The agent's completed message; a reply is top-level, not a subagent's. */
+  | { kind: "message"; seq: number; createdAt: number; turnId: string | null; reply: boolean }
   /** A request sent to the thread; bb accepts it into a turn later, or never. */
-  | { kind: "request"; seq: number; createdAt: number; requestId: string }
+  | {
+      kind: "request";
+      seq: number;
+      createdAt: number;
+      requestId: string;
+      /** bb sent it as a system notice (`initiator: "system"`), which bb shows as no message. */
+      system: boolean;
+    }
   /** bb started a turn. */
   | { kind: "turn"; seq: number; createdAt: number; turnId: string }
   /** bb accepted a request into a turn: the turn's first one started it, later ones steer it. */
@@ -119,7 +126,9 @@ const at = (event: RawEvent) => ({ seq: event.seq, createdAt: event.createdAt })
 const TURN_EVENTS: Readonly<Record<string, (event: RawEvent) => SlimEvent | null>> = {
   "client/turn/requested": (event) => {
     const requestId = dataString(event, "requestId");
-    return requestId === null ? null : { ...at(event), kind: "request", requestId };
+    if (requestId === null) return null;
+    const system = dataString(event, "initiator") === "system";
+    return { ...at(event), kind: "request", requestId, system };
   },
   "turn/started": (event) => {
     const turnId = turnIdOf(event);
@@ -162,7 +171,8 @@ export function slimEvent(event: RawEvent): SlimEvent | null {
   const item = itemOf(event);
   if (!item) return null;
   if (item.type === "agentMessage" && event.type === "item/completed") {
-    return { ...at(event), kind: "message" };
+    const reply = item.parentToolCallId === undefined || item.parentToolCallId === null;
+    return { ...at(event), kind: "message", turnId: turnIdOf(event), reply };
   }
   if (item.type !== "commandExecution" || typeof item.id !== "string") return null;
   const kind = COMMAND_KIND[event.type];
@@ -219,19 +229,44 @@ export function applyCommandEvent(
   };
 }
 
-/** What the index keeps of a thread's turns between reads (CMD-6, CMD-7). */
-export interface TurnLog {
-  /** The newest turn; null before any. */
-  turnId: string | null;
-  /** The newest turn's first request was accepted. */
+/** A turn as a fold sees it (CMD-6). */
+interface TurnStart {
+  /** Its first request was accepted. */
   opened: boolean;
-  /** The seq of the request that started the newest turn; null when not read. */
+  /** The seq of that request; null when not read. */
   requestSeq: number | null;
-  /** Requests read and not yet accepted, as seq by request id, newest last. */
-  pending: Readonly<Record<string, number>>;
+  /** A system notice started it. */
+  system: boolean;
+  /** The seq of its latest top-level agent reply; null before one. */
+  replySeq: number | null;
 }
 
-export const NO_TURNS: TurnLog = { turnId: null, opened: false, requestSeq: null, pending: {} };
+/** A request read and not yet accepted. */
+export interface PendingRequest {
+  seq: number;
+  system: boolean;
+}
+
+/** What the index keeps of a thread's turns between reads (CMD-6, CMD-7): its newest turn. */
+export interface TurnLog extends TurnStart {
+  /** The newest turn; null before any. */
+  turnId: string | null;
+  /** Requests read and not yet accepted, by request id, newest last. */
+  pending: Readonly<Record<string, PendingRequest>>;
+}
+
+const NEW_TURN: TurnStart = { opened: false, requestSeq: null, system: false, replySeq: null };
+
+export const NO_TURNS: TurnLog = { ...NEW_TURN, turnId: null, pending: {} };
+
+/**
+ * CMD-6: where a turn's commands link. bb shows a system notice as no
+ * message, so a turn one started links to its latest top-level agent reply,
+ * the final one once the turn ends; none before its first.
+ */
+function turnLink(turn: TurnStart): number | null {
+  return turn.system ? turn.replySeq : turn.requestSeq;
+}
 
 /** Requests never accepted (a cancelled send) are forgotten past this many. */
 const PENDING_KEPT = 20;
@@ -243,12 +278,8 @@ export interface Fold {
   lastMessageSeq: number | null;
   /** The turns after the events, for the next read. */
   turns: TurnLog;
-}
-
-/** A turn as one fold sees it: whether its first request was accepted, and that request's seq. */
-interface TurnStart {
-  opened: boolean;
-  requestSeq: number | null;
+  /** Turns a system notice started whose link moved to a later reply, with the new link. */
+  relinked: ReadonlyMap<string, number | null>;
 }
 
 /**
@@ -256,7 +287,8 @@ interface TurnStart {
  * stored of the commands they touch. A command's message is the request that
  * started its turn: the first request bb accepted into the turn it is scoped
  * to; a request accepted later steers that turn and never becomes the link
- * (CMD-6). `start` holds what was read before the first event.
+ * (CMD-6). A turn a system notice started links to its latest reply instead
+ * (`turnLink`). `start` holds what was read before the first event.
  */
 export function foldEvents(
   events: readonly SlimEvent[],
@@ -268,27 +300,37 @@ export function foldEvents(
   const pending = new Map(Object.entries(start.turns.pending));
   const starts = new Map<string, TurnStart>();
   if (start.turns.turnId !== null) starts.set(start.turns.turnId, start.turns);
+  const relinked = new Map<string, number | null>();
   let { lastMessageSeq } = start;
   let newest = start.turns.turnId;
   for (const event of events) {
     switch (event.kind) {
-      case "message":
+      case "message": {
         lastMessageSeq = event.seq;
+        const turn = event.turnId === null ? undefined : starts.get(event.turnId);
+        if (!event.reply || !turn || event.turnId === null) break;
+        const next = { ...turn, replySeq: event.seq };
+        starts.set(event.turnId, next);
+        if (turnLink(next) !== turnLink(turn)) relinked.set(event.turnId, turnLink(next));
         break;
+      }
       case "request":
-        pending.set(event.requestId, event.seq);
+        pending.set(event.requestId, { seq: event.seq, system: event.system });
         break;
       case "turn":
         newest = event.turnId;
-        starts.set(event.turnId, { opened: false, requestSeq: null });
+        starts.set(event.turnId, NEW_TURN);
         break;
       case "accepted": {
         // Only the turn's first acceptance started it; a later one is a steer.
         const turn = starts.get(event.turnId);
+        const request = pending.get(event.requestId);
         if (turn && !turn.opened) {
           starts.set(event.turnId, {
+            ...turn,
             opened: true,
-            requestSeq: pending.get(event.requestId) ?? null,
+            requestSeq: request?.seq ?? null,
+            system: request?.system ?? false,
           });
         }
         pending.delete(event.requestId);
@@ -297,25 +339,32 @@ export function foldEvents(
       default: {
         const previous = records.get(event.item.id) ?? known.get(event.item.id);
         const turn = event.turnId === null ? undefined : starts.get(event.turnId);
-        records.set(event.item.id, applyCommandEvent(previous, event, turn?.requestSeq ?? null));
+        records.set(
+          event.item.id,
+          applyCommandEvent(previous, event, turn ? turnLink(turn) : null),
+        );
       }
     }
   }
-  const turn = newest === null ? undefined : starts.get(newest);
+  // A reply read after a command moves the link of the commands before it too.
+  for (const [itemId, record] of records) {
+    const link = record.turnId === null ? undefined : relinked.get(record.turnId);
+    if (link !== undefined) records.set(itemId, { ...record, messageSeq: link });
+  }
+  const turn = (newest === null ? undefined : starts.get(newest)) ?? NEW_TURN;
   const turns: TurnLog = {
+    ...turn,
     turnId: newest,
-    opened: turn?.opened ?? false,
-    requestSeq: turn?.requestSeq ?? null,
     pending: Object.fromEntries([...pending].slice(-PENDING_KEPT)),
   };
-  return { records, lastMessageSeq, turns };
+  return { records, lastMessageSeq, turns, relinked };
 }
 
 /**
  * CMD-6, CMD-15: reading a thread newest first, whether `event` is where the
  * read can stop: a request sent before `since`, with the request that started
- * the turn of every command and acceptance met so far already read. A turn
- * whose start is not read yet keeps the read going, past any steer.
+ * the turn of every command, acceptance and reply met so far already read. A
+ * turn whose start is not read yet keeps the read going, past any steer.
  */
 export function backwardEdge(since: number): (event: SlimEvent) => boolean {
   /** Turns met whose start is not read yet. */
@@ -330,6 +379,7 @@ export function backwardEdge(since: number): (event: SlimEvent) => boolean {
   };
   return (event) => {
     if (event.kind === "started" || event.kind === "completed") meet(event.turnId);
+    if (event.kind === "message" && event.reply) meet(event.turnId);
     if (event.kind === "accepted") {
       meet(event.turnId);
       firstRequest.set(event.turnId, event.requestId);
