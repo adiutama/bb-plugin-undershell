@@ -5,7 +5,7 @@
 // entry keeps the index; the page syncs it over plugin RPC while the view
 // shows. Nothing here runs, re-runs or stops a command (CMD-14), masks
 // anything (CMD-21), or lives in the URL.
-import { Markdown, useRpc } from "@get-bb/plugin-sdk/app";
+import { UrlLink, useRpc } from "@get-bb/plugin-sdk/app";
 import {
   memo,
   type ReactNode,
@@ -51,10 +51,11 @@ import {
   formatDuration,
   formatTime,
   fullTime,
-  messageMention,
+  messageHref,
   type Narrowing,
   outputParts,
   rowKey,
+  threadTitle,
   type Where,
   type WhereProject,
   whereLabel,
@@ -598,23 +599,26 @@ function CommandsTable({
 }
 
 /**
- * CMD-6: bb's own link to the message that ran the command, showing the
- * thread's title; a click opens the thread there and does not select the row.
+ * CMD-6: the thread's title, from the index, as bb's link to the message that
+ * ran the command; bb routes it in the app. A click opens the thread there
+ * and does not select the row.
  */
-function ThreadLink({ row, place }: { row: CommandRow; place: string }) {
+function ThreadLink({ row, thread }: { row: CommandRow; thread: CommandThread | undefined }) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <span data-thread-link="" className="block min-w-0 max-w-full overflow-hidden">
-          <Markdown
-            content={messageMention(row)}
-            className="min-w-0 truncate text-[13px] leading-[1.4] [&_a]:max-w-full [&_a]:align-middle [&_p]:m-0 [&_p]:truncate"
-          />
+        <span data-thread-link="" className="block min-w-0 max-w-full truncate">
+          <UrlLink
+            href={messageHref(row, thread)}
+            className="text-inherit no-underline hover:underline"
+          >
+            {threadTitle(thread, row.threadId)}
+          </UrlLink>
         </span>
       </TooltipTrigger>
       {/* CMD-8: where it ran, whole. */}
       <TooltipContent align="start" className="max-w-[440px] break-all text-[12px]">
-        {place}
+        {commandPlace(thread)}
       </TooltipContent>
     </Tooltip>
   );
@@ -690,7 +694,7 @@ const CommandTableRow = memo(function CommandTableRow({
         </Tooltip>
       </td>
       <td className={cn(cell, "text-foreground/80")}>
-        <ThreadLink row={row} place={commandPlace(thread)} />
+        <ThreadLink row={row} thread={thread} />
       </td>
       <td className={cn(cell, "text-foreground/80")}>{thread?.projectName ?? ""}</td>
       {/* CMD-7 */}
@@ -772,22 +776,22 @@ function drawerExit(row: CommandRow): ReactNode {
 }
 
 /**
- * CMD-6, CMD-13: Open in thread follows bb's own message link, rendered out
- * of sight; nothing else opens the thread.
+ * CMD-6, CMD-13: Open in thread follows the thread cell's link, rendered out
+ * of sight, so bb routes it; nothing else opens the thread.
  */
-function OpenInThread({ row }: { row: CommandRow }) {
+function OpenInThread({ row, thread }: { row: CommandRow; thread: CommandThread | undefined }) {
   const link = useRef<HTMLSpanElement>(null);
-  const open = () => {
-    const anchor = link.current?.querySelector("a");
-    if (anchor) anchor.click();
-    else toast.error("bb could not link to this thread.");
-  };
   return (
     <>
       <span ref={link} hidden data-open-link="">
-        <Markdown content={messageMention(row)} />
+        <UrlLink href={messageHref(row, thread)} tabIndex={-1} />
       </span>
-      <Button variant="outline" size="sm" className={DRAWER_BUTTON_CLASS} onClick={open}>
+      <Button
+        variant="outline"
+        size="sm"
+        className={DRAWER_BUTTON_CLASS}
+        onClick={() => link.current?.querySelector("a")?.click()}
+      >
         <Icon name="MessageSquare" aria-hidden="true" />
         Open in thread
       </Button>
@@ -859,7 +863,7 @@ function CommandDrawer({
             <Icon name="Copy" aria-hidden="true" />
             {row.truncated ? "Copy recorded output" : "Copy output"}
           </Button>
-          <OpenInThread row={row} />
+          <OpenInThread row={row} thread={thread} />
           <Button
             variant="ghost"
             size="icon"

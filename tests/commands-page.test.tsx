@@ -19,26 +19,23 @@ import { thread, world } from "./fixtures/fake-bb";
 import { commandRow, commandThread, FakeCommands } from "./fixtures/fake-commands";
 import { mountPage } from "./fixtures/page";
 
-/** CMD-6: bb's Markdown, rendering a mention as a link that records being followed and rendered. */
+/** CMD-6: bb's UrlLink, recording each link it renders and each one followed. */
 const links = vi.hoisted(() => ({ opened: [] as string[], rendered: [] as string[] }));
 vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@get-bb/plugin-sdk/app")>();
   return {
     ...actual,
-    Markdown: ({ content, className }: { content: string; className?: string }) => {
-      links.rendered.push(content);
+    UrlLink: ({ href, ...props }: { href: string } & Record<string, unknown>) => {
+      links.rendered.push(href);
       return (
-        <div data-testid="bb-markdown" className={className}>
-          <a
-            href={`#${content}`}
-            onClick={(event) => {
-              event.preventDefault();
-              links.opened.push(content);
-            }}
-          >
-            {content}
-          </a>
-        </div>
+        <a
+          {...props}
+          href={href}
+          onClick={(event) => {
+            event.preventDefault();
+            links.opened.push(href);
+          }}
+        />
       );
     },
   };
@@ -248,18 +245,32 @@ describe("commands page", () => {
     expect(slot.inspection.experimental_clipboardWrites).toEqual([{ text: long }]);
   });
 
-  it("CMD-6: the thread cell is bb's link to the message that ran the command; following it does not select the row", async () => {
-    const fake = sample().row(
-      commandRow({ itemId: "c9", createdAt: NOW - 50 * MIN, command: "ls", messageSeq: null }),
-    );
+  it("CMD-6: the thread cell shows the thread's title, archived and hidden threads too, as a link to the message that ran the command; following it does not select the row", async () => {
+    const fake = sample()
+      .thread(commandThread({ id: "thr_arch", title: "Contract quick-add", archived: true }))
+      .thread(commandThread({ id: "thr_9u44zus943", title: null, hidden: true }))
+      .thread(commandThread({ id: "thr_mine", title: "  ", projectId: "proj_personal" }))
+      .row(commandRow({ itemId: "c9", createdAt: NOW - 50 * MIN, command: "ls", messageSeq: null }))
+      .row(commandRow({ itemId: "a1", threadId: "thr_arch", createdAt: NOW - 51 * MIN }))
+      .row(commandRow({ itemId: "h1", threadId: "thr_9u44zus943", createdAt: NOW - 52 * MIN }))
+      .row(commandRow({ itemId: "m1", threadId: "thr_mine", createdAt: NOW - 53 * MIN }));
     await mountCommands(fake);
-    expect(within(row("c2", "thr_2")).getByTestId("bb-markdown")).toHaveTextContent(
-      "@thread:thr_2#msg=9",
-    );
+    const cell = (itemId: string, threadId?: string) =>
+      within(row(itemId, threadId)).getByRole("link");
+    expect(cell("c2", "thr_2")).toHaveTextContent(/^Map all page URLs$/);
+    expect(cell("c2", "thr_2")).toHaveAttribute("href", "/projects/proj_2/threads/thr_2#msg=9");
     // No message before it: the thread itself.
-    expect(within(row("c9")).getByTestId("bb-markdown")).toHaveTextContent(/^@thread:thr_1$/);
-    fireEvent.click(within(row("c2", "thr_2")).getByRole("link"));
-    expect(links.opened).toEqual(["@thread:thr_2#msg=9"]);
+    expect(cell("c9")).toHaveAttribute("href", "/projects/proj_1/threads/thr_1");
+    // An archived thread, and a hidden side chat with no title, as bb names it.
+    expect(cell("a1", "thr_arch")).toHaveTextContent(/^Contract quick-add$/);
+    expect(cell("h1", "thr_9u44zus943")).toHaveTextContent(/^Thread thr_9u44$/);
+    // A thread outside any project.
+    expect(cell("m1", "thr_mine")).toHaveTextContent(/^Thread thr_mine$/);
+    expect(cell("m1", "thr_mine")).toHaveAttribute("href", "/threads/thr_mine#msg=9");
+    // One line, cut with an ellipsis.
+    expect(cell("c2", "thr_2").closest("[data-thread-link]")).toHaveClass("block", "truncate");
+    fireEvent.click(cell("c2", "thr_2"));
+    expect(links.opened).toEqual(["/projects/proj_2/threads/thr_2#msg=9"]);
     expect(row("c2", "thr_2")).not.toHaveAttribute("data-selected");
     expect(screen.queryByRole("region", { name: "Output" })).toBeNull();
   });
@@ -431,7 +442,7 @@ describe("commands page", () => {
     ]);
     // Open in thread follows the same link as the thread cell (CMD-6).
     fireEvent.click(within(header).getByRole("button", { name: "Open in thread" }));
-    expect(links.opened).toEqual(["@thread:thr_2#msg=9"]);
+    expect(links.opened).toEqual(["/projects/proj_2/threads/thr_2#msg=9"]);
     // One drawer: another row switches it; × closes it.
     fireEvent.click(row("c1"));
     await advance(5);
@@ -593,7 +604,7 @@ describe("commands page", () => {
     fake.row(commandRow({ itemId: "c5", createdAt: NOW - 50 * MIN, command: "git status" }));
     await advance(COMMANDS_SYNC_MS);
     expect(shownCommands().at(-1)).toBe("git status");
-    expect(links.rendered).toEqual(["@thread:thr_1#msg=9"]);
+    expect(links.rendered).toEqual(["/projects/proj_1/threads/thr_1#msg=9"]);
   });
 
   it("CMD-18: with nothing in range, no match, or only filters, the view says so, once every thread in scope is read", async () => {

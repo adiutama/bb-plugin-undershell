@@ -159,11 +159,16 @@ components/undershell-page.tsx ── view: lib/view-store.ts (localStorage, CMD
   was on screen by moving the scroll position by one row per row that arrived
   above it (CMD-17); the browser's own scroll anchoring is off there so the
   two don't add up.
-- The thread cell and Open in thread are bb's own message link: the app SDK's
-  `Markdown` renders `@thread:<id>#msg=<seq>` as a link that shows the thread's
-  title and opens the thread at that message (CMD-6); the SDK has no other way
-  to open a thread at a message. Open in thread clicks a copy of that link kept
-  out of sight.
+- The thread cell is the thread's title from the index, as the app SDK's
+  `UrlLink` to bb's route for the message:
+  `/projects/<projectId>/threads/<threadId>#msg=<seq>`, or `/threads/…` for a
+  thread outside any project, the form bb's own message links take. bb routes
+  a same-origin app route in the app and opens the thread at that message
+  (CMD-6); the SDK has no other way to open a thread at a message. A thread
+  with no title shows bb's name for it, `Thread <first 8 characters of its
+  id>`. bb's `@thread:` mention is not used: it names the thread from bb's
+  sidebar list, so archived and hidden threads showed as a bare id. Open in
+  thread clicks a copy of that link kept out of sight.
 - `hooks/useTableKeyboard.ts` gives both views the same keyboard (CMD-20,
   SVC-34): one row is the table's tab stop, the arrows move focus, the drawer
   follows it while open, Esc closes it from anywhere in the view, and `/`
@@ -176,6 +181,6 @@ components/undershell-page.tsx ── view: lib/view-store.ts (localStorage, CMD
 | `components/copy.tsx` | Copy to the clipboard with a toast, and the drawers' copy button. |
 | `lib/view-store.ts` | The view last shown, a local preference. |
 | `lib/commands-store.ts` | The page's copy of the index, built from `commands.sync` answers. |
-| `lib/commands-view.ts` | Pure: row order (CMD-4), Where and filters (CMD-10, CMD-11), find (CMD-12), whether the narrowed scope is fully read and so which empty message shows (CMD-18, CMD-19), Exit labels (CMD-7), times and durations, the message mention (CMD-6), where bb cut the output (CMD-13). |
+| `lib/commands-view.ts` | Pure: row order (CMD-4), Where and filters (CMD-10, CMD-11), find (CMD-12), whether the narrowed scope is fully read and so which empty message shows (CMD-18, CMD-19), Exit labels (CMD-7), times and durations, the thread's title and message link (CMD-6), where bb cut the output (CMD-13). |
 | `hooks/useTableKeyboard.ts` | Rows by keyboard, shared by both views (CMD-20, SVC-34). |
 | `hooks/useVirtualRows.ts` | The Commands table's rows in view, in the DOM, and its scroll anchor (CMD-4, CMD-17, CMD-20). |

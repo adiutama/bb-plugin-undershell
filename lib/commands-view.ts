@@ -384,14 +384,28 @@ export function commandPlace(thread: CommandThread | undefined): string {
     : `${thread.projectName} › ${thread.environmentName}`;
 }
 
+/** bb's projectless threads live under `/threads/`, not under a project. */
+const PERSONAL_PROJECT = "proj_personal";
+
 /**
- * CMD-6: bb's link to the message that ran the command, as its Markdown
- * renders it; the thread itself when no message precedes it.
+ * CMD-6: bb's app route to the message that ran the command, as bb builds a
+ * message link; the thread itself when no message precedes it.
  */
-export function messageMention(row: Pick<CommandRow, "threadId" | "messageSeq">): string {
-  return row.messageSeq === null
-    ? `@thread:${row.threadId}`
-    : `@thread:${row.threadId}#msg=${row.messageSeq}`;
+export function messageHref(
+  row: Pick<CommandRow, "threadId" | "messageSeq">,
+  thread: Pick<CommandThread, "projectId"> | undefined,
+): string {
+  const projectId = thread?.projectId;
+  const path =
+    projectId === undefined || projectId === PERSONAL_PROJECT
+      ? `/threads/${row.threadId}`
+      : `/projects/${projectId}/threads/${row.threadId}`;
+  return row.messageSeq === null ? path : `${path}#msg=${row.messageSeq}`;
+}
+
+/** CMD-6: the thread's title, else bb's own name for an untitled thread. */
+export function threadTitle(thread: Pick<CommandThread, "title"> | undefined, threadId: string) {
+  return thread?.title?.trim() || `Thread ${threadId.slice(0, 8)}`;
 }
 
 /** CMD-13: the recorded output split where bb cut it, with how much it left out. */
