@@ -19,25 +19,28 @@ import { thread, world } from "./fixtures/fake-bb";
 import { commandRow, commandThread, FakeCommands } from "./fixtures/fake-commands";
 import { mountPage } from "./fixtures/page";
 
-/** CMD-6: bb's Markdown, rendering a mention as a link that records being followed. */
-const links = vi.hoisted(() => ({ opened: [] as string[] }));
+/** CMD-6: bb's Markdown, rendering a mention as a link that records being followed and rendered. */
+const links = vi.hoisted(() => ({ opened: [] as string[], rendered: [] as string[] }));
 vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@get-bb/plugin-sdk/app")>();
   return {
     ...actual,
-    Markdown: ({ content, className }: { content: string; className?: string }) => (
-      <div data-testid="bb-markdown" className={className}>
-        <a
-          href={`#${content}`}
-          onClick={(event) => {
-            event.preventDefault();
-            links.opened.push(content);
-          }}
-        >
-          {content}
-        </a>
-      </div>
-    ),
+    Markdown: ({ content, className }: { content: string; className?: string }) => {
+      links.rendered.push(content);
+      return (
+        <div data-testid="bb-markdown" className={className}>
+          <a
+            href={`#${content}`}
+            onClick={(event) => {
+              event.preventDefault();
+              links.opened.push(content);
+            }}
+          >
+            {content}
+          </a>
+        </div>
+      );
+    },
   };
 });
 
@@ -46,6 +49,7 @@ let visibility: DocumentVisibilityState = "visible";
 beforeEach(() => {
   localStorage.clear();
   links.opened = [];
+  links.rendered = [];
   visibility = "visible";
   vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
   vi.stubGlobal(
@@ -574,6 +578,22 @@ describe("commands page", () => {
     await advance(COMMANDS_SYNC_MS);
     expect(top).toBe(ROW);
     expect(row("c1")).toHaveAttribute("data-selected");
+  });
+
+  it("CMD-17: a sync that changes nothing re-renders no row, and one that adds a row re-renders only the rows it changed", async () => {
+    const { fake } = await mountCommands();
+    expect(shownCommands()).toHaveLength(4);
+    // Each row renders its thread link once per render.
+    links.rendered = [];
+    await advance(5 * COMMANDS_SYNC_MS);
+    expect(fake.rpc["commands.sync"].mock.calls.length).toBeGreaterThan(5);
+    expect(links.rendered).toEqual([]);
+
+    fake.row(commandRow({ itemId: "c5", createdAt: NOW - MIN, command: "git status" }));
+    await advance(COMMANDS_SYNC_MS);
+    expect(shownCommands()[0]).toBe("git status");
+    // The new row, and the row that was the table's tab stop until now (CMD-20).
+    expect(links.rendered).toEqual(["@thread:thr_1#msg=9", "@thread:thr_3#msg=9"]);
   });
 
   it("CMD-18: with nothing in range, no match, or only filters, the view says so, once every thread in scope is read", async () => {

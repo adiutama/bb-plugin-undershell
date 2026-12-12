@@ -7,9 +7,12 @@
 // anything (CMD-21), or lives in the URL.
 import { Markdown, useRpc } from "@get-bb/plugin-sdk/app";
 import {
+  memo,
   type ReactNode,
+  useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -144,37 +147,52 @@ function useCommandOutput(rpc: Rpc, row: CommandRow | null): OutputState {
   return state && state.key === key ? state.output : { outcome: "loading" };
 }
 
+/** The index of the first row whose bottom is below `top`, by binary search; -1 when none is. */
+function firstRowBelow(rowAt: (index: number) => HTMLElement | null, count: number, top: number) {
+  let low = 0;
+  let high = count;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    const row = rowAt(middle);
+    if (row && row.offsetTop + row.offsetHeight > top) high = middle;
+    else low = middle + 1;
+  }
+  return low < count ? low : -1;
+}
+
 /**
  * CMD-17: keeps the selected row, else the first row in view once scrolled,
- * where it was on screen when rows arrive above it.
+ * where it was on screen when rows arrive above it. `keys` are the rows shown,
+ * in table order; only the anchor and a binary search's rows are measured.
  */
-function useScrollAnchor(selectedKey: string | null, rows: readonly CommandRow[]) {
+function useScrollAnchor(selectedKey: string | null, keys: readonly string[]) {
   const scroller = useRef<HTMLDivElement>(null);
   const anchor = useRef<{ key: string; top: number } | null>(null);
-  const rowElements = () =>
-    Array.from(scroller.current?.querySelectorAll<HTMLElement>("[data-row-key]") ?? []);
+  const rowAt = (index: number): HTMLElement | null => {
+    const row = scroller.current?.querySelector("tbody")?.rows[index];
+    return row && row.dataset.rowKey === keys[index] ? row : null;
+  };
   const pick = () => {
     const element = scroller.current;
     if (!element) return null;
-    const elements = rowElements();
-    const selected = elements.find((row) => row.dataset.rowKey === selectedKey);
-    const first =
-      element.scrollTop > 0
-        ? elements.find((row) => row.offsetTop + row.offsetHeight > element.scrollTop)
-        : undefined;
-    const chosen = selected ?? first;
+    const selected = selectedKey === null ? -1 : keys.indexOf(selectedKey);
+    const index =
+      selected >= 0 || element.scrollTop <= 0
+        ? selected
+        : firstRowBelow(rowAt, keys.length, element.scrollTop);
+    const chosen = index >= 0 ? rowAt(index) : null;
     return chosen?.dataset.rowKey ? { key: chosen.dataset.rowKey, top: chosen.offsetTop } : null;
   };
   // biome-ignore lint/correctness/useExhaustiveDependencies: runs after each new set of rows.
   useLayoutEffect(() => {
     const element = scroller.current;
     const previous = anchor.current;
-    const now = previous && rowElements().find((row) => row.dataset.rowKey === previous.key);
+    const now = previous && rowAt(keys.indexOf(previous.key));
     if (element && previous && now && now.offsetTop !== previous.top) {
       element.scrollTop += now.offsetTop - previous.top;
     }
     anchor.current = pick();
-  }, [rows]);
+  }, [keys]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new selection is the anchor.
   useLayoutEffect(() => {
     anchor.current = pick();
@@ -194,6 +212,8 @@ export function CommandsView({ store, visible }: { store: CommandsStore; visible
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const { rows, threads, progress } = snapshot;
   const now = useNow(30_000);
+  // A row's time reads only the day (CMD-4), so rows re-render once a day, not every tick.
+  const today = new Date(now).setHours(0, 0, 0, 0);
   const findRef = useRef<HTMLInputElement>(null);
   const [find, setFind] = useState("");
   const [where, setWhere] = useState<Where>(EVERYWHERE);
@@ -204,27 +224,34 @@ export function CommandsView({ store, visible }: { store: CommandsStore; visible
     row: CommandRow;
     removal: string | undefined;
   } | null>(null);
-  const setSelected = (row: CommandRow | null) =>
-    setSelection(row ? { row, removal: snapshot.removals.get(row.threadId) } : null);
-  const removed = selection && selection.removal !== snapshot.removals.get(selection.row.threadId);
+  const { removals } = snapshot;
+  // Stable while no thread is removed, so the memoised rows keep it.
+  const setSelected = useCallback(
+    (row: CommandRow | null) =>
+      setSelection(row ? { row, removal: removals.get(row.threadId) } : null),
+    [removals],
+  );
+  const removed = selection && selection.removal !== removals.get(selection.row.threadId);
   if (removed) setSelection(null);
   const selected = removed ? null : (selection?.row ?? null);
 
-  const narrowing: Narrowing = { where, failed, running, threadId, words: findWords(find) };
-  const body = commandsBody(snapshot, narrowing, find);
+  // Rows keep their identity until the snapshot or a narrowing changes.
+  const body = useMemo(() => {
+    const narrowing: Narrowing = { where, failed, running, threadId, words: findWords(find) };
+    return commandsBody(snapshot, narrowing, find);
+  }, [snapshot, where, failed, running, threadId, find]);
   const shownRows = body.rows;
+  const keys = useMemo(() => shownRows.map(rowKey), [shownRows]);
   const projects = whereProjects(threads.values());
   const selectedKey = selected ? rowKey(selected) : null;
   // A row changes in place (CMD-7, CMD-9) and remains selected while a reset loads.
   const current = rows.find((row) => rowKey(row) === selectedKey) ?? selected;
   const output = useCommandOutput(rpc, current);
-  const anchor = useScrollAnchor(selectedKey, shownRows);
-  const keys = shownRows.map(rowKey);
-  const byKey = new Map(shownRows.map((row) => [rowKey(row), row]));
+  const anchor = useScrollAnchor(selectedKey, keys);
   const keyboard = useTableKeyboard({
     keys,
     openKey: selectedKey,
-    onOpen: (key) => setSelected(byKey.get(key) ?? null),
+    onOpen: (key) => setSelected(shownRows[keys.indexOf(key)] ?? null),
     onClose: () => setSelected(null),
     findRef,
     active: visible,
@@ -318,7 +345,7 @@ export function CommandsView({ store, visible }: { store: CommandsStore; visible
               rows={shownRows}
               threads={threads}
               selectedKey={current ? selectedKey : null}
-              now={now}
+              today={today}
               rowProps={keyboard.rowProps}
               onSelect={setSelected}
               onShowThread={setThreadId}
@@ -514,7 +541,7 @@ function CommandsTable({
   rows,
   threads,
   selectedKey,
-  now,
+  today,
   rowProps,
   onSelect,
   onShowThread,
@@ -524,7 +551,8 @@ function CommandsTable({
   rows: readonly CommandRow[];
   threads: ReadonlyMap<string, CommandThread>;
   selectedKey: string | null;
-  now: number;
+  /** The start of today: a row's time reads only the day. */
+  today: number;
   rowProps: (key: string) => RowProps;
   onSelect: (row: CommandRow) => void;
   onShowThread: (threadId: string) => void;
@@ -572,7 +600,7 @@ function CommandsTable({
             row={row}
             thread={threads.get(row.threadId)}
             selected={rowKey(row) === selectedKey}
-            now={now}
+            today={today}
             rowProps={rowProps(rowKey(row))}
             onSelect={onSelect}
             onShowThread={onShowThread}
@@ -621,11 +649,12 @@ function ThreadLink({ row, place }: { row: CommandRow; place: string }) {
   );
 }
 
-function CommandTableRow({
+/** Memoised: a sync re-renders only the rows it changed. */
+const CommandTableRow = memo(function CommandTableRow({
   row,
   thread,
   selected,
-  now,
+  today,
   rowProps,
   onSelect,
   onShowThread,
@@ -633,7 +662,8 @@ function CommandTableRow({
   row: CommandRow;
   thread: CommandThread | undefined;
   selected: boolean;
-  now: number;
+  /** The start of today: a row's time reads only the day. */
+  today: number;
   rowProps: RowProps;
   onSelect: (row: CommandRow) => void;
   onShowThread: (threadId: string) => void;
@@ -665,7 +695,7 @@ function CommandTableRow({
       >
         {/* CMD-4 */}
         <time dateTime={new Date(row.createdAt).toISOString()} title={fullTime(row.createdAt)}>
-          {formatTime(row.createdAt, now)}
+          {formatTime(row.createdAt, today)}
         </time>
       </td>
       <td className={cn(cell, "font-mono text-[12.5px]")}>
@@ -707,7 +737,7 @@ function CommandTableRow({
       </td>
     </tr>
   );
-}
+});
 
 /** CMD-14: copy the command or its folder, or Show only this thread (CMD-11). */
 function RowMenu({
