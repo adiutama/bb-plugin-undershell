@@ -239,6 +239,17 @@ describe("live output: Commands", () => {
         true,
       );
       expect(isRedirectedAttempt("npm test", null, recorded)).toBe(false);
+      // Its suggested run followed only by quick parts, read as LIVE-7 reads it.
+      for (const piped of [
+        "bb undershell run -- 'npm test' | tail -1",
+        "bb undershell run -- 'npm test' 2>&1 | tail -1",
+      ])
+        expect(isRedirectedAttempt("npm test", piped, recorded), piped).toBe(true);
+      for (const other of [
+        "bb undershell run -- 'npm test' --watch | tail -1",
+        "bb undershell run -- 'npm test' | tail -f",
+      ])
+        expect(isRedirectedAttempt("npm test", other, recorded), other).toBe(false);
     }
     // A double-quoted wrapper is given to run whole; older rows ran its script.
     const wrapped = 'bash -lc "npm test"';
@@ -528,6 +539,34 @@ describe("live output: Commands", () => {
       outcome: { kind: "exit", code: 1 },
     });
     expect(view.row("exact-run").redirected).toBe(true);
+  });
+
+  it("LIVE-13, CMD-23: a denied attempt retried as its run followed by quick parts is hidden; a retry of another shape leaves it listed", async () => {
+    const w = commandsWorld();
+    w.events = {
+      thr_1: [
+        ...turn(1, T),
+        ...denied(4, "piped", "npm test"),
+        ...ran(6, T, { id: "piped-run", command: "bb undershell run -- 'npm test' | tail -1" }),
+        ...turn(8, T),
+        ...(await hookError(11, "reason", "npm test")),
+        ...ran(13, T, { id: "reason-run", command: "bb undershell run -- 'npm test' | tail -1" }),
+        ...turn(15, T),
+        ...denied(18, "watch", "npm test"),
+        ...ran(20, T, {
+          id: "watch-run",
+          command: "bb undershell run -- 'npm test' --watch | tail -1",
+        }),
+      ],
+    };
+    const { page } = await startCommands(w);
+    const view = page();
+    await view.settle();
+    expect(view.row("piped").redirected).toBe(true);
+    expect(view.row("reason").redirected).toBe(true);
+    // run got more than the denied command: not its redirect, so both rows are listed.
+    expect(view.row("watch").redirected).toBe(false);
+    expect(view.row("watch-run").runs).toBeNull();
   });
 
   it("LIVE-13, CMD-23: an attempt read before its run is hidden once the run is read", async () => {

@@ -540,14 +540,14 @@ const runsOf = (denied: string, recorded: boolean): readonly string[] =>
 /**
  * LIVE-13: a command the hook denied is the attempt it redirected when the
  * thread's next command in its turn (`next`, as recorded) runs it through
- * `bb undershell run` (`runsOf`).
+ * `bb undershell run` (`runsOf`), bare or followed only by quick parts.
  */
 export function isRedirectedAttempt(
   denied: string,
   next: string | null,
   recorded: boolean,
 ): boolean {
-  const routed = next === null ? null : routedCommand(unwrapShell(next));
+  const routed = next === null ? null : runCommandOf(next);
   return routed !== null && runsOf(denied, recorded).includes(routed);
 }
 
