@@ -407,11 +407,14 @@ const MENU_PX = 44;
 /** CMD-4: Thread's and Project's shares of the table. */
 const SHARES = { thread: 0.28, project: 0.16 } as const;
 
-/** CMD-29: the columns that give way for Command, in order, and the least each keeps, in px. */
+/**
+ * CMD-29: the columns that give way for Command, in order, and the least each
+ * keeps, in px. Exit never does: it keeps the width its widest pill needs
+ * (LIVE-8, CMD-28).
+ */
 const GIVE_WAY = [
   { column: "thread", least: 80 },
   { column: "time", least: 64 },
-  { column: "exit", least: 56 },
 ] as const;
 
 export interface CommandColumns {
@@ -426,7 +429,8 @@ export interface CommandColumns {
  * CMD-4, CMD-29: the widths, in px, of every column but Command, which takes
  * the rest, at a table `width` px wide: Thread and Project their shares, Time
  * and Exit what they ask. When Command would get less than its least, Thread,
- * then Time, then Exit give way, each down to its own least.
+ * then Time give way, each down to its own least; only then does Command get
+ * less, so Exit's pills always fit.
  */
 export function commandColumns(
   width: number,

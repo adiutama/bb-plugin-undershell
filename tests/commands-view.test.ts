@@ -190,7 +190,7 @@ describe("the Time column", () => {
 
 describe("commands: column widths", () => {
   const sum = (c: ReturnType<typeof commandColumns>) => c.time + c.thread + c.project + c.exit + 44;
-  it("CMD-29: Command keeps a usable width; Thread, then Time, then Exit give way first", () => {
+  it("CMD-29: Command keeps a usable width; Thread, then Time give way first, and Exit keeps what its pills need", () => {
     // With bb's terminal panel open: 469 px, a 149 px Time column, the wide Exit.
     const narrow = commandColumns(469, { time: 149, exit: 132 });
     expect(narrow.project).toBe(0);
@@ -198,10 +198,12 @@ describe("commands: column widths", () => {
     expect(narrow.thread).toBe(80);
     expect(narrow.time).toBeLessThan(149);
     expect(narrow.exit).toBe(132);
-    // Narrower still: Exit gives way last.
-    const narrower = commandColumns(380, { time: 149, exit: 132 });
-    expect(narrower.time).toBe(64);
-    expect(narrower.exit).toBeLessThan(132);
+    // Narrower still: Thread and Time at their least, Exit keeps its pill's width, and only then Command gets less.
+    for (const width of [459, 400, 384, 380]) {
+      const narrower = commandColumns(width, { time: 149, exit: 132 });
+      expect(narrower, `${width} px`).toMatchObject({ thread: 80, time: 64, exit: 132 });
+      expect(width - sum(narrower), `${width} px`).toBeLessThan(COMMAND_MIN_PX);
+    }
     // Just wide enough for Project: it shows, and Command still keeps its width.
     const project = commandColumns(680, { time: 149, exit: 132 });
     expect(project.project).toBeGreaterThan(0);

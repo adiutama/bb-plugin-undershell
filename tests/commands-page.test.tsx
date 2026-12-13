@@ -164,6 +164,30 @@ const table = () => screen.getByRole("table", { name: "Commands" });
 const DEFAULT_HEIGHT = "h-[clamp(150px,42%,calc(100%-150px))]";
 /** CMD-7: the Exit column, fifth of the six. */
 const exitCol = () => table().querySelector("colgroup > col:nth-child(5)") as HTMLElement;
+
+/** CMD-29: every observed element measures `width` px; returns a way to resize them. */
+function measuredWidth(initial: number) {
+  let width = initial;
+  const observers: { callback: ResizeObserverCallback; target: Element }[] = [];
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(target: Element) {
+        observers.push({ callback: this.callback, target });
+        this.callback([{ target, contentRect: { width } } as never], this as never);
+      }
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  return (to: number) =>
+    act(() => {
+      width = to;
+      for (const { callback, target } of observers)
+        callback([{ target, contentRect: { width } } as never], {} as never);
+    });
+}
 const row = (itemId: string, threadId = "thr_1") => {
   const found = table().querySelector<HTMLElement>(`[data-row-key="${threadId}/${itemId}"]`);
   if (!found) throw new Error(`no row for ${itemId}`);
@@ -356,26 +380,7 @@ describe("commands page", () => {
   });
 
   it("CMD-29: a narrow table leaves out Project, and every header is cut with an ellipsis rather than drawn over another", async () => {
-    let width = 900;
-    const observers: { callback: ResizeObserverCallback; target: Element }[] = [];
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        constructor(private callback: ResizeObserverCallback) {}
-        observe(target: Element) {
-          observers.push({ callback: this.callback, target });
-          this.callback([{ target, contentRect: { width } } as never], this as never);
-        }
-        unobserve() {}
-        disconnect() {}
-      },
-    );
-    const resize = (to: number) =>
-      act(() => {
-        width = to;
-        for (const { callback, target } of observers)
-          callback([{ target, contentRect: { width } } as never], {} as never);
-      });
+    const resize = measuredWidth(900);
     await mountCommands();
     const headers = () =>
       within(table())
@@ -1453,6 +1458,29 @@ describe("commands page: live output", () => {
     expect(pill.querySelector("[data-live-dot]")).not.toBeNull();
     await advance(3000);
     expect(exitCell()).toHaveTextContent("live 0:45");
+  });
+
+  it("CMD-29, LIVE-8, CMD-28: in a narrow table, Exit keeps the width its live and not started pills need", async () => {
+    measuredWidth(384);
+    const notStarted = commandRow({
+      itemId: "ns",
+      createdAt: NOW - 5 * MIN,
+      command: "npm run build",
+      outcome: { kind: "exit", code: 2 },
+      runs: "npm run build",
+      notStarted: "sandboxed",
+    });
+    const fake = new FakeCommands(
+      [commandThread({ id: "thr_1", turnActive: true })],
+      [liveRow, notStarted],
+    );
+    await mountPage(liveWorld(), fake.rpc);
+    await advance(5);
+    expect(exitCell().querySelector("[data-live-pill]")).toHaveTextContent("live 0:42");
+    expect(row("ns").querySelector("[data-not-started]")).toHaveTextContent(/^not started$/);
+    const cols = [...table().querySelectorAll<HTMLElement>("colgroup > col")];
+    expect(cols).toHaveLength(5);
+    expect(cols.at(-2)?.style.width).toBe("132px");
   });
 
   it("LIVE-12, CMD-24: a routed row bb recorded as ended (sent to the background) shows live while its terminal is open, then its outcome again", async () => {
