@@ -2,6 +2,8 @@
 // commands (CMD-2), how a command reads (CMD-5), how it ended (CMD-7), where it
 // ran (CMD-9), how long it took (CMD-13) and which message ran it (CMD-6).
 // Pure: events in, plain values out. lib/commands.ts reads and stores them.
+import { commandToRun, isDenyReason, routedCommand } from "./live-commands";
+import { unwrapShell } from "./shell-words";
 
 /**
  * The event types the index reads; everything else in a thread is skipped.
@@ -42,6 +44,8 @@ interface CommandItem {
   exitCode: number | null;
   durationMs: number | null;
   truncated: boolean;
+  /** LIVE-13: its output is Undershell's deny reason for it. */
+  denyReason: boolean;
 }
 
 /** One event, reduced to what the index keeps; the output is never kept. */
@@ -94,6 +98,8 @@ export interface CommandRecord {
   /** The turn it ran in (CMD-7). */
   turnId: string | null;
   truncated: boolean;
+  /** LIVE-13: its recorded output is Undershell's deny reason for it. */
+  denyReason: boolean;
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -153,15 +159,17 @@ const TURN_EVENTS: Readonly<Record<string, (event: RawEvent) => SlimEvent | null
 
 function commandItem(item: Record<string, unknown>): CommandItem {
   const truncation = isObject(item.truncation) ? item.truncation : null;
+  const command = stringOr(item.command, "");
   return {
     id: stringOr(item.id, ""),
-    command: stringOr(item.command, ""),
+    command,
     cwd: stringOr(item.cwd, ""),
     status: stringOr(item.status, ""),
     approvalStatus: typeof item.approvalStatus === "string" ? item.approvalStatus : null,
     exitCode: numberOrNull(item.exitCode),
     durationMs: numberOrNull(item.durationMs),
     truncated: isObject(truncation?.aggregatedOutput),
+    denyReason: isDenyReason(stringOr(item.aggregatedOutput, ""), command),
   };
 }
 
@@ -199,6 +207,7 @@ function itemFields(item: CommandItem) {
     exitCode: item.exitCode,
     durationMs: item.durationMs,
     truncated: item.truncated,
+    denyReason: item.denyReason,
   };
 }
 
@@ -439,29 +448,53 @@ export function backwardEdge(since: number): (event: SlimEvent) => boolean {
   };
 }
 
-const SHELL_WRAP = /^(?:\/[\w.+-]+)*\/?(?:ba|z)?sh -lc (.+)$/s;
-
-/** A shell word made only of single-quoted parts and `\'`; null when it is anything else. */
-function singleQuotedWord(word: string): string | null {
-  const parts = word.match(/'[^']*'|\\'/g);
-  if (!parts || parts.join("") !== word) return null;
-  return parts.map((part) => (part === "\\'" ? "'" : part.slice(1, -1))).join("");
-}
-
-const DOUBLE_QUOTED = /^"((?:[^"\\]|\\[\s\S])*)"$/;
-
-/** A shell word that is one double-quoted string; `\"`, `\\`, `` \` `` and `\$` read as the character. */
-function doubleQuotedWord(word: string): string | null {
-  const quoted = DOUBLE_QUOTED.exec(word);
-  if (quoted?.[1] === undefined) return null;
-  return quoted[1].replace(/\\([\\"`$])/g, "$1");
-}
-
-/** CMD-5: `<shell> -lc '<command>'` or `"<command>"` (Codex) as `<command>`; anything else as recorded. */
+/** CMD-5, LIVE-7: the command as shown: out of Codex's shell, then out of `bb undershell run --`. */
 export function unwrapCommand(command: string): string {
-  const wrapped = SHELL_WRAP.exec(command);
-  if (!wrapped?.[1]) return command;
-  return singleQuotedWord(wrapped[1]) ?? doubleQuotedWord(wrapped[1]) ?? command;
+  const unwrapped = unwrapShell(command);
+  return routedCommand(unwrapped) ?? unwrapped;
+}
+
+/** LIVE-7: the command ran through `bb undershell run`. */
+export function isRouted(command: string): boolean {
+  return routedCommand(unwrapShell(command)) !== null;
+}
+
+/** LIVE-13: bb recorded the command as denied, as it does for Codex. */
+export const isRecordedDenial = (record: CommandRecord): boolean =>
+  record.approvalStatus === "denied";
+
+/**
+ * LIVE-13: the hook denied the command: bb recorded it as denied, or it exited
+ * 1 with the hook's deny reason as its output, as Claude Code records a deny.
+ */
+export function isHookDenial(record: CommandRecord): boolean {
+  if (isRecordedDenial(record)) return true;
+  return record.exitCode === 1 && record.denyReason;
+}
+
+/**
+ * LIVE-13: what a run of the denied attempt may give `run`. One bb recorded
+ * as denied (`recorded`): the attempt as written (the hook gives a
+ * double-quoted `<shell> -lc` wrapper whole) or out of its wrapper. One known
+ * only by the deny reason it printed: exactly what that reason gave, since a
+ * wrapper's decoded script can expand differently.
+ */
+const runsOf = (denied: string, recorded: boolean): readonly string[] =>
+  recorded ? [denied, unwrapShell(denied)] : [commandToRun(denied)];
+
+/**
+ * LIVE-13: a command the hook denied is the attempt it redirected when the
+ * thread's next command in its turn (`next`, as recorded) runs it through
+ * `bb undershell run` (`runsOf`).
+ */
+export function isRedirectedAttempt(
+  denied: string,
+  next: string | null,
+  recorded: boolean,
+): boolean {
+  if (next === null) return false;
+  const routed = routedCommand(unwrapShell(next));
+  return routed !== null && runsOf(denied, recorded).includes(routed);
 }
 
 /** CMD-9: the command's `cwd`, else its environment's path; null when neither is known. */

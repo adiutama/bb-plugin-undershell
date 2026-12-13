@@ -15,6 +15,46 @@ afterEach(async () => {
   await disposeServers();
 });
 
+describe("agent surface: live output", () => {
+  it("LIVE-10: the skill says to run long commands with run when no hook did, and to start servers with up", async () => {
+    const skill = await readFile("skills/undershell/SKILL.md", "utf8");
+    const long = skill.slice(skill.indexOf("## Long commands"));
+    expect(long).toContain("bb undershell run -- npm test");
+    expect(long).toMatch(/run long commands[\s\S]*with `run`/);
+    expect(long).toMatch(/When the Undershell hook is set up[\s\S]*run that/);
+    expect(skill).toContain("bb undershell up --name web -- npm run dev");
+    expect(skill).toMatch(/Otherwise start it with `up`/);
+    // Only in Full Access; in any other thread, directly, and servers detached and labelled.
+    const servers = skill.slice(
+      skill.indexOf("## Before starting a server"),
+      skill.indexOf("## Long commands"),
+    );
+    expect(servers).toMatch(/only in a thread running in Full Access/i);
+    expect(servers).toMatch(/In any other thread[\s\S]*detached[\s\S]*Labelling a detached server/);
+    expect(long).toMatch(/only in a thread running in Full Access/i);
+    expect(long).toMatch(/In any other thread[\s\S]*run (long )?commands directly/);
+  });
+
+  it("LIVE-16: the skill says not to run a command another hook or a permission rule blocked through run", async () => {
+    const skill = await readFile("skills/undershell/SKILL.md", "utf8");
+    const long = skill.slice(skill.indexOf("## Long commands"), skill.indexOf("## Labelling"));
+    expect(long).toMatch(
+      /another hook or a permission rule[\s\S]*never[\s\S]*`bb undershell run`/i,
+    );
+  });
+
+  it("AGENT-11: the CLI lists run, up, setup and hook, each with its own help", async () => {
+    const server = await startServer(servicesWorld(), servicesMachine());
+    const help = await server.runCli(["--help"]);
+    for (const command of ["run", "up", "setup", "hook"]) {
+      expect(help.stdout).toMatch(new RegExp(`^\\s+bb undershell ${command}\\s`, "m"));
+      const own = await server.runCli([command, "--help"]);
+      expect(own.exitCode).toBe(0);
+      expect(own.stdout).toContain(`undershell ${command}`);
+    }
+  });
+});
+
 describe("agent surface: services", () => {
   it("AGENT-9: the skill says to run services before starting a server, and reuse a listed one", async () => {
     const skill = await readFile("skills/undershell/SKILL.md", "utf8");

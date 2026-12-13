@@ -1,6 +1,7 @@
 // What the server asks each host's host entry (ADR 202612111332): scan that
 // host's listening processes for its environments, and read, connect to,
-// or signal one it listed. Every check that decides what is read or signalled
+// or signal one it listed; and, for `run`, replay the user's other hooks
+// there (LIVE-15, ADR 202612121011). Every check that decides what is read or signalled
 // runs on the host (SVC-8, SVC-13, SVC-22, SVC-33).
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
@@ -42,6 +43,13 @@ export const hostContract = defineRpcContract({
   log: { input: hostIdentitySchema, output: logSchema },
   /** SVC-28. */
   connect: { input: hostIdentitySchema, output: connectSchema },
+  /** LIVE-15: whether one of the user's other Bash hooks on this host denies the command, and why. */
+  guards: {
+    input: z
+      .object({ command: z.string().max(1_000_000), cwd: z.string().max(4096).nullable() })
+      .strict(),
+    output: z.object({ denial: z.string().nullable() }).strict(),
+  },
 });
 
 export type HostContract = typeof hostContract;

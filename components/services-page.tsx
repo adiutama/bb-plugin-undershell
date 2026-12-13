@@ -21,6 +21,7 @@ import { toast } from "sonner";
 import { CopyButton, copy } from "@/components/copy";
 import { ConfirmDialog } from "@/components/dialogs";
 import { EmptyPane } from "@/components/empty-pane";
+import { LiveOutput } from "@/components/live-output";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -471,6 +472,7 @@ export function ServicesView({ store, visible }: { store: ServicesStore; visible
             row={shownRow}
             openPort={openPort}
             ended={ended}
+            visible={visible}
             log={log}
             connect={connect}
             now={now}
@@ -1001,6 +1003,7 @@ function LogDrawer({
   row,
   openPort,
   ended,
+  visible,
   log,
   connect,
   now,
@@ -1012,6 +1015,7 @@ function LogDrawer({
   row: ServiceRow;
   openPort: OpenPort;
   ended: boolean;
+  visible: boolean;
   log: LogState;
   connect: ConnectState | null;
   now: number;
@@ -1035,6 +1039,7 @@ function LogDrawer({
     atEnd.current = true;
   }, [key]);
   const path = log.kind === "log" ? log.path : service.logPath;
+  const terminalId = liveTerminalOf(service, ended, log);
   return (
     <section
       aria-label="Log"
@@ -1096,6 +1101,7 @@ function LogDrawer({
           ) : null}
         </span>
         <span className="ml-auto flex shrink-0 items-center gap-3.5">
+          {terminalId ? <OpenTerminalButton terminalId={terminalId} /> : null}
           {ended ? null : (
             <>
               <OpenButton service={service} link={row.link} openPort={openPort} />
@@ -1159,7 +1165,9 @@ function LogDrawer({
           Could not read the log: {log.error}
         </p>
       ) : null}
-      {log.kind === "none" ? (
+      {terminalId ? (
+        <LiveOutput key={terminalId} terminalId={terminalId} active={visible} />
+      ) : log.kind === "none" ? (
         <p className={cn("px-5 py-3 text-[12.5px]", SUBTLE)}>{noLog(service)}</p>
       ) : log.kind === "loading" ? (
         <p className={cn("px-5 py-3 text-[12.5px]", SUBTLE)}>{ended ? "" : "Reading the log…"}</p>
@@ -1177,6 +1185,36 @@ function LogDrawer({
         </pre>
       )}
     </section>
+  );
+}
+
+/**
+ * LIVE-9, SVC-35: the bb terminal a running process's output goes to, when
+ * it has no log file and bb knows the terminal; null otherwise.
+ */
+function liveTerminalOf(service: Service, ended: boolean, log: LogState): string | null {
+  const sessionId = service.terminal?.sessionId ?? null;
+  if (ended || log.kind !== "none" || service.terminalTitle === null) return null;
+  return sessionId;
+}
+
+/** LIVE-9: shows the server's terminal in this page's terminal panel. */
+function OpenTerminalButton({ terminalId }: { terminalId: string }) {
+  const navigate = useBbNavigate();
+  return (
+    <Button
+      variant="outline"
+      size="sm"
+      className={DRAWER_BUTTON_CLASS}
+      onClick={() => {
+        void navigate.experimental_openTerminal({ terminalId }).then((opened) => {
+          if (!opened) toast.error("bb could not open that terminal here.");
+        });
+      }}
+    >
+      <Icon name="SquareTerminal" aria-hidden="true" />
+      Open terminal
+    </Button>
   );
 }
 

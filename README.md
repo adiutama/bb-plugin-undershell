@@ -5,8 +5,9 @@ It started as Terminal Hub ([docs/PIVOT.md](docs/PIVOT.md); last version tagged 
 A [BB](https://getbb.app) plugin that lists the servers running in your
 checkouts and worktrees, whether agents started them detached or they run in a
 terminal, and lets you stop them; and that keeps a read-only log of the shell
-commands agents ran, in every thread of every project. Live terminals stay in
-bb's own thread sidebar.
+commands agents ran, in every thread of every project. Agents' long commands
+and servers can run in the thread's bb terminal, so you can watch their output
+live, in the thread or from Undershell.
 
 Requires bb 0.46 or later.
 
@@ -43,7 +44,10 @@ and MCP calls are not listed.
   the thread at the request that started the command's turn; point at it for
   `project › environment`), the project, and the exit code, red when not 0. A
   command still going shows **running**; one whose turn ended without a result
-  shows **no result recorded**; one you denied shows **denied**.
+  shows **no result recorded**; one you denied shows **denied**. A command an
+  agent ran through `bb undershell run` is listed as the command itself, and
+  while it runs its Exit cell shows **live** and its running time; the denied
+  attempt the hook redirected is not listed.
 - **Where** narrows to a project or one of its environments; **Failed** (exit
   code not 0) and **Running** narrow further. A row's **⋯** menu copies the
   command or its folder and offers **Show only this thread**, which shows a
@@ -150,18 +154,117 @@ what is listed, which log is shown, and what Stop signals never depend on it.
 Processes macOS hides the environment of (Apple-signed programs such as
 `/usr/bin/python3`) and Docker containers stay unlabelled.
 
+### Live output
+
+Agents' long commands (test suites, builds) and servers can run in the
+thread's own bb terminal, so their output is live in the thread's terminal
+panel and in Undershell, instead of showing only once they end:
+
+- A running command's drawer in **Commands** streams its terminal's output,
+  kept at the end unless you scroll up, with **Open thread**. Stop it in the
+  terminal; nothing in the view stops or re-runs it.
+- A server in a bb terminal streams that terminal's output in its **Services**
+  drawer, with **Open terminal**. Detached servers keep their log-file tail.
+
+To route long commands automatically, install the hook once:
+
+```sh
+bb undershell setup            # adds a PreToolUse Bash hook to ~/.claude/settings.json and ~/.codex/hooks.json
+bb undershell setup --dry-run  # shows the change without writing it
+bb undershell setup --remove   # takes it out
+```
+
+In Codex, open `/hooks`, review the newly added hook, and trust it before
+it can run. [Codex hook documentation](https://learn.chatgpt.com/docs/hooks#review-and-trust-hooks)
+
+In a bb thread running in **Full Access**, the hook denies each Bash command
+that is not quick with the exact `bb undershell run -- …` to run instead, and
+the agent runs that. Quick commands only read or print: `ls`, `cat`, `head`,
+`tail`, `wc`, `grep`, `rg`, `find`, `sed -n` that only prints (addresses and
+`p`, as in `sed -n '10,20p' f`; not `-i`, `-f`, or a script with `w`, `e`,
+`r` or `s`), `pwd`, `echo`, `printf`, `which`, `bb`, and `git status`,
+`diff`, `log`, `show`, `rev-parse` and `branch` in its listing forms
+(`git branch -a`, `git branch --list feat`; not `git branch new` or
+`git branch -d old`), also as `git -C <folder> …`. `tail`, `rg`, `find`,
+`printf`, `sed` and `git diff`, `log` and `show` are quick only with the
+read-only options the check lists (such as `tail -n 50`, `rg -i -g '*.ts'`,
+`find . -name x -type f`, `git log --oneline -5`), so any other option sends
+the command to a terminal: never `tail -f`, `rg --pre` or `--hostname-bin`,
+`find -exec` or `-delete`, `printf -v` or a `%n` format,
+`git diff --no-index`, or git's `--ext-diff`, `--textconv` or `--output`.
+A bare `git diff`, `show` or `log -p` stays quick
+even when your git config sets a diff or text-conversion helper, since that
+helper is your own configuration. A command longer than 4,000 characters is
+never quick, except the single-quoted `bb undershell run -- '…'` the hook
+suggests for it. Quick commands may be piped or chained
+together, and any part may write its output to a file with `>` or `>>`
+(`printf 'done\n' >> notes.txt`). The quick list also includes `cd`, so the
+folder it moves to is the one the agent's next command starts in; `export` and
+`source` are not on it, since neither lasts past the command. An `echo` of the
+last exit code (`ls; echo "exit=$?"`) is quick, and so is a
+`bb undershell run -- '…'` followed only by quick parts. For a command that
+may hold a `bb undershell run`, the hook never suggests wrapping it in
+another: it asks the agent to run each call on its own.
+
+The check reads the words the shell builds, so a redirection is never taken
+for a folder or a subcommand, and it reads only the redirections bash and zsh
+read the same way: `<`, `>` and `>>` after an optional one-digit file
+descriptor (`2>/dev/null`), `>&` with one digit or `-` (`2>&1`), and `&>`.
+A command with any other redirection (`>|`, `>!`, `<<`, `<<<`, `&>>`, …), any
+other `$`, a backtick, a backslash or parentheses outside single quotes is
+never quick, since the check can't see what it would run, and nor is a
+`tail`, `sed`, `printf` or `git` call with a brace, glob or leading `~` in an
+argument, since bash expands those after the check. It never rewrites a
+command, so it does not race other hooks such as `rtk`.
+
+- **Commands run without interactive pagers or editors by default.** `run`
+  sets `PAGER` and `GIT_PAGER` to `cat`, and `EDITOR`, `VISUAL` and `GIT_EDITOR` to `true`.
+- **Sandboxed threads keep their sandbox.** A bb terminal runs outside the
+  agent's sandbox, so in Accept Edits and Approve for me (or when bb can't say
+  the thread's mode) the hook lets every command run where the agent runs it,
+  and you see it when it ends; `run` and `up` start nothing and exit 2, and
+  the agent runs the command directly or starts the server detached. Run the
+  thread in Full Access for live output.
+- **Your other guards still apply.** Before it starts a command, `run` gives
+  it to your other user-level `PreToolUse` Bash hooks (`~/.claude/settings.json`
+  and `~/.codex/hooks.json`, on the machine the thread's environment is on) as
+  the agent's Bash call, and refuses it with that hook's reason when one
+  denies it. A hook that fails or takes over 5 s does not block, and neither
+  does a machine that doesn't answer. A project's own hook files are not
+  re-checked, and neither are your Claude Code `permissions` rules; the hook's
+  message and the skill tell agents not to route a command one of them
+  blocked.
+- `run` works only from a bb thread: called without one, it starts nothing
+  and exits 2.
+- Outside bb the hook does nothing, and if anything fails, or it takes over
+  10 s, it lets the command run. Each redirected command costs the agent one
+  extra tool call, and each Bash call about 0.15 s for the hook.
+- `setup` keeps a symlinked settings file a symlink and changes the file it
+  points to.
+
 ### For agents
 
 The plugin ships a skill that tells agents to check which servers already run
-before starting one, to reuse a listed one instead of starting a duplicate,
-and to label the detached servers they start with an agent service record.
-Agents and you can list an environment's servers from the command line:
+before starting one, to reuse a listed one instead of starting a duplicate, to
+start servers with `up` and run long commands with `run` in a Full Access
+thread (in any other thread, to run commands directly and start servers
+detached), and to label the detached servers they start with an agent service
+record. Agents and you can
+use the command line:
 
 ```sh
 bb undershell services                      # the calling thread's environment
 bb undershell services --environment env_…  # any environment, on any machine
 bb undershell services --json               # pid, ports, command, startedAt, threadId, logPath, name, set
+bb undershell run -- npm test               # run in this thread's terminal, wait, print the output, exit with its code
+bb undershell up --name web -- npm run dev  # start a server in this thread's terminal, or reuse the one named web
 ```
+
+`run` gives the agent the output made compact by `rtk` when it is installed
+and has a filter for the runner (vitest, tsc, pytest, cargo test, …), else the
+last 64 KB; the terminal keeps it all. If the agent's wait is cut off, the
+command keeps running in its terminal. A server started with `up` stops when
+its terminal closes.
 
 ## Contributing
 

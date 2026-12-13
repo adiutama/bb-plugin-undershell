@@ -6,13 +6,10 @@
 // open to the host a process runs on. Every check that decides what is read
 // or signalled runs on that host. The page and `bb undershell services` both
 // read it.
-import type {
-  ExperimentalHostClient,
-  PluginHosts,
-  StandardSchemaV1InferInput,
-} from "@get-bb/plugin-sdk";
+import type { PluginHosts, StandardSchemaV1InferInput } from "@get-bb/plugin-sdk";
 import { type EnvironmentRecord, environmentInfos } from "./environments";
 import { message } from "./errors";
+import { callHost, type HostClient } from "./host-call";
 import type { HostContract, HostEnvironment, HostScan } from "./host-contract";
 import type {
   Connect,
@@ -65,8 +62,7 @@ export interface ServicesSdk {
   hosts: { list(): Promise<{ id: string; name: string }[]> };
 }
 
-/** The host entry on each host, as the server reaches it. */
-export type HostClient = Pick<ExperimentalHostClient<HostContract>, "call">;
+export type { HostClient } from "./host-call";
 
 /** SVC-6: bb's shared-port tunnels to other hosts. */
 export type Tunnels = Pick<PluginHosts, "ensureSharedPortTunnel" | "declareSharedPorts">;
@@ -441,29 +437,13 @@ export class Services {
   }
 
   /** A call to the host entry on `hostId` that gives up after `timeoutMs`. */
-  private async call<Method extends keyof HostContract & string>(
+  private call<Method extends keyof HostContract & string>(
     hostId: string,
     method: Method,
     input: StandardSchemaV1InferInput<HostContract[Method]["input"]>,
     timeoutMs = this.callTimeoutMs,
   ) {
-    const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const late = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => {
-        const error = new Error(`the host didn't answer within ${Math.round(timeoutMs / 1000)} s`);
-        controller.abort(error);
-        reject(error);
-      }, timeoutMs);
-    });
-    try {
-      return await Promise.race([
-        this.client.call(method, input, { hostId, signal: controller.signal, timeoutMs }),
-        late,
-      ]);
-    } finally {
-      clearTimeout(timer);
-    }
+    return callHost(this.client, hostId, method, input, timeoutMs);
   }
 
   /**

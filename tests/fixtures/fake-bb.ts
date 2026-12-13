@@ -16,6 +16,8 @@ export interface FakeThread {
   updatedAt?: number;
   visibility?: "visible" | "hidden";
   deletedAt?: number | null;
+  /** bb's `executionOptions.permissionMode`; unknown (no options) unless set (LIVE-14). */
+  permissionMode?: "full" | "auto" | "accept-edits";
 }
 
 /** A thread event as `threads.events.list` returns it. */
@@ -38,6 +40,17 @@ export interface FakeEnvironment {
   status: string;
 }
 
+export interface FakeTerminal {
+  id: string;
+  title: string;
+  environmentId?: string | null;
+  /** The thread it belongs to, for a thread terminal (LIVE-12). */
+  threadId?: string | null;
+  status?: "starting" | "running" | "exited" | "disconnected";
+  exitCode?: number | null;
+  createdAt?: number;
+}
+
 export interface World {
   projects: { id: string; name: string }[];
   environments: FakeEnvironment[];
@@ -45,7 +58,9 @@ export interface World {
   /** `system.config().primaryHostId`: the host bb runs on; host_1 unless set. */
   localHostId?: string | null;
   /** bb's terminals, by `BB_TERMINAL_SESSION_ID`, with the environment each is in; none unless set. */
-  terminals?: { id: string; title: string; environmentId?: string | null }[];
+  terminals?: FakeTerminal[];
+  /** Each terminal's output so far, one chunk per string, by terminal id (LIVE-8, LIVE-9). */
+  terminalOutput?: Record<string, string[]>;
   /** `hosts.list()`, in bb's order; host_1 "desk-mac" and host_2 "lima-strata" unless set. */
   hosts?: { id: string; name: string }[];
   /** Each thread's events, by thread id. */
@@ -197,6 +212,23 @@ export function fakeSdk(w: World) {
         if (!found) throw Object.assign(new Error("Thread not found"), { status: 404 });
         return listedThread(w, found);
       }),
+      storageLocation: vi.fn(async ({ threadId }: { threadId: string }) => {
+        const found = w.threads.find((t) => t.id === threadId);
+        if (!found) throw Object.assign(new Error("Thread not found"), { status: 404 });
+        return { hostId: "host_1", storageRootPath: `/Users/me/.bb/thread-storage/${threadId}` };
+      }),
+      defaultExecutionOptions: vi.fn(async ({ threadId }: { threadId: string }) => {
+        const found = w.threads.find((t) => t.id === threadId);
+        if (!found) throw Object.assign(new Error("Thread not found"), { status: 404 });
+        if (!found.permissionMode) return null;
+        return {
+          model: "claude-opus-5-5",
+          permissionMode: found.permissionMode,
+          reasoningLevel: "high",
+          serviceTier: "default",
+          source: "client/turn/requested",
+        };
+      }),
     },
     terminals: {
       get: vi.fn(async ({ terminalId }: { terminalId: string }) => {
@@ -204,14 +236,51 @@ export function fakeSdk(w: World) {
         if (!found) throw Object.assign(new Error("Terminal not found"), { status: 404 });
         return { ...found };
       }),
-      list: vi.fn(async ({ scope }: { scope: { kind: "environment"; environmentId: string } }) => ({
-        sessions: (w.terminals ?? []).filter((t) => t.environmentId === scope.environmentId),
-      })),
+      list: vi.fn(
+        async ({
+          scope,
+        }: {
+          scope:
+            | { kind: "environment"; environmentId: string }
+            | { kind: "thread"; threadId: string };
+        }) => ({
+          sessions: (w.terminals ?? [])
+            .filter((t) =>
+              scope.kind === "thread"
+                ? t.threadId === scope.threadId
+                : t.environmentId === scope.environmentId,
+            )
+            .map((t) => ({ status: "running", createdAt: 0, ...t })),
+        }),
+      ),
+      output: vi.fn(
+        async ({ terminalId, sinceSeq = 0 }: { terminalId: string; sinceSeq?: number }) => {
+          const found = w.terminals?.find((t) => t.id === terminalId);
+          if (!found) throw Object.assign(new Error("Terminal not found"), { status: 404 });
+          const chunks = w.terminalOutput?.[terminalId] ?? [];
+          return {
+            chunks: chunks.slice(sinceSeq).map((text, i) => ({
+              dataBase64: Buffer.from(text, "utf8").toString("base64"),
+              seq: sinceSeq + i,
+            })),
+            nextSeq: chunks.length,
+            status: found.status ?? "running",
+            exitCode: found.exitCode ?? null,
+            closeReason: null,
+            truncated: false,
+          };
+        },
+      ),
     },
     environments: {
       list: vi.fn(async ({ projectId }: { projectId?: string } = {}) =>
         w.environments.filter((e) => projectId === undefined || e.projectId === projectId),
       ),
+      get: vi.fn(async ({ environmentId }: { environmentId: string }) => {
+        const found = w.environments.find((e) => e.id === environmentId);
+        if (!found) throw Object.assign(new Error("Environment not found"), { status: 404 });
+        return found;
+      }),
     },
     projects: { list: vi.fn(async () => w.projects) },
     hosts: {

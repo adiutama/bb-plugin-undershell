@@ -489,7 +489,7 @@ describe("services page", () => {
     expect(screen.queryByRole("region", { name: "Log" })).toBeNull();
   });
 
-  it("SVC-5: a process whose output goes to a terminal says so, with the bb terminal's title when bb knows it; other output that is not a file has no log file", async () => {
+  it("SVC-5, SVC-35: a process whose output goes to a terminal bb knows shows that terminal (LIVE-9); another terminal says its output goes there; other output that is not a file has no log file", async () => {
     const m = servicesMachine();
     m.processes.push({
       pid: 62000,
@@ -502,9 +502,7 @@ describe("services page", () => {
     await mountServices(localWorld({ terminals: [{ id: "term_1", title: "hub vite :5174" }] }), m);
     await screen.findByRole("table", { name: "Services" });
     fireEvent.click(row(51000));
-    expect(
-      await within(drawer()).findByText("Output goes to its terminal “hub vite :5174”."),
-    ).toBeVisible();
+    expect(await within(drawer()).findByRole("log", { name: "Live output" })).toBeVisible();
     expect(drawer().querySelector("[data-log]")).toBeNull();
     // A terminal bb doesn't know, or none: the plain line.
     fireEvent.click(row(51002));
@@ -1028,5 +1026,31 @@ describe("services page: agent service records", () => {
     }
     expect(document.querySelector("img")).toBeNull();
     expect((window as { hacked?: number }).hacked).toBeUndefined();
+  });
+});
+
+describe("services page: live output", () => {
+  it("LIVE-9, SVC-35: a server in a bb terminal streams that terminal's output in the drawer, with Open terminal", async () => {
+    const w = localWorld({
+      terminals: [{ id: "term_1", title: "hub vite :5174" }],
+      terminalOutput: { term_1: ["\x1b[32mVITE\x1b[0m ready in 412 ms\r\n"] },
+    });
+    const { slot } = await mountServices(w);
+    await screen.findByRole("table", { name: "Services" });
+    fireEvent.click(row(51000));
+    const output = await within(drawer()).findByRole("log", { name: "Live output" });
+    await waitFor(() => expect(output).toHaveTextContent("VITE ready in 412 ms"));
+    w.terminalOutput?.term_1?.push("[vite] hmr update /src/App.tsx\r\n");
+    await waitFor(() => expect(output).toHaveTextContent("hmr update /src/App.tsx"));
+    fireEvent.click(within(drawer()).getByRole("button", { name: "Open terminal" }));
+    expect(slot.inspection.navigateCalls).toContainEqual({
+      method: "experimental_openTerminal",
+      options: { terminalId: "term_1" },
+    });
+    // A detached server keeps its log file's tail.
+    fireEvent.click(row(33438));
+    await waitFor(() => expect(drawer().querySelector("[data-log]")).not.toBeNull());
+    expect(within(drawer()).queryByRole("log", { name: "Live output" })).toBeNull();
+    expect(within(drawer()).queryByRole("button", { name: "Open terminal" })).toBeNull();
   });
 });

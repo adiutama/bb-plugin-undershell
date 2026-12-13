@@ -50,6 +50,7 @@ const commandItemOf = (status: string) => ({
   exitCode: null,
   durationMs: null,
   truncated: false,
+  denyReason: false,
 });
 
 const record = (overrides: Partial<CommandRecord>): CommandRecord => ({
@@ -67,6 +68,7 @@ const record = (overrides: Partial<CommandRecord>): CommandRecord => ({
   messageSeq: 9,
   turnId: "t1",
   truncated: false,
+  denyReason: false,
   ...overrides,
 });
 

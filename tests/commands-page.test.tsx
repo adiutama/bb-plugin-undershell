@@ -1178,3 +1178,95 @@ describe("commands page: sync regressions", () => {
     gate.resolve([]);
   });
 });
+
+describe("commands page: live output", () => {
+  /** A command run through `run`, started 42 s ago, still running. */
+  const liveRow = commandRow({
+    itemId: "live",
+    createdAt: NOW - 42_000,
+    command: "npm test",
+    outcome: { kind: "running" },
+    durationMs: null,
+    routed: true,
+  });
+  const liveFake = () =>
+    new FakeCommands([commandThread({ id: "thr_1", turnActive: true })], [liveRow]);
+  /** Its terminal, and an older one with the same title. */
+  const liveWorld = () =>
+    world({
+      terminals: [
+        { id: "term_old", title: "npm test", threadId: "thr_1", createdAt: NOW - 3_600_000 },
+        { id: "term_live", title: "npm test", threadId: "thr_1", createdAt: NOW - 41_000 },
+        { id: "term_other", title: "npm test", threadId: "thr_2", createdAt: NOW - 42_000 },
+      ],
+      terminalOutput: { term_live: ["\x1b[32m✓\x1b[0m a.test.ts\r\n"], term_old: ["old run\r\n"] },
+    });
+  const exitCell = () => row("live").querySelector("td:nth-last-child(2)") as HTMLElement;
+
+  it("LIVE-12, LIVE-8, CMD-24: a running routed row is linked to its thread's terminal and shows live with its running time", async () => {
+    const fake = liveFake();
+    await mountPage(liveWorld(), fake.rpc);
+    await advance(5);
+    expect(exitCell()).toHaveTextContent("live 0:42");
+    expect(exitCell()).toHaveAccessibleName("Live, running for 0:42");
+    await advance(3000);
+    expect(exitCell()).toHaveTextContent("live 0:45");
+  });
+
+  it("LIVE-12: with no open terminal titled with the command, the row shows running", async () => {
+    const fake = liveFake();
+    const w = liveWorld();
+    w.terminals = (w.terminals ?? []).map((t) => ({ ...t, status: "exited" as const }));
+    await mountPage(w, fake.rpc);
+    await advance(5);
+    expect(exitCell()).toHaveTextContent("running");
+    expect(exitCell()).not.toHaveTextContent("live");
+  });
+
+  it("LIVE-8, CMD-24: the drawer streams the terminal's output, kept at the end unless scrolled up, with Open thread", async () => {
+    const fake = liveFake();
+    const w = liveWorld();
+    const { slot } = await mountPage(w, fake.rpc);
+    await advance(5);
+    fireEvent.click(row("live"));
+    await advance(5);
+    const output = within(drawer()).getByRole("log", { name: "Live output" });
+    expect(output).toHaveTextContent("✓ a.test.ts");
+    expect(output).not.toHaveTextContent("old run");
+    expect(within(drawer()).getByText(/running · 0:42/)).toBeInTheDocument();
+    // Scrolled to the end as output arrives…
+    Object.defineProperty(output, "scrollHeight", { configurable: true, value: 900 });
+    Object.defineProperty(output, "clientHeight", { configurable: true, value: 100 });
+    w.terminalOutput?.term_live?.push("✗ b.test.ts\r\n");
+    await advance(1000);
+    expect(output).toHaveTextContent("✗ b.test.ts");
+    expect(output.scrollTop).toBe(900);
+    // …unless the user scrolled up.
+    output.scrollTop = 200;
+    fireEvent.scroll(output);
+    Object.defineProperty(output, "scrollHeight", { configurable: true, value: 1200 });
+    w.terminalOutput?.term_live?.push("✓ c.test.ts\r\n");
+    await advance(1000);
+    expect(output).toHaveTextContent("✓ c.test.ts");
+    expect(output.scrollTop).toBe(200);
+    fireEvent.click(within(drawer()).getByRole("button", { name: "Open thread" }));
+    expect(slot.inspection.navigateCalls).toContainEqual(
+      expect.objectContaining({ method: "toThread", threadId: "thr_1" }),
+    );
+  });
+
+  it("LIVE-8: once it ends, the row and drawer are as for any completed command", async () => {
+    const fake = liveFake();
+    fake.outputs.set("thr_1/live", { outcome: "output", text: "done\n", truncation: null });
+    await mountPage(liveWorld(), fake.rpc);
+    await advance(5);
+    fireEvent.click(row("live"));
+    await advance(5);
+    fake.row({ ...liveRow, outcome: { kind: "exit", code: 0 }, durationMs: 5000 });
+    await advance(COMMANDS_SYNC_MS + 5);
+    expect(exitCell()).toHaveTextContent("0");
+    expect(within(drawer()).queryByRole("log", { name: "Live output" })).toBeNull();
+    expect(within(drawer()).getByText("exit 0")).toBeInTheDocument();
+    expect(within(drawer()).getByRole("button", { name: "Open in thread" })).toBeInTheDocument();
+  });
+});

@@ -2,7 +2,7 @@
 
 - Status: implemented
 - Prefix: SVC
-- Decisions: 202612110819, 202612111134, 202612111332, 202612111601, 202612111620
+- Decisions: 202612110819, 202612111134, 202612111332, 202612111601, 202612111620, 202612120650
 
 A view of the plugin's page listing the servers running in bb environments' folders, whether
 started detached or in a terminal, so the user can see them, open them, read their logs, and
@@ -78,3 +78,4 @@ The plugin's page shows Services as one flat table, newest first, and its title 
 - **SVC-30** Nothing read from a record changes which processes are listed, which log is shown, or what Stop signals. (ADR 202612111134)
 - **SVC-33** Of a process's environment, only `BB_*` and `AGENT_SERVICE_*` variables leave its host. Log tails and agent service records are read on the process's host with the checks of SVC-5 and SVC-27. (ADR 202612111332)
 - **SVC-34** Rows are reachable with the keyboard: Tab reaches the table, ↑ and ↓ move focus between rows, Enter or Space opens the drawer for the focused row, and while the drawer is open it follows the focused row. Esc closes the drawer and returns focus to its row, and `/` focuses find unless a text field has focus. (ADR 202612111134)
+- **SVC-35** The drawer of a running process with no log file whose `BB_TERMINAL_SESSION_ID` names a terminal bb knows shows that terminal's output as it arrives, with an Open terminal button, as LIVE-9 says, in place of SVC-5's "Output goes to its terminal “<title>”". A terminal bb does not know keeps SVC-5's "Output goes to its terminal.". (ADR 202612120650)

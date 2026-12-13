@@ -12,7 +12,7 @@ import { createHostEntry } from "../lib/host-entry";
 import { nodeProcessHost } from "../lib/process-host";
 import type { ProcessHost } from "../lib/processes";
 import { BB, fakeHost, type Machine, machine, START, STARTED_AT } from "./fixtures/fake-host";
-import { remoteMachine } from "./fixtures/services-world";
+import { NO_GUARDS, remoteMachine } from "./fixtures/services-world";
 
 const ENVIRONMENTS = [{ id: "env_remote", path: "/home/me/repo", terminals: [] }];
 
@@ -29,7 +29,7 @@ function stdoutOf(path: string) {
 
 function hostEntry(m: Machine, host: (fake: ProcessHost) => ProcessHost = (fake) => fake) {
   const fake = fakeHost(m);
-  const harness = experimental_createHostEntryHarness(createHostEntry(host(fake.host)));
+  const harness = experimental_createHostEntryHarness(createHostEntry(host(fake.host), NO_GUARDS));
   harnesses.push(harness);
   return { ...fake, harness };
 }
