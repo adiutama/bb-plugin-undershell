@@ -1,6 +1,7 @@
 // What the Commands and Services views show of a command or server running in
 // a bb terminal (LIVE-8, LIVE-9, LIVE-12). Pure: rows and terminals in, plain
 // values out; hooks/useLiveTerminals.ts and hooks/useTerminalOutput.ts read bb.
+import { runThenQuick } from "./commands-item";
 import { terminalTitleFor } from "./live-commands";
 
 /** How often the views ask bb for a thread's terminals, in ms. */
@@ -24,6 +25,9 @@ const OPEN_STATUSES: ReadonlySet<string> = new Set(["starting", "running"]);
 
 /** LIVE-12: how long before its command a terminal may have started and still link, in ms. */
 export const LINK_LEAD_MS = 2_000;
+
+/** LIVE-12: how long after its command a terminal may have started and still link, in ms. */
+export const LINK_LAG_MS = 60_000;
 
 /** LIVE-12: how recent a completed routed row must be to link, in ms. */
 export const LINK_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -56,16 +60,20 @@ function closest<T>(items: readonly T[], distance: (item: T) => number): T | nul
   );
 }
 
+/** LIVE-7, LIVE-12: the command `run` titled the row's terminal with: a run followed by quick parts links by the run's. */
+const titledCommand = (row: Linkable): string => runThenQuick(row.command) ?? row.command;
+
 /**
  * LIVE-12: whether `terminal` could be `row`'s: a row Undershell started, same
- * title, open, started no earlier than 2 s before it.
+ * title, open, started no earlier than 2 s before it and no later than 60 s after.
  */
 function fits(row: Linkable, terminal: LiveTerminal): boolean {
   return (
     !row.notStarted &&
-    terminal.title === terminalTitleFor(row.command) &&
+    terminal.title === terminalTitleFor(titledCommand(row)) &&
     OPEN_STATUSES.has(terminal.status) &&
-    terminal.createdAt >= row.createdAt - LINK_LEAD_MS
+    terminal.createdAt >= row.createdAt - LINK_LEAD_MS &&
+    terminal.createdAt <= row.createdAt + LINK_LAG_MS
   );
 }
 
