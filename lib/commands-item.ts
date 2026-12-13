@@ -2,10 +2,16 @@
 // commands (CMD-2), how a command reads (CMD-5), how it ended (CMD-7), where it
 // ran (CMD-9), how long it took (CMD-13) and which message ran it (CMD-6).
 // Pure: events in, plain values out. lib/commands.ts reads and stores them.
-import { commandToRun, isDenyReason, routedCommand, SANDBOXED } from "./live-commands";
+import {
+  commandToRun,
+  isDenyReason,
+  isQuick,
+  routedCommand,
+  SANDBOXED,
+  suggestedRun,
+} from "./live-commands";
 import { HOOK_BLOCKED } from "./live-guards";
 import { NO_THREAD } from "./live-run";
-import { runThenQuick } from "./run-shape";
 import { unwrapShell } from "./shell-words";
 
 /**
@@ -486,11 +492,27 @@ export function refusalOf(output: string): NotStarted | null {
 export const notStartedOf = (stored: string | null): NotStarted | null =>
   REFUSALS.find(({ reason }) => reason === stored)?.reason ?? null;
 
-/** LIVE-7: the command ran through `bb undershell run`: bare, or followed only by quick parts. */
-export function isRouted(command: string): boolean {
-  const script = unwrapShell(command);
-  return routedCommand(script) !== null || runThenQuick(script) !== null;
+/**
+ * LIVE-7: the suggested run followed only by quick parts, the shape the hook
+ * lets through (LIVE-3), read as the hook reads it: the run's command; null
+ * for any other command.
+ */
+function runThenQuick(command: string): string | null {
+  const run = suggestedRun(command);
+  return run !== null && isQuick(command) ? run.command : null;
 }
+
+/**
+ * LIVE-7, LIVE-12: what the command ran through `bb undershell run`, which
+ * titles its terminal (LIVE-1): the bare call's argument, out of Codex's
+ * wrapper, or the run of a run followed only by quick parts; null when it ran
+ * nothing through it.
+ */
+export const runCommandOf = (command: string): string | null =>
+  routedCommand(unwrapShell(command)) ?? runThenQuick(command);
+
+/** LIVE-7: the command ran through `bb undershell run`: bare, or followed only by quick parts. */
+export const isRouted = (command: string): boolean => runCommandOf(command) !== null;
 
 /** LIVE-13: bb recorded the command as denied, as it does for Codex. */
 export const isRecordedDenial = (record: CommandRecord): boolean =>
@@ -525,8 +547,7 @@ export function isRedirectedAttempt(
   next: string | null,
   recorded: boolean,
 ): boolean {
-  if (next === null) return false;
-  const routed = routedCommand(unwrapShell(next));
+  const routed = next === null ? null : routedCommand(unwrapShell(next));
   return routed !== null && runsOf(denied, recorded).includes(routed);
 }
 

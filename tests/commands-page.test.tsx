@@ -545,7 +545,7 @@ describe("commands page", () => {
           itemId: "ns",
           createdAt: NOW - MIN,
           outcome: { kind: "exit", code: 2 },
-          routed: true,
+          runs: "npm test",
           notStarted: "sandboxed",
         }),
         commandRow({ itemId: "bad", createdAt: NOW - 2 * MIN, outcome: { kind: "exit", code: 2 } }),
@@ -1424,7 +1424,7 @@ describe("commands page: live output", () => {
     command: "npm test",
     outcome: { kind: "running" },
     durationMs: null,
-    routed: true,
+    runs: "npm test",
   });
   const liveFake = () =>
     new FakeCommands([commandThread({ id: "thr_1", turnActive: true })], [liveRow]);

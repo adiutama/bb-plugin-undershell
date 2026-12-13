@@ -33,6 +33,7 @@ import {
   notStartedOf,
   type PendingRequest,
   type RawEvent,
+  runCommandOf,
   type SlimEvent,
   slimEvent,
   type Truncation,
@@ -498,6 +499,7 @@ export class Commands {
       turnId: this.states.get(row.thread_id)?.turns.turnId ?? null,
     };
     const outcome = commandOutcome(record, turn);
+    const runs = runCommandOf(row.command);
     return {
       threadId: row.thread_id,
       itemId: row.item_id,
@@ -509,8 +511,8 @@ export class Commands {
       durationMs: commandDuration(record),
       messageSeq: row.message_seq,
       truncated: record.truncated,
-      routed: isRouted(row.command),
-      notStarted: isRouted(row.command) ? record.notStarted : null,
+      runs,
+      notStarted: runs !== null ? record.notStarted : null,
       redirected:
         isHookDenial(record) &&
         isRedirectedAttempt(

@@ -2,7 +2,6 @@
 // a bb terminal (LIVE-8, LIVE-9, LIVE-12). Pure: rows and terminals in, plain
 // values out; hooks/useLiveTerminals.ts and hooks/useTerminalOutput.ts read bb.
 import { terminalTitleFor } from "./live-commands";
-import { runThenQuick } from "./run-shape";
 
 /** How often the views ask bb for a thread's terminals, in ms. */
 export const LIVE_TERMINALS_MS = 2_000;
@@ -34,7 +33,8 @@ export const LINK_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 /** A command, as much as linking reads of it. */
 interface Linkable {
-  command: string;
+  /** What it ran through `bb undershell run` (LIVE-7); null when nothing. */
+  runs: string | null;
   createdAt: number;
   /** Set when Undershell refused to start it (CMD-28); such a row never links. */
   notStarted?: string | null;
@@ -45,10 +45,10 @@ interface Linkable {
  * started within the last 24 hours (bb records a backgrounded `run` as ended).
  */
 export function isLinkable(
-  row: { routed: boolean; createdAt: number; outcome: { kind: string } },
+  row: { runs: string | null; createdAt: number; outcome: { kind: string } },
   now: number,
 ): boolean {
-  if (!row.routed) return false;
+  if (row.runs === null) return false;
   return row.outcome.kind === "running" || now - row.createdAt < LINK_WINDOW_MS;
 }
 
@@ -60,9 +60,6 @@ function closest<T>(items: readonly T[], distance: (item: T) => number): T | nul
   );
 }
 
-/** LIVE-7, LIVE-12: the command `run` titled the row's terminal with: a run followed by quick parts links by the run's. */
-const titledCommand = (row: Linkable): string => runThenQuick(row.command) ?? row.command;
-
 /**
  * LIVE-12: whether `terminal` could be `row`'s: a row Undershell started, same
  * title, open, started no earlier than 2 s before it and no later than 60 s after.
@@ -70,7 +67,8 @@ const titledCommand = (row: Linkable): string => runThenQuick(row.command) ?? ro
 function fits(row: Linkable, terminal: LiveTerminal): boolean {
   return (
     !row.notStarted &&
-    terminal.title === terminalTitleFor(titledCommand(row)) &&
+    row.runs !== null &&
+    terminal.title === terminalTitleFor(row.runs) &&
     OPEN_STATUSES.has(terminal.status) &&
     terminal.createdAt >= row.createdAt - LINK_LEAD_MS &&
     terminal.createdAt <= row.createdAt + LINK_LAG_MS

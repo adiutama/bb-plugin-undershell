@@ -42,7 +42,7 @@ export function commandRow(
     durationMs: 4200,
     messageSeq: 9,
     truncated: false,
-    routed: false,
+    runs: null,
     redirected: false,
     notStarted: null,
     ...overrides,

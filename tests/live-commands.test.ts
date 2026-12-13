@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { CommandRow } from "../lib/commands-contract";
-import { isRedirectedAttempt, unwrapCommand } from "../lib/commands-item";
+import { isRedirectedAttempt, runCommandOf, unwrapCommand } from "../lib/commands-item";
 import { narrowRows } from "../lib/commands-view";
 import {
   hookDecision,
@@ -8,6 +8,7 @@ import {
   routedCommand,
   runCommandFor,
   SANDBOXED,
+  suggestedRun,
   terminalTitleFor,
 } from "../lib/live-commands";
 import { HOOK_BLOCKED } from "../lib/live-guards";
@@ -101,22 +102,116 @@ describe("live output: Commands", () => {
         ...ran(6, T, { id: "ls", command: "ls", exitCode: 0 }),
         ...ran(8, T, { id: "piped", command: PIPED_RUN, exitCode: 0 }),
         ...ran(10, T, { id: "then", command: "bb undershell run -- 'npm test' && rm -rf x" }),
+        ...ran(12, T, { id: "spaced", command: "  bb undershell run -- 'npm test' | tail -1" }),
+        ...ran(14, T, { id: "more", command: "bb undershell run -- 'npm test' --watch | tail -1" }),
       ],
     };
     const { page } = await startCommands(w);
     const view = page();
     await view.settle();
-    expect(view.row("run")).toMatchObject({ command: "npm test", routed: true });
-    expect(view.row("ls")).toMatchObject({ command: "ls", routed: false });
+    expect(view.row("run")).toMatchObject({ command: "npm test", runs: "npm test" });
+    expect(view.row("ls")).toMatchObject({ command: "ls", runs: null });
     // The run followed only by quick parts, as LIVE-3 lets it through: a run, shown as recorded.
-    expect(view.row("piped")).toMatchObject({ command: PIPED_RUN, routed: true });
+    expect(view.row("piped")).toMatchObject({
+      command: PIPED_RUN,
+      runs: "bash /tmp/us-demo/colours.sh",
+    });
     // Followed by anything else (which the hook denies): not a run.
-    expect(view.row("then")).toMatchObject({ routed: false });
+    expect(view.row("then")).toMatchObject({ runs: null });
+    expect(view.row("spaced")).toMatchObject({ runs: "npm test" });
+    // run got more than the quoted word: not the suggested run.
+    expect(view.row("more")).toMatchObject({ runs: null });
+  });
+
+  it("LIVE-3, LIVE-7, LIVE-12: the hook and Commands read a run followed by quick parts the same way, as the command run got", async () => {
+    const lets = async (command: string) => (await reasonFor(command)) === "";
+    // Recorded; the hook lets it run; the suggested run it reads; what Commands says it ran.
+    const cases: [string, boolean, ReturnType<typeof suggestedRun>, string | null][] = [
+      [
+        "bb undershell run -- 'npm test' | tail -1",
+        true,
+        { command: "npm test", quickRest: true },
+        "npm test",
+      ],
+      [
+        PIPED_RUN,
+        true,
+        { command: "bash /tmp/us-demo/colours.sh", quickRest: false },
+        "bash /tmp/us-demo/colours.sh",
+      ],
+      [
+        "bb undershell run -- 'npm test' > out.txt",
+        true,
+        { command: "npm test", quickRest: false },
+        "npm test",
+      ],
+      // Leading blanks, and Codex's wrapper, as the hook reads past them.
+      [
+        "   bb undershell run -- 'npm test' | tail -1",
+        true,
+        { command: "npm test", quickRest: true },
+        "npm test",
+      ],
+      [
+        `/bin/zsh -lc "bb undershell run -- 'npm test' | tail -1"`,
+        true,
+        { command: "npm test", quickRest: true },
+        "npm test",
+      ],
+      // run got more than the quoted word: the hook lets it through as a `bb` call (LIVE-4), not as the suggested run.
+      ["bb undershell run -- 'x' 'y'", true, null, null],
+      ["bb undershell run -- 'x'y", true, null, null],
+      [`bb undershell run -- 'x'"y"`, true, null, null],
+      ["bb undershell run -- 'x' --flag", true, null, null],
+      ["bb undershell run -- 'npm test' --watch | tail -1", true, null, null],
+      ["bb undershell run -- 'npm test'2>&1 | tail -1", true, null, null],
+      // Followed by a part that is not quick: denied, and no run.
+      [
+        "bb undershell run -- 'npm test' && rm -rf x",
+        false,
+        { command: "npm test", quickRest: false },
+        null,
+      ],
+      [
+        "bb undershell run -- 'npm test' | tail -f",
+        false,
+        { command: "npm test", quickRest: false },
+        null,
+      ],
+    ];
+    for (const [recorded, allowed, run, runs] of cases) {
+      expect(await lets(recorded), recorded).toBe(allowed);
+      expect(suggestedRun(recorded), recorded).toEqual(run);
+      expect(runCommandOf(recorded), recorded).toBe(runs);
+    }
+    // `run` titled its terminal with all it got, so the row takes neither terminal.
+    const watch = {
+      runs: runCommandOf("bb undershell run -- 'npm test' --watch | tail -1"),
+      createdAt: T,
+    };
+    const terminals = ["npm test", "npm test --watch"].map((title) => ({
+      id: title,
+      title,
+      status: "running",
+      createdAt: T + 200,
+    }));
+    expect(linkTerminals([watch], terminals).size).toBe(0);
+    // A bare run whose command is itself a piped run links by its whole command, as run titled it.
+    const inner = "bb undershell run -- 'x' | tail -1";
+    const bare = { runs: runCommandOf(runCommandFor(inner)), createdAt: T };
+    const byTitle = (title: string) => ({
+      id: title,
+      title,
+      status: "running",
+      createdAt: T + 200,
+    });
+    expect(linkTerminal(bare, [byTitle("x")])).toBeNull();
+    expect(linkTerminal(bare, [byTitle(inner)])?.id).toBe(inner);
   });
 
   it("LIVE-7, CMD-22: Find matches the unwrapped command", () => {
     const thread = commandThread({ id: "thr_1" });
-    const row = commandRow({ itemId: "run", createdAt: T, command: "npm test", routed: true });
+    const row = commandRow({ itemId: "run", createdAt: T, command: "npm test", runs: "npm test" });
     const found = narrowRows([row], new Map([[thread.id, thread]]), {
       where: { kind: "everywhere" },
       threadId: null,
@@ -199,8 +294,8 @@ describe("live output: Commands", () => {
         runCommandFor(command),
         `/bin/bash -lc ${singleQuoted(runCommandFor(command))}`,
       ]) {
-        const row = { command: unwrapCommand(recorded), createdAt: T };
-        expect(row.command, recorded).toBe(command);
+        expect(unwrapCommand(recorded), recorded).toBe(command);
+        const row = { runs: runCommandOf(recorded), createdAt: T };
         expect(linkTerminal(row, [terminal]), recorded).toBe(terminal);
       }
     }
@@ -213,8 +308,8 @@ describe("live output: Commands", () => {
       status,
       createdAt,
     });
-    const first = { command: "npm test", createdAt: T };
-    const second = { command: "npm test", createdAt: T + 60_000 };
+    const first = { runs: "npm test", createdAt: T };
+    const second = { runs: "npm test", createdAt: T + 60_000 };
     // A terminal that started 2 s before the command still links; 3 s before doesn't.
     expect(linkTerminal(first, [at("lead", T - 2_000)])?.id).toBe("lead");
     expect(linkTerminal(first, [at("early", T - 3_000)])).toBeNull();
@@ -234,13 +329,13 @@ describe("live output: Commands", () => {
 
   it("LIVE-12: a terminal goes to the row that started closest before it, not a later row that started nearer, and never to a row Undershell refused", () => {
     const terminal = { id: "t1", title: "npm test", status: "running", createdAt: T + 200 };
-    const ran = { command: "npm test", createdAt: T };
-    const later = { command: "npm test", createdAt: T + 300 };
+    const ran = { runs: "npm test", createdAt: T };
+    const later = { runs: "npm test", createdAt: T + 300 };
     const links = linkTerminals([ran, later], [terminal]);
     expect(links.get(ran)?.id).toBe("t1");
     expect(links.has(later)).toBe(false);
     // A refused run of the same command, recorded between the two, takes nothing.
-    const refused = { command: "npm test", createdAt: T + 150, notStarted: "sandboxed" as const };
+    const refused = { runs: "npm test", createdAt: T + 150, notStarted: "sandboxed" as const };
     const withRefused = linkTerminals([ran, refused], [terminal]);
     expect(withRefused.get(ran)?.id).toBe("t1");
     expect(withRefused.has(refused)).toBe(false);
@@ -256,11 +351,10 @@ describe("live output: Commands", () => {
       status: "running",
       createdAt: T + 400,
     };
-    const piped = { command: PIPED_RUN, createdAt: T };
+    const piped = { runs: runCommandOf(PIPED_RUN), createdAt: T };
     expect(linkTerminal(piped, [terminal])).toBe(terminal);
-    expect(
-      linkTerminal({ command: "bash /tmp/us-demo/colours.sh | tail -1", createdAt: T }, [terminal]),
-    ).toBeNull();
+    const unwrapped = runCommandOf("bash /tmp/us-demo/colours.sh | tail -1");
+    expect(linkTerminal({ runs: unwrapped, createdAt: T }, [terminal])).toBeNull();
   });
 
   it("LIVE-12: a terminal links a row only when it started no more than 60 s after it", () => {
@@ -270,21 +364,22 @@ describe("live output: Commands", () => {
       status: "running",
       createdAt: T,
     };
-    const stale = { command: "bash /tmp/us-demo/colours.sh", createdAt: T - 33 * 60_000 };
-    const recent = { command: "bash /tmp/us-demo/colours.sh", createdAt: T - 30_000 };
+    const stale = { runs: "bash /tmp/us-demo/colours.sh", createdAt: T - 33 * 60_000 };
+    const recent = { runs: "bash /tmp/us-demo/colours.sh", createdAt: T - 30_000 };
     expect(linkTerminal(stale, [terminal])).toBeNull();
     expect(linkTerminal(recent, [terminal])).toBe(terminal);
     expect(linkTerminal({ ...recent, createdAt: T - 60_000 }, [terminal])).toBe(terminal);
     expect(linkTerminal({ ...recent, createdAt: T - 60_001 }, [terminal])).toBeNull();
     // The old row never takes the new run's terminal, even as the only row with its title.
-    const links = linkTerminals([stale, { command: PIPED_RUN, createdAt: T - 200 }], [terminal]);
+    const piped = { runs: runCommandOf(PIPED_RUN), createdAt: T - 200 };
+    const links = linkTerminals([stale, piped], [terminal]);
     expect(links.has(stale)).toBe(false);
     expect([...links.values()]).toEqual([terminal]);
   });
 
   it("LIVE-12: running routed rows link, and completed routed rows link only when they started in the last 24 hours", () => {
-    const row = (outcome: CommandRow["outcome"], createdAt: number, routed = true) =>
-      commandRow({ itemId: "r", outcome, createdAt, routed });
+    const row = (outcome: CommandRow["outcome"], createdAt: number, runs: string | null = "x") =>
+      commandRow({ itemId: "r", outcome, createdAt, runs });
     const now = T + 25 * 60 * 60 * 1000;
     expect(isLinkable(row({ kind: "running" }, T), now)).toBe(true);
     expect(isLinkable(row({ kind: "exit", code: 0 }, now - 60_000), now)).toBe(true);
@@ -292,7 +387,7 @@ describe("live output: Commands", () => {
       true,
     );
     expect(isLinkable(row({ kind: "exit", code: 0 }, T), now)).toBe(false);
-    expect(isLinkable(row({ kind: "running" }, now, false), now)).toBe(false);
+    expect(isLinkable(row({ kind: "running" }, now, null), now)).toBe(false);
   });
 
   it("LIVE-13, CMD-23: the redirected attempt is hidden, other denied commands are listed", async () => {
