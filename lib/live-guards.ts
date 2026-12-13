@@ -15,6 +15,9 @@ export const GUARD_TIMEOUT_MS = 5000;
 /** LIVE-15: how long finding the hooks may take; past it, none is replayed, so none blocks. */
 export const DISCOVERY_TIMEOUT_MS = 2000;
 
+/** LIVE-15: how `run` starts what it prints when another hook blocked the command (CMD-28 reads it). */
+export const HOOK_BLOCKED = "A PreToolUse hook blocked this command";
+
 /** The most of a hook's stdout or stderr that is kept. */
 const HELD_MAX_CHARS = 64 * 1024;
 
@@ -182,7 +185,7 @@ export async function guardDenial(check: GuardCheck): Promise<string | null> {
   );
   const denied = runs.findIndex((run) => denialOf(run) !== null);
   if (denied < 0) return null;
-  return `A PreToolUse hook blocked this command (${commands[denied]}):\n${denialOf(runs[denied] ?? null)}\n`;
+  return `${HOOK_BLOCKED} (${commands[denied]}):\n${denialOf(runs[denied] ?? null)}\n`;
 }
 
 /** LIVE-15: runs the hook in `sh -c`, its input on stdin; stops it, and its children, once it runs out of time. */

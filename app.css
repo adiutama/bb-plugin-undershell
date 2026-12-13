@@ -1,0 +1,163 @@
+/*
+ * LIVE-21: the views' motion. It only marks something running or something
+ * that just changed. Only transform and opacity animate; the tints and the
+ * settle highlight are overlays whose opacity fades. Nothing moves with
+ * reduced motion asked for, or while the page is hidden.
+ */
+:root {
+  --motion-pulse: 1600ms;
+  --motion-fast: 150ms;
+  --motion-base: 200ms;
+  --motion-settle: 1200ms;
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/* It is running right now: every live dot, in one phase (usePulsePhase). */
+.us-pulse {
+  animation: us-pulse var(--motion-pulse) var(--ease-in-out) infinite;
+}
+
+@keyframes us-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.3;
+    transform: scale(0.75);
+  }
+}
+
+/* Output just arrived at the end the pane follows: one fade per batch. */
+.us-line-in {
+  animation: us-line-in var(--motion-fast) var(--ease-out);
+}
+
+@keyframes us-line-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+/* A live run ended while shown: the exit code takes the pill's place. */
+.us-swap-in {
+  display: inline-flex;
+  animation: us-swap-in var(--motion-base) var(--ease-out);
+}
+
+@keyframes us-swap-in {
+  from {
+    opacity: 0;
+    transform: scale(0.92);
+  }
+}
+
+/* …tinted by how it ended, over the row's own shade, fading out. */
+.us-tint-ok,
+.us-tint-bad,
+.us-settle > td {
+  position: relative;
+}
+
+.us-tint-ok::after,
+.us-tint-bad::after,
+.us-settle > td::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+}
+
+.us-tint-ok::after {
+  background: color-mix(in srgb, var(--success) 28%, transparent);
+  animation: us-tint var(--motion-settle) linear;
+}
+
+.us-tint-bad::after {
+  background: color-mix(in srgb, var(--destructive-text) 26%, transparent);
+  animation: us-tint var(--motion-settle) linear;
+}
+
+@keyframes us-tint {
+  0%,
+  35% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+/* Something new is in the list: the row fades in under a neutral highlight. */
+.us-settle > td {
+  animation: us-settle-in var(--motion-settle) var(--ease-out);
+}
+
+.us-settle > td::after {
+  background: color-mix(in srgb, var(--foreground) 8%, transparent);
+  animation: us-tint var(--motion-settle) var(--ease-out);
+}
+
+@keyframes us-settle-in {
+  0% {
+    opacity: 0;
+  }
+  15% {
+    opacity: 1;
+  }
+}
+
+/* The drawer opens from below. */
+.us-drawer-in {
+  animation: us-drawer-in var(--motion-base) var(--ease-out);
+}
+
+@keyframes us-drawer-in {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+}
+
+/* A reset height eases; a dragged one follows the pointer. */
+.us-ease-height {
+  transition: height var(--motion-base) var(--ease-out);
+}
+
+.us-chevron {
+  transition: transform var(--motion-fast) var(--ease-out);
+}
+
+/* Nothing animates while the page is hidden; after the rules above, as specific as the most specific of them. */
+main[data-motion-paused] *,
+main[data-motion-paused] *::after {
+  animation-play-state: paused;
+}
+
+/* Reduced motion: the states show by colour and text alone; the tint holds, then goes. */
+@media (prefers-reduced-motion: reduce) {
+  .us-pulse,
+  .us-line-in,
+  .us-swap-in,
+  .us-settle > td,
+  .us-settle > td::after,
+  .us-drawer-in {
+    animation: none;
+  }
+  .us-settle > td::after {
+    opacity: 0;
+  }
+  .us-tint-ok::after,
+  .us-tint-bad::after {
+    animation: none;
+    opacity: 1;
+  }
+  .us-ease-height,
+  .us-chevron {
+    transition: none;
+  }
+}

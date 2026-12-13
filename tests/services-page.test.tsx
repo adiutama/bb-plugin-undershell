@@ -15,6 +15,8 @@ import {
   SERVICES_REFRESH_MS,
   useServicesPolling,
 } from "../components/services-page";
+import { DRAWER_HEIGHT_STORAGE_KEY } from "../hooks/useDrawerHeight";
+import { WRAP_STORAGE_KEY } from "../hooks/useWrapPreference";
 import { ServicesStore } from "../lib/services-store";
 import { VIEW_STORAGE_KEY } from "../lib/view-store";
 import type { World } from "./fixtures/fake-bb";
@@ -184,29 +186,140 @@ describe("services page", () => {
     expect(services).toHaveAttribute("aria-pressed", "true");
   });
 
-  it("SVC-4, SVC-24: one full-width table with Port, Program, Thread, Project, Up, and a ⋯ menu; a row per process, no PID column, no header rows", async () => {
+  it("SVC-4, SVC-24: one full-width table with Port, Program, Thread, Project, Output, Up, and a ⋯ menu; a row per process, no PID column, no header rows", async () => {
     vi.setSystemTime(STARTED_AT + 2 * 3_600_000);
     await mountServices();
     await screen.findByRole("table", { name: "Services" });
     const headers = within(table())
       .getAllByRole("columnheader")
       .map((th) => th.textContent);
-    expect(headers).toEqual(["Port", "Program", "Thread", "Project", "Up", "Actions"]);
+    expect(headers).toEqual(["Port", "Program", "Thread", "Project", "Output", "Up", "Actions"]);
     expect(table()).toHaveClass("w-full");
     expect(table().querySelectorAll("tbody")).toHaveLength(1);
     const vite = within(row(51002)).getAllByRole("cell");
-    expect(vite).toHaveLength(6);
+    expect(vite).toHaveLength(7);
     expect(vite[0]).toHaveTextContent(":5173 :24678");
     expect(vite[1]).toHaveTextContent(/^node$/);
     expect(vite[3]).toHaveTextContent(/^undershell$/);
     expect(row(51002)).not.toHaveTextContent("51002");
-    const up = within(row(33438)).getAllByRole("cell")[4]!;
+    const up = within(row(33438)).getAllByRole("cell")[5]!;
     expect(up).toHaveTextContent("2h");
     expect(up).toHaveClass("text-right");
     expect(within(row(33438)).getAllByRole("cell")[3]).toHaveTextContent(/^kai-platform$/);
     expect(
       within(row(33438)).getByRole("button", { name: /^More actions for / }),
     ).toBeInTheDocument();
+  });
+
+  it("SVC-38: the Output column says live, log with its path on hover, or unreadable with the reason on hover", async () => {
+    const m = servicesMachine();
+    m.processes.push({
+      pid: 62000,
+      command: "node quiet.js",
+      cwd: "/Users/me/hub",
+      stdout: { type: "CHR", path: "/dev/null" },
+      env: {},
+      ports: [6200],
+    });
+    await mountServices(localWorld({ terminals: [{ id: "term_1", title: "hub vite :5174" }] }), m);
+    await screen.findByRole("table", { name: "Services" });
+    const output = (pid: number) => row(pid).querySelector<HTMLElement>("[data-output-kind]")!;
+    expect(output(51000)).toHaveAttribute("data-output-kind", "live");
+    expect(output(51000).querySelector("[data-live-pill]")).toHaveTextContent(/^live$/);
+    expect(output(33438)).toHaveTextContent("▤ log");
+    expect(output(33438)).toHaveAttribute("title", "/Users/me/.agents/pg.log");
+    expect(output(51002)).toHaveTextContent(/^unreadable$/);
+    expect(output(51002)).toHaveAttribute(
+      "title",
+      "Output goes to a terminal outside bb (such as iTerm), which Undershell can't read.",
+    );
+    expect(output(62000)).toHaveAttribute(
+      "title",
+      "Standard output isn't a file, so there's no log to read.",
+    );
+  });
+
+  it("SVC-39: a narrow table leaves out Machine, then Project, then Output's words; the Thread cell's hover says what's left out", async () => {
+    let width = 900;
+    const observers: { callback: ResizeObserverCallback; target: Element }[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private callback: ResizeObserverCallback) {}
+        observe(target: Element) {
+          observers.push({ callback: this.callback, target });
+          this.callback([{ target, contentRect: { width } } as never], this as never);
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const resize = (to: number) =>
+      act(() => {
+        width = to;
+        for (const { callback, target } of observers)
+          callback([{ target, contentRect: { width } } as never], {} as never);
+      });
+    await mountServices(servicesWorld(), servicesMachine(), { hosts: { host_2: remoteMachine() } });
+    await screen.findByRole("table", { name: "Services" });
+    const headers = () => screen.getAllByRole("columnheader").map((th) => th.textContent);
+    const thread = () => row(33438).querySelectorAll("td")[2] as HTMLElement;
+    expect(headers()).toEqual([
+      "Port",
+      "Program",
+      "Thread",
+      "Project",
+      "Machine",
+      "Output",
+      "Up",
+      "Actions",
+    ]);
+    const place = thread().getAttribute("title") ?? "";
+    expect(place).toMatch(/^kai-platform › \S+$/);
+    await resize(700);
+    expect(headers()).toEqual(["Port", "Program", "Thread", "Project", "Output", "Up", "Actions"]);
+    expect(thread().getAttribute("title")).toMatch(new RegExp(`^${place} · on \\S+`));
+    await resize(600);
+    expect(headers()).toEqual(["Port", "Program", "Thread", "Output", "Up", "Actions"]);
+    await resize(500);
+    const log = row(33438).querySelector<HTMLElement>("[data-output-kind]")!;
+    expect(log).toHaveTextContent(/^▤$/);
+    expect(log).toHaveAttribute("title", "log: /home/me/repo/.agents/api.log");
+    for (const th of screen.getAllByRole("columnheader")) expect(th).toHaveClass("truncate");
+  });
+
+  it("SVC-39, LIVE-21: with one host, the Thread hover names the host once Project is left out, and a live server's mark alone still pulses", async () => {
+    let width = 900;
+    const observers: { callback: ResizeObserverCallback; target: Element }[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private callback: ResizeObserverCallback) {}
+        observe(target: Element) {
+          observers.push({ callback: this.callback, target });
+          this.callback([{ target, contentRect: { width } } as never], this as never);
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const resize = (to: number) =>
+      act(() => {
+        width = to;
+        for (const { callback, target } of observers)
+          callback([{ target, contentRect: { width } } as never], {} as never);
+      });
+    await mountServices(localWorld({ terminals: [{ id: "term_1", title: "hub vite :5174" }] }));
+    await screen.findByRole("table", { name: "Services" });
+    const thread = () => row(51000).querySelectorAll("td")[2] as HTMLElement;
+    const place = thread().getAttribute("title") ?? "";
+    expect(place).not.toContain(" · on ");
+    await resize(600);
+    expect(thread().getAttribute("title")).toMatch(new RegExp(`^${place} · on \\S+`));
+    await resize(500);
+    const live = row(51000).querySelector<HTMLElement>("[data-output-kind]")!;
+    expect(live).toHaveTextContent(/^●$/);
+    expect(live.querySelector("[data-live-dot]")).toHaveClass("us-pulse");
   });
 
   it("SVC-3: a server in a bb terminal has a row like any other", async () => {
@@ -218,12 +331,13 @@ describe("services page", () => {
         .getAllByRole("cell")
         .map((cell) => cell.textContent);
     // vite in a bb terminal, and Postgres started detached: the same columns, filled the same way.
-    expect(cells(51000)).toEqual([":5174", "node", "main", "undershell", "2h", ""]);
+    expect(cells(51000)).toEqual([":5174", "node", "main", "undershell", "live", "2h", ""]);
     expect(cells(33438)).toEqual([
       ":55400",
       "postgres",
       "Map all page URLs",
       "kai-platform",
+      "▤ log",
       "2h",
       "",
     ]);
@@ -305,6 +419,7 @@ describe("services page", () => {
       "Thread",
       "Project",
       "Machine",
+      "Output",
       "Up",
       "Actions",
     ]);
@@ -515,6 +630,45 @@ describe("services page", () => {
     ).toBeVisible();
   });
 
+  it("SVC-37: the Services drawer has the resize handle, and the height Commands set", async () => {
+    localStorage.setItem(DRAWER_HEIGHT_STORAGE_KEY, "320");
+    await mountServices();
+    await screen.findByRole("table", { name: "Services" });
+    fireEvent.click(row(33438));
+    const grip = within(drawer()).getByRole("separator", { name: "Resize the output" });
+    expect(drawer().style.getPropertyValue("--drawer-height")).toBe("320px");
+    Object.defineProperty(drawer().parentElement, "clientHeight", {
+      configurable: true,
+      value: 900,
+    });
+    fireEvent.keyDown(grip, { key: "ArrowUp" });
+    expect(drawer().style.getPropertyValue("--drawer-height")).toBe("344px");
+    expect(localStorage.getItem(DRAWER_HEIGHT_STORAGE_KEY)).toBe("344");
+  });
+
+  it("SVC-36: the log tail wraps by default, with the Wrap toggle and choice Commands shares", async () => {
+    await mountServices();
+    await screen.findByRole("table", { name: "Services" });
+    fireEvent.click(row(33438));
+    await waitFor(() => expect(drawer().querySelector("[data-log]")).not.toBeNull());
+    expect(drawer().querySelector("[data-log]")).toHaveClass("whitespace-pre-wrap", "break-all");
+    const toggle = within(drawer()).getByRole("button", { name: "Wrap lines" });
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(toggle);
+    expect(drawer().querySelector("[data-log]")).not.toHaveClass("whitespace-pre-wrap");
+    expect(localStorage.getItem(WRAP_STORAGE_KEY)).toBe("false");
+  });
+
+  it("SVC-36: a choice made in Commands applies to the Services drawer", async () => {
+    localStorage.setItem(WRAP_STORAGE_KEY, "false");
+    await mountServices();
+    await screen.findByRole("table", { name: "Services" });
+    fireEvent.click(row(33438));
+    await waitFor(() => expect(drawer().querySelector("[data-log]")).not.toBeNull());
+    expect(drawer().querySelector("[data-log]")).toHaveClass("whitespace-pre");
+    expect(drawer().querySelector("[data-log]")).not.toHaveClass("whitespace-pre-wrap");
+  });
+
   it("SVC-5: the log is refreshed while shown and scrolled to the end", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: false });
     const { server } = await mountServices();
@@ -718,7 +872,7 @@ describe("services page", () => {
     expect(server.kills).toEqual([{ target: -33438, signal: "SIGTERM" }]);
     // Shutting down, it closed its port but still runs.
     server.machine.processes.find((p) => p.pid === 33438)!.ports = [];
-    expect(within(row(33438)).getAllByRole("cell")[4]).toHaveTextContent("Stopping…");
+    expect(within(row(33438)).getAllByRole("cell")[5]).toHaveTextContent("Stopping…");
     expect(within(row(33438)).queryByRole("button", { name: "Force stop" })).toBeNull();
     await advance(FORCE_STOP_AFTER_MS);
     expect(within(drawer()).getByRole("button", { name: "Force stop" })).toBeInTheDocument();
@@ -1042,6 +1196,11 @@ describe("services page: live output", () => {
     await waitFor(() => expect(output).toHaveTextContent("VITE ready in 412 ms"));
     w.terminalOutput?.term_1?.push("[vite] hmr update /src/App.tsx\r\n");
     await waitFor(() => expect(output).toHaveTextContent("hmr update /src/App.tsx"));
+    // Its header says the output is live, in the pill, where a log file's name would be.
+    const header = drawer().querySelector<HTMLElement>("[data-drawer-header]")!;
+    expect(header.querySelector("[data-live-pill]")).toHaveTextContent(
+      "live · terminal “hub vite :5174”",
+    );
     fireEvent.click(within(drawer()).getByRole("button", { name: "Open terminal" }));
     expect(slot.inspection.navigateCalls).toContainEqual({
       method: "experimental_openTerminal",

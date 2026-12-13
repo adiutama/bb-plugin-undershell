@@ -31,7 +31,11 @@ export function UndershellPage(_props: PluginNavPanelProps) {
   const services = servicesStoreFor(sdk);
   useServicesPolling(useRpc<ServicesContract>(), services, visible, view === "services");
   return (
-    <main className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-background">
+    // LIVE-21: nothing animates while the page is hidden.
+    <main
+      data-motion-paused={visible ? undefined : ""}
+      className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-background"
+    >
       {view === "commands" ? (
         <CommandsView store={commandsStoreFor(sdk)} visible={visible} />
       ) : (

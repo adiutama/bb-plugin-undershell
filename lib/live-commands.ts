@@ -7,6 +7,7 @@ import {
   literalShellScript,
   singleQuoted,
   singleQuotedShellScript,
+  singleQuotedWord,
 } from "./shell-words";
 
 /** A quick-list test: it reads a part's arguments, and the part as the shell builds it. */
@@ -799,19 +800,6 @@ const RUN_PREFIX = "bb undershell run -- ";
 /** The suggested form's one word: single-quoted parts and `\'`, as `singleQuoted` writes it. */
 const SINGLE_QUOTED_START = /^(?:'[^']*'|\\')+/;
 
-/** LIVE-3: what follows `bb undershell run -- '<command>'` at the script's start; null when it doesn't start so. */
-function afterSuggestedRun(script: string): string | null {
-  if (!script.startsWith(RUN_PREFIX)) return null;
-  const word = SINGLE_QUOTED_START.exec(script.slice(RUN_PREFIX.length));
-  return word ? script.slice(RUN_PREFIX.length + word[0].length) : null;
-}
-
-/** LIVE-3: what follows the suggested run is nothing, or a separator and then parts that are each quick. */
-function followsQuick(rest: string): boolean {
-  const [first, ...parts] = partsIn(rest) ?? [];
-  return first?.words.length === 0 && first.targets.length === 0 && quickParts(parts);
-}
-
 /**
  * LIVE-4: the longest command the check reads (approved by the user on
  * 2026-12-13). A longer one is never quick, unless it is the run the hook
@@ -820,18 +808,62 @@ function followsQuick(rest: string): boolean {
  */
 const QUICK_MAX = 4_000;
 
+/** LIVE-3, LIVE-4: the script the check reads: the command trimmed, out of Codex's `<shell> -lc` wrapper when it expands nothing. */
+function scriptOf(command: string): string {
+  const trimmed = command.trim();
+  return literalShellScript(trimmed) ?? trimmed;
+}
+
+/** LIVE-3, LIVE-7: the suggested run at a command's start, as the shell builds it. */
+export interface SuggestedRun {
+  /** What `run` gets: its one single-quoted word, read. */
+  command: string;
+  /** What follows the run is nothing, or a separator and then parts that are each quick. */
+  quickRest: boolean;
+}
+
+/**
+ * LIVE-3, LIVE-7, LIVE-13: the command, bare or in Codex's `<shell> -lc`
+ * wrapper, starts with the suggested run, `bb undershell run -- '<command>'`,
+ * and nothing glued to or after its word gives `run` another word (`'x'y`,
+ * `'x' 'y'`, `'x' --flag`); the run's own redirections (`2>&1`) may follow.
+ * Null for any other command, and for one whose rest is longer than the check
+ * reads. The hook and Commands both read the run with it.
+ */
+export function suggestedRun(command: string): SuggestedRun | null {
+  const script = scriptOf(command);
+  if (!script.startsWith(RUN_PREFIX)) return null;
+  const word = SINGLE_QUOTED_START.exec(script.slice(RUN_PREFIX.length))?.[0];
+  if (word === undefined) return null;
+  const [first, ...after] = restParts(script.slice(RUN_PREFIX.length + word.length)) ?? [];
+  if (first === undefined || first.words.length > 0) return null;
+  return {
+    command: singleQuotedWord(word) ?? word,
+    quickRest: first.targets.length === 0 && quickParts(after),
+  };
+}
+
+/**
+ * LIVE-3: the parts of what follows the suggested run's word; null when a word
+ * is glued to it (the same word to the shell), when it is longer than the
+ * check reads, or when the check can't read it.
+ */
+function restParts(rest: string): Part[] | null {
+  if (rest.length > QUICK_MAX) return null;
+  const pieces = piecesOf(rest);
+  if (pieces === null || pieces[0]?.kind === "word") return null;
+  return partsOf(pieces);
+}
+
 /**
  * LIVE-3, LIVE-4: the command is quick: parts that are each on the quick
  * list, or the suggested `run` command followed only by such parts, bare or
  * in Codex's `<shell> -lc` wrapper.
  */
 export function isQuick(command: string): boolean {
-  const trimmed = command.trim();
-  const script = literalShellScript(trimmed) ?? trimmed;
-  const afterRun = afterSuggestedRun(script);
-  const runsQuick = (rest: string) => rest.length <= QUICK_MAX && followsQuick(rest);
-  if (command.length > QUICK_MAX) return afterRun !== null && runsQuick(afterRun);
-  return readsQuick(script) || (afterRun !== null && runsQuick(afterRun));
+  const runsQuick = suggestedRun(command)?.quickRest === true;
+  if (command.length > QUICK_MAX) return runsQuick;
+  return readsQuick(scriptOf(command)) || runsQuick;
 }
 
 /**

@@ -85,6 +85,52 @@ export function placeName(row: Pick<ServiceRow, "projectName" | "environmentName
   return `${row.projectName} › ${row.environmentName}`;
 }
 
+/** SVC-38: where a row's output can be read: a bb terminal's stream, a log file, or nowhere, and why. */
+export type OutputKind =
+  | { kind: "live"; terminalId: string; title: string }
+  | { kind: "log"; path: string }
+  | { kind: "unreadable"; reason: string };
+
+/** SVC-38: why output can't be read, by what its standard output is. */
+export const UNREADABLE = {
+  notFile: "Standard output isn't a file, so there's no log to read.",
+  outsideBb: "Output goes to a terminal outside bb (such as iTerm), which Undershell can't read.",
+  unknownTerminal: "Output goes to a bb terminal that has ended.",
+} as const;
+
+/**
+ * SVC-35, SVC-38: where a process's output can be read, from its listed
+ * fields only, so the Output column and the drawer never disagree.
+ */
+export function outputKind(
+  service: Pick<Service, "logPath" | "terminal" | "terminalTitle">,
+): OutputKind {
+  if (service.logPath !== null) return { kind: "log", path: service.logPath };
+  const terminal = service.terminal;
+  if (terminal === null) return { kind: "unreadable", reason: UNREADABLE.notFile };
+  if (terminal.sessionId === null) return { kind: "unreadable", reason: UNREADABLE.outsideBb };
+  if (service.terminalTitle === null) {
+    return { kind: "unreadable", reason: UNREADABLE.unknownTerminal };
+  }
+  return { kind: "live", terminalId: terminal.sessionId, title: service.terminalTitle };
+}
+
+/** SVC-39: the table widths, in px, under which a column gives way. */
+export const COLUMN_WIDTHS = { machine: 860, project: 680, outputWords: 540 } as const;
+
+/** SVC-39: which of the columns that give way the table shows at `width` (0 = not measured yet). */
+export function serviceColumns(
+  width: number,
+  machines: boolean,
+): { machine: boolean; project: boolean; outputWords: boolean } {
+  const fits = (least: number) => width === 0 || width >= least;
+  return {
+    machine: machines && fits(COLUMN_WIDTHS.machine),
+    project: fits(COLUMN_WIDTHS.project),
+    outputWords: fits(COLUMN_WIDTHS.outputWords),
+  };
+}
+
 /**
  * SVC-15: rows where every word appears, ignoring case, in a port, the
  * command line, the PID, the service's name, its set's title or case, the

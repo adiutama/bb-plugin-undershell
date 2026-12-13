@@ -2,7 +2,16 @@
 // commands (CMD-2), how a command reads (CMD-5), how it ended (CMD-7), where it
 // ran (CMD-9), how long it took (CMD-13) and which message ran it (CMD-6).
 // Pure: events in, plain values out. lib/commands.ts reads and stores them.
-import { commandToRun, isDenyReason, routedCommand } from "./live-commands";
+import {
+  commandToRun,
+  isDenyReason,
+  isQuick,
+  routedCommand,
+  SANDBOXED,
+  suggestedRun,
+} from "./live-commands";
+import { HOOK_BLOCKED } from "./live-guards";
+import { NO_THREAD } from "./live-run";
 import { unwrapShell } from "./shell-words";
 
 /**
@@ -46,6 +55,8 @@ interface CommandItem {
   truncated: boolean;
   /** LIVE-13: its output is Undershell's deny reason for it. */
   denyReason: boolean;
+  /** CMD-28: its output starts with one of `run`'s refusals. */
+  notStarted: NotStarted | null;
 }
 
 /** One event, reduced to what the index keeps; the output is never kept. */
@@ -100,6 +111,8 @@ export interface CommandRecord {
   truncated: boolean;
   /** LIVE-13: its recorded output is Undershell's deny reason for it. */
   denyReason: boolean;
+  /** CMD-28: its recorded output starts with one of `run`'s refusals. */
+  notStarted: NotStarted | null;
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -170,6 +183,7 @@ function commandItem(item: Record<string, unknown>): CommandItem {
     durationMs: numberOrNull(item.durationMs),
     truncated: isObject(truncation?.aggregatedOutput),
     denyReason: isDenyReason(stringOr(item.aggregatedOutput, ""), command),
+    notStarted: refusalOf(stringOr(item.aggregatedOutput, "")),
   };
 }
 
@@ -208,6 +222,7 @@ function itemFields(item: CommandItem) {
     durationMs: item.durationMs,
     truncated: item.truncated,
     denyReason: item.denyReason,
+    notStarted: item.notStarted,
   };
 }
 
@@ -454,10 +469,50 @@ export function unwrapCommand(command: string): string {
   return routedCommand(unwrapped) ?? unwrapped;
 }
 
-/** LIVE-7: the command ran through `bb undershell run`. */
-export function isRouted(command: string): boolean {
-  return routedCommand(unwrapShell(command)) !== null;
+/** CMD-28: why `run` started nothing. */
+export type NotStarted = "sandboxed" | "blocked" | "no-thread";
+
+/** CMD-28: how each of `run`'s refusals starts (LIVE-17, LIVE-15, LIVE-1). */
+const REFUSALS: readonly { start: string; reason: NotStarted }[] = [
+  { start: SANDBOXED.run.slice(0, SANDBOXED.run.indexOf(",")), reason: "sandboxed" },
+  { start: HOOK_BLOCKED, reason: "blocked" },
+  { start: NO_THREAD.slice(0, NO_THREAD.indexOf(" (")), reason: "no-thread" },
+];
+
+/** How Claude Code records a failed command's output: "Exit code 2", then what it printed. */
+const EXIT_CODE_LINE = /^Exit code \d+\r?\n/;
+
+/** CMD-28: the refusal a recorded output starts with (after Claude Code's exit-code line); null when it starts with none. */
+export function refusalOf(output: string): NotStarted | null {
+  const text = output.trimStart().replace(EXIT_CODE_LINE, "");
+  return REFUSALS.find(({ start }) => text.startsWith(start))?.reason ?? null;
 }
+
+/** CMD-28: a stored refusal, read back; null for anything else. */
+export const notStartedOf = (stored: string | null): NotStarted | null =>
+  REFUSALS.find(({ reason }) => reason === stored)?.reason ?? null;
+
+/**
+ * LIVE-7: the suggested run followed only by quick parts, the shape the hook
+ * lets through (LIVE-3), read as the hook reads it: the run's command; null
+ * for any other command.
+ */
+function runThenQuick(command: string): string | null {
+  const run = suggestedRun(command);
+  return run !== null && isQuick(command) ? run.command : null;
+}
+
+/**
+ * LIVE-7, LIVE-12: what the command ran through `bb undershell run`, which
+ * titles its terminal (LIVE-1): the bare call's argument, out of Codex's
+ * wrapper, or the run of a run followed only by quick parts; null when it ran
+ * nothing through it.
+ */
+export const runCommandOf = (command: string): string | null =>
+  routedCommand(unwrapShell(command)) ?? runThenQuick(command);
+
+/** LIVE-7: the command ran through `bb undershell run`: bare, or followed only by quick parts. */
+export const isRouted = (command: string): boolean => runCommandOf(command) !== null;
 
 /** LIVE-13: bb recorded the command as denied, as it does for Codex. */
 export const isRecordedDenial = (record: CommandRecord): boolean =>
@@ -485,15 +540,14 @@ const runsOf = (denied: string, recorded: boolean): readonly string[] =>
 /**
  * LIVE-13: a command the hook denied is the attempt it redirected when the
  * thread's next command in its turn (`next`, as recorded) runs it through
- * `bb undershell run` (`runsOf`).
+ * `bb undershell run` (`runsOf`), bare or followed only by quick parts.
  */
 export function isRedirectedAttempt(
   denied: string,
   next: string | null,
   recorded: boolean,
 ): boolean {
-  if (next === null) return false;
-  const routed = routedCommand(unwrapShell(next));
+  const routed = next === null ? null : runCommandOf(next);
   return routed !== null && runsOf(denied, recorded).includes(routed);
 }
 
