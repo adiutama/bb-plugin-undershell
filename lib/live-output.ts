@@ -1,8 +1,8 @@
 // What the Commands and Services views show of a command or server running in
 // a bb terminal (LIVE-8, LIVE-9, LIVE-12). Pure: rows and terminals in, plain
 // values out; hooks/useLiveTerminals.ts and hooks/useTerminalOutput.ts read bb.
-import { runThenQuick } from "./commands-item";
 import { terminalTitleFor } from "./live-commands";
+import { runThenQuick } from "./run-shape";
 
 /** How often the views ask bb for a thread's terminals, in ms. */
 export const LIVE_TERMINALS_MS = 2_000;

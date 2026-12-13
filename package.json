@@ -10,7 +10,7 @@
     "bbPluginSdk": ">=0.6.37"
   },
   "scripts": {
-    "check": "npm run lint && npm run typecheck && npm run test && npm run check:specs",
+    "check": "npm run lint && npm run typecheck && npm run test && npm run check:specs && npm run build",
     "lint": "biome check .",
     "format": "biome check --write .",
     "typecheck": "tsc --noEmit",

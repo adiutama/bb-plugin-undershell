@@ -2,9 +2,10 @@
 // commands (CMD-2), how a command reads (CMD-5), how it ended (CMD-7), where it
 // ran (CMD-9), how long it took (CMD-13) and which message ran it (CMD-6).
 // Pure: events in, plain values out. lib/commands.ts reads and stores them.
-import { commandToRun, isDenyReason, isQuick, routedCommand, SANDBOXED } from "./live-commands";
+import { commandToRun, isDenyReason, routedCommand, SANDBOXED } from "./live-commands";
 import { HOOK_BLOCKED } from "./live-guards";
 import { NO_THREAD } from "./live-run";
+import { runThenQuick } from "./run-shape";
 import { unwrapShell } from "./shell-words";
 
 /**
@@ -484,22 +485,6 @@ export function refusalOf(output: string): NotStarted | null {
 /** CMD-28: a stored refusal, read back; null for anything else. */
 export const notStartedOf = (stored: string | null): NotStarted | null =>
   REFUSALS.find(({ reason }) => reason === stored)?.reason ?? null;
-
-const RUN_PREFIX = "bb undershell run -- ";
-
-/** The suggested run's one word: single-quoted parts and `\'`, as `runCommandFor` writes it. */
-const SUGGESTED_WORD = /^(?:'[^']*'|\\')+/;
-
-/**
- * LIVE-7, LIVE-12: the command of a suggested run, `bb undershell run --
- * '<command>'`, followed only by quick parts: the shape the hook lets through
- * (LIVE-3), read by the hook's own check. Null for any other command.
- */
-export function runThenQuick(script: string): string | null {
-  if (!script.startsWith(RUN_PREFIX) || !isQuick(script)) return null;
-  const word = SUGGESTED_WORD.exec(script.slice(RUN_PREFIX.length))?.[0];
-  return word ? routedCommand(`${RUN_PREFIX}${word}`) : null;
-}
 
 /** LIVE-7: the command ran through `bb undershell run`: bare, or followed only by quick parts. */
 export function isRouted(command: string): boolean {

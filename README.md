@@ -299,7 +299,7 @@ agents alike.
 
 ```sh
 npm install
-npm run check         # Biome + typecheck + tests + check:specs; run before every commit
+npm run check         # Biome + typecheck + tests + check:specs + the plugin build; run before every commit
 npm run format        # Biome: format and organize imports
 npm test              # Vitest
 npm run check:specs   # decisions, specs, and tests are in sync
