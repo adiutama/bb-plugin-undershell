@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { COMMANDS_SYNC_MS } from "../components/commands-page";
 import { PULSE_MS } from "../hooks/useMotion";
 import { COMMANDS_WINDOW_MS, type CommandsSyncInput } from "../lib/commands-contract";
+import { runCommandOf, unwrapCommand } from "../lib/commands-item";
 import { formatTime } from "../lib/commands-view";
 import { SANDBOXED } from "../lib/live-commands";
 import { LIVE_TERMINALS_MS } from "../lib/live-output";
@@ -295,6 +296,45 @@ describe("commands page", () => {
     fireEvent.click(within(drawer()).getByRole("button", { name: "Copy command" }));
     await advance(5);
     expect(slot.inspection.experimental_clipboardWrites).toEqual([{ text: long }]);
+  });
+
+  it("CMD-22: a run is shown, copied and found as its command; a run followed by quick parts as recorded", async () => {
+    const piped = "bb undershell run -- 'npm test' 2>&1 | tail -1";
+    // As the index builds them (LIVE-7).
+    const ranThrough = (itemId: string, recorded: string, createdAt: number) =>
+      commandRow({
+        itemId,
+        createdAt,
+        command: unwrapCommand(recorded),
+        runs: runCommandOf(recorded),
+      });
+    const fake = new FakeCommands(
+      [commandThread({ id: "thr_1" })],
+      [
+        ranThrough("bare", "bb undershell run -- 'npm run build'", NOW - MIN),
+        ranThrough("piped", piped, NOW - 2 * MIN),
+      ],
+    );
+    const { slot } = await mountCommands(fake);
+    expect(shownCommands()).toEqual(["npm run build", piped]);
+    for (const [itemId, command] of [
+      ["bare", "npm run build"],
+      ["piped", piped],
+    ] as const) {
+      fireEvent.click(row(itemId));
+      await advance(5);
+      expect(drawer().querySelector("[data-command]")).toHaveTextContent(command);
+      fireEvent.click(within(drawer()).getByRole("button", { name: "Copy command" }));
+      await advance(5);
+      expect(slot.inspection.experimental_clipboardWrites.at(-1)).toEqual({ text: command });
+    }
+    // Find reads the text shown: the piped run's parts too, the bare run's wrapper not.
+    fireEvent.change(find(), { target: { value: "tail" } });
+    expect(shownCommands()).toEqual([piped]);
+    fireEvent.change(find(), { target: { value: "undershell" } });
+    expect(shownCommands()).toEqual([piped]);
+    fireEvent.change(find(), { target: { value: "npm" } });
+    expect(shownCommands()).toEqual(["npm run build", piped]);
   });
 
   it("CMD-13: the drawer shows the command on one line, cut with an ellipsis; the expander shows it whole, wrapped, while the drawer shows that row", async () => {

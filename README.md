@@ -45,9 +45,11 @@ and MCP calls are not listed.
   `project › environment`), the project, and the exit code, red when not 0. A
   command still going shows **running**; one whose turn ended without a result
   shows **no result recorded**; one you denied shows **denied**. A command an
-  agent ran through `bb undershell run` is listed as the command itself, and
-  while it runs its Exit cell shows **live** and its running time; the denied
-  attempt the hook redirected is not listed. One that `run` refused to start
+  agent ran through `bb undershell run` is listed as the command itself, or as
+  typed when the agent piped the run on, as in
+  `bb undershell run -- 'npm test' | tail -1`; while it runs its Exit cell
+  shows **live** and its running time, and the denied attempt the hook
+  redirected is not listed. One that `run` refused to start
   (the thread isn't in Full Access, another hook blocked it, or there was no
   bb thread) shows **not started**, and its drawer says why. When the table
   is narrow (say with bb's terminal panel open), Project is left out; point

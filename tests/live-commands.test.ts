@@ -483,6 +483,43 @@ describe("live output: Commands", () => {
     expect(failed).toEqual(["later", "echo"]);
   });
 
+  it("CMD-28: a refused run followed by quick parts is not started when its recorded output still starts with the refusal; a refusal tail cut is not seen", async () => {
+    const blocked = `${HOOK_BLOCKED} (guard.sh):\nno deploys on Friday\n`;
+    const w = commandsWorld();
+    w.events = {
+      thr_1: [
+        ...turn(1, T),
+        // run refuses on stderr; `2>&1 | tail -1` keeps a one-line refusal whole.
+        ...ran(4, T, {
+          id: "sandboxed",
+          command: "bb undershell run -- 'npm test' 2>&1 | tail -1",
+          exitCode: 0,
+          aggregatedOutput: SANDBOXED.run,
+        }),
+        // Without `2>&1`, the refusal reaches the agent past tail.
+        ...ran(6, T, {
+          id: "blocked",
+          command: "bb undershell run -- 'npm test' | tail -1",
+          exitCode: 0,
+          aggregatedOutput: blocked,
+        }),
+        // tail keeps only the blocking hook's reason: the recorded output starts with no refusal.
+        ...ran(8, T, {
+          id: "cut",
+          command: "bb undershell run -- 'npm test' 2>&1 | tail -1",
+          exitCode: 0,
+          aggregatedOutput: blocked.split("\n").at(-2) ?? "",
+        }),
+      ],
+    };
+    const { page } = await startCommands(w);
+    const view = page();
+    await view.settle();
+    expect(view.row("sandboxed").notStarted).toBe("sandboxed");
+    expect(view.row("blocked").notStarted).toBe("blocked");
+    expect(view.row("cut")).toMatchObject({ notStarted: null, outcome: { kind: "exit", code: 0 } });
+  });
+
   it("LIVE-13, CMD-23: an attempt recorded as exit 1 with the hook's deny reason is hidden, any other exit 1 is listed", async () => {
     const w = commandsWorld();
     w.events = {
